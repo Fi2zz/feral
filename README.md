@@ -27,7 +27,9 @@ make run           # 编译 → 装到已连接的手机 → 启动
   取不到再退到钥匙串里的 `Apple Development` 证书。想写死或换账号：把 `local.mk.example` 复制成
   `local.mk` 改 `DEVELOPMENT_TEAM`，或 `make run DEVELOPMENT_TEAM=XXXXXXXXXX`。
   报 `No Account for Team` 就是这个团队没在 Xcode → Settings → Accounts 里登录。
-- **设备**默认第一台在线 iPhone，也可 `make run DEVICE=<UDID>`；`make device-list` 看有哪些。
+- **设备**默认自动挑第一台物理 iPhone（开发通道已连上的优先），也可 `make run DEVICE=42` 用设备名、
+  或 `make run DEVICE=<UDID>` 指定；`make device-list` 看有哪些。挑设备走 `tools/pick-device.py`
+  （读 devicectl 的 JSON，不会把模拟器或已拔掉的设备算进来）。
 - 手机要解锁并信任这台 Mac。
 
 其余目标：`make install`（只装不启动）、`make run-console`（顺带把 App 的 stdout 打到终端）、

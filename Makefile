@@ -51,9 +51,10 @@ PROFILE_TEAM := $(shell ls -t ~/Library/Developer/Xcode/UserData/Provisioning\ P
 
 DEVELOPMENT_TEAM ?= $(or $(PROFILE_TEAM),$(IDENTITY_TEAM))
 
-# 没指定就挑第一台在线的 iPhone。
-DEVICE ?= $(shell xcrun devicectl list devices 2>/dev/null \
-	| awk '$$3 ~ /^[0-9A-F-]{36}$$/ && $$0 ~ /iPhone/ && $$4 !~ /unavailable/ { print $$3; exit }')
+# 设备：默认 auto，由 tools/pick-device.py 从 devicectl 的 JSON 里挑第一台物理 iPhone。
+# 也可以 make run DEVICE=42（机型名字）或 DEVICE=<UDID> 指定。
+DEVICE ?= auto
+DEVICE_ID := $(shell python3 tools/pick-device.py '$(DEVICE)')
 
 # App 图标：由 tools/make-icon/make_icon.swift 用 CoreGraphics 画出来，不是手改的 PNG。
 ICON_PNG := Feral/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
@@ -104,6 +105,7 @@ test: generate ## 模拟器上跑全部用例
 device-list: ## 列出 devicectl 能看到的设备
 	@xcrun devicectl list devices
 	@echo '签名团队：$(DEVELOPMENT_TEAM)'
+	@echo '将要使用：$(or $(DEVICE_ID),没挑到设备)'
 
 mock: ## 起本机假 Kimi 服务（前台，日志直接看）
 	@python3 tools/mock-kimi/mock_kimi.py --port $(MOCK_PORT) --host $(MOCK_HOST)
@@ -138,31 +140,31 @@ run-mock: generate build ## 模拟器：装好并指到本机假服务
 
 run-mock-device: install ## 真机：指到 MOCK_URL（要填 Mac 的局域网地址）
 	@xcrun devicectl device process launch \
-		--device $(DEVICE) \
+		--device $(DEVICE_ID) \
 		--environment-variables "{\"KIMI_BASE_URL\":\"$(MOCK_URL)\"}" \
 		$(BUNDLE_ID)
 	@echo '指到 $(MOCK_URL) 了。真机连不到 127.0.0.1，用 Mac 的局域网地址。'
 
 run: ## 编译 → 安装 → 启动到已连接的手机
 	@$(MAKE) --no-print-directory install
-	@xcrun devicectl device process launch --device $(DEVICE) $(BUNDLE_ID)
+	@xcrun devicectl device process launch --device $(DEVICE_ID) $(BUNDLE_ID)
 
 run-console: ## 同 run，但把 App 的 stdout 打到终端
 	@$(MAKE) --no-print-directory install
-	@xcrun devicectl device process launch --device $(DEVICE) $(BUNDLE_ID) --console
+	@xcrun devicectl device process launch --device $(DEVICE_ID) $(BUNDLE_ID) --console
 
 install: generate ## 只编译并安装，不启动
-	@test -n "$(DEVICE)" || { echo '没找到在线的 iPhone，先插线或 make device-list 看看'; exit 1; }
+	@test -n "$(DEVICE_ID)" || { echo '没找到能用的 iPhone，先插线解锁，或 make device-list 看看'; exit 1; }
 	@test -n "$(DEVELOPMENT_TEAM)" || { echo '取不到开发签名 Team ID，写进 local.mk 或 make run DEVELOPMENT_TEAM=XXXXXXXXXX'; exit 1; }
 	@xcodebuild build \
 		-project $(SCHEME).xcodeproj -scheme $(SCHEME) -configuration $(CONFIG) \
-		-destination 'id=$(DEVICE)' \
+		-destination "id=$(DEVICE_ID)" \
 		-derivedDataPath $(DERIVED) \
 		DEVELOPMENT_TEAM=$(DEVELOPMENT_TEAM) \
 		-allowProvisioningUpdates \
 		| tail -20
 	@test -d $(APP) || { echo '没编出 .app，看上面的签名报错（No Account for Team 就去 Xcode → Settings → Accounts 登录）'; exit 1; }
-	@xcrun devicectl device install app --device $(DEVICE) $(APP)
+	@xcrun devicectl device install app --device $(DEVICE_ID) $(APP)
 	@echo '装好了：$(APP)'
 
 clean: ## 删掉构建产物（.build/ 与生成的 xcodeproj）
