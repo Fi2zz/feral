@@ -55,7 +55,10 @@ DEVELOPMENT_TEAM ?= $(or $(PROFILE_TEAM),$(IDENTITY_TEAM))
 DEVICE ?= $(shell xcrun devicectl list devices 2>/dev/null \
 	| awk '$$3 ~ /^[0-9A-F-]{36}$$/ && $$0 ~ /iPhone/ && $$4 !~ /unavailable/ { print $$3; exit }')
 
-.PHONY: help generate build test test-llm mock mock-fail device-list lan-ip run install run-console run-mock run-mock-device clean
+# App 图标：由 tools/make-icon/make_icon.swift 用 CoreGraphics 画出来，不是手改的 PNG。
+ICON_PNG := Feral/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+
+.PHONY: help generate icon build test test-llm mock mock-fail device-list lan-ip run install run-console run-mock run-mock-device clean
 
 help: ## 列出所有目标
 	@grep -E '^[a-z-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -79,6 +82,10 @@ $(TEAM_YML):
 		printf '# 本机专属 XcodeGen 配置（不进仓库）：签名团队写这里，重新生成工程也丢不了\n# targets:\n#   Feral:\n#     settings:\n#       base:\n#         DEVELOPMENT_TEAM: XXXXXXXXXX\n{}\n' > $(TEAM_YML); \
 		echo '已生成 $(TEAM_YML) 模板，建议填入签名团队'; \
 	fi
+
+icon: ## 重出 AppIcon（改 tools/make-icon/make_icon.swift 后跑）
+	@swift tools/make-icon/make_icon.swift
+	@sips -g pixelWidth -g pixelHeight -g hasAlpha $(ICON_PNG) | tail -3
 
 build: generate ## 编译到模拟器用的 .app
 	@xcodebuild build \
