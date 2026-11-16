@@ -69,6 +69,11 @@ class Handler(BaseHTTPRequestHandler):
         session = self.headers.get("x-opencode-session") or "（无）"
         has_search = "<search_results>" in user
 
+        # 意图分类请求（system 里带分类器标记）：按用户原话决定要不要搜，
+        # 让客户端「模型判意图 → 决定搜不搜」的链路能真跑一遍。
+        if "意图分类器" in system:
+            return "NO_SEARCH" if ("不用搜" in user or user.startswith("闲聊")) else "SEARCH"
+
         lines = [
             "（mock）收到了。",
             f"reasoning_effort：{body.get('reasoning_effort', '（无）')}。",

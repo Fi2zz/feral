@@ -31,6 +31,8 @@ final class ChatStore {
     private let runtime: RuntimeStore
     /// 预搜索入口；测试可注入固定结果。
     private let search: @MainActor (String, UUID) async throws -> SearchBundle
+    /// 搜之前的意图判断；测试可注入。返回 false 表示这条不用搜。
+    private let shouldSearch: @MainActor (String, UUID) async throws -> Bool
     private let defaults: UserDefaults
     /// 全量消息。列表要跨会话，界面只要当前那段，所以两份都留着，
     /// 免得每来一条消息都要重新查一遍库。
@@ -42,12 +44,16 @@ final class ChatStore {
         modelContext: ModelContext,
         runtime: RuntimeStore,
         search: (@MainActor (String, UUID) async throws -> SearchBundle)? = nil,
+        shouldSearch: (@MainActor (String, UUID) async throws -> Bool)? = nil,
         defaults: UserDefaults = .standard
     ) {
         self.modelContext = modelContext
         self.runtime = runtime
         self.search = search ?? { query, sessionID in
             try await runtime.search(query, sessionID: sessionID)
+        }
+        self.shouldSearch = shouldSearch ?? { text, sessionID in
+            try await runtime.classifySearchIntent(text, sessionID: sessionID)
         }
         self.defaults = defaults
         self.conversationID = KimiConversationStore.current(in: defaults)
@@ -114,7 +120,7 @@ final class ChatStore {
         failure = nil
 
         var searchBundle = SearchBundle.empty
-        if searchEnabled, !text.isEmpty {
+        if searchEnabled, !text.isEmpty, await needsSearch(text) {
             isSearching = true
             do {
                 searchBundle = try await search(text, conversationID)
@@ -126,7 +132,7 @@ final class ChatStore {
 
         // 先取历史再记录：这一句要拼进前缀，不能同时又当历史发一遍。
         let history = recentTurns()
-        record(role: .user, content: text, attachments: attachments)
+        record(role: .user, content: text, attachments: attachments, searchHits: searchBundle.hits)
         let prompt = Self.prompt(
             for: text,
             attachments: attachments,
@@ -148,6 +154,17 @@ final class ChatStore {
         inFlight = task
         await task.value
         inFlight = nil
+    }
+
+    /// 这条消息要不要真的联网。明显寒暄本地就挡掉；拿不准问模型；
+    /// 判断本身失败就当要搜——宁可多搜，不可漏搜。
+    private func needsSearch(_ text: String) async -> Bool {
+        if SearchIntent.isObviouslySmallTalk(text) { return false }
+        do {
+            return try await shouldSearch(text, conversationID)
+        } catch {
+            return true
+        }
     }
 
     /// 停止生成。已经收到的部分照实留下，标一下是被停的。
@@ -208,14 +225,22 @@ final class ChatStore {
     /// 流正常收完：落一条助手消息。空回复也如实说，不留一条看不出所以然的气泡。
     private func commitAnswer() {
         let answer = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        record(role: .assistant, content: answer.isEmpty ? "（模型没返回内容）" : answer)
+        record(
+            role: .assistant,
+            content: answer.isEmpty ? "（模型没返回内容）" : answer,
+            reasoning: streamingReasoning
+        )
     }
 
     /// 被中止：收到多少留多少。
     private func finishPartial() {
         let partial = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !partial.isEmpty else { return }
-        record(role: .assistant, content: partial + "\n\n（已停止）")
+        record(
+            role: .assistant,
+            content: partial + "\n\n（已停止）",
+            reasoning: streamingReasoning
+        )
     }
 
     /// 只把**当前会话**的最近几轮交给模型：避免越聊越贵，也避免上一段会话的
@@ -230,9 +255,17 @@ final class ChatStore {
     private func record(
         role: ChatRole,
         content: String,
-        attachments: [PendingAttachment] = []
+        reasoning: String = "",
+        attachments: [PendingAttachment] = [],
+        searchHits: [SearchHit] = []
     ) {
-        let message = KimiChatMessage(role: role, content: content, conversationID: conversationID)
+        let message = KimiChatMessage(
+            role: role,
+            content: content,
+            reasoning: reasoning,
+            searchSnapshot: SearchSnapshotCodec.encode(searchHits),
+            conversationID: conversationID
+        )
         modelContext.insert(message)
         if !attachments.isEmpty {
             AttachmentStore.persist(attachments, on: message, in: modelContext)

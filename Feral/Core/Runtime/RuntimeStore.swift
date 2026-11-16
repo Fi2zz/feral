@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import SwiftusCore
 import SwiftusCredentials
 import SwiftusLLM
 
@@ -74,23 +75,43 @@ final class RuntimeStore {
 
     /// 流式问一句。装配没完成就直接抛，不返回一个只会立刻失败的空流。
     /// `await` 是因为真正建流的那层在 `@ContextTreeActor` 上。
+    /// `system` / `options` 只给轻量请求（如搜索意图判断）覆盖用，正常对话传默认值。
     func askStream(
         question: String,
         conversation: [LlmMessage],
         sessionID: UUID,
         images: [LlmImage] = [],
-        includesSearchResults: Bool = false
+        includesSearchResults: Bool = false,
+        system: String? = nil,
+        options: [String: JSONValue]? = nil
     ) async throws -> AsyncThrowingStream<LlmStreamEvent, Error> {
         guard let runtime else {
             throw RuntimeError.notBootstrapped
         }
         return await runtime.askStream(
-            system: ChatPrompt.system(today: Date(), includesSearchResults: includesSearchResults),
+            system: system ?? ChatPrompt.system(today: Date(), includesSearchResults: includesSearchResults),
             conversation: conversation,
             question: question,
             images: images,
-            headers: CoachLlmConfig.provider.sessionHeaders(sessionID: sessionID)
+            headers: CoachLlmConfig.provider.sessionHeaders(sessionID: sessionID),
+            options: options
         )
+    }
+
+    /// 轻量意图判断：只回 SEARCH / NO_SEARCH。判不出来由调用方当「要搜」兜底。
+    func classifySearchIntent(_ text: String, sessionID: UUID) async throws -> Bool {
+        let stream = try await askStream(
+            question: text,
+            conversation: [],
+            sessionID: sessionID,
+            system: SearchIntent.systemPrompt,
+            options: CoachLlmConfig.lightRequestOptions
+        )
+        var reply = ""
+        for try await event in stream {
+            if case .textDelta(let delta) = event { reply += delta }
+        }
+        return SearchIntent.parse(reply) ?? true
     }
 
     /// 联网搜索。给 ChatStore 在发送前拼上下文用。

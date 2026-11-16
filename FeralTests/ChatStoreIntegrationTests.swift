@@ -59,6 +59,30 @@ struct ChatStoreIntegrationTests {
         #expect(store.isSending == false)
     }
 
+    @Test("思考过程随助手消息落库，收完草稿清掉")
+    func reasoningPersisted() async throws {
+        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("KIMI_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinKimiProvider()
+        defer { restoreProvider() }
+        let restoreKey = MockKimiServer.stashKey()
+        defer { restoreKey() }
+        try CoachKeyStore.save("sk-mock", provider: .kimi)
+
+        let runtimeStore = RuntimeStore()
+        runtimeStore.start()
+        try await waitUntilBooted(runtimeStore)
+        let store = try freshStore(runtimeStore: runtimeStore)
+
+        await store.send("在吗")
+
+        #expect(store.failure == nil)
+        let reply = try #require(store.messages.last)
+        #expect(reply.role == .assistant)
+        #expect(reply.reasoning.contains("先理一下思路"), "思考增量要留在这条助手消息上，翻历史看得到")
+        #expect(store.streamingReasoning.isEmpty, "落库后草稿要清掉")
+    }
+
     @Test("开新会话之后，下一次请求真的不带旧历史")
     func newConversationDropsHistory() async throws {
         setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
@@ -175,6 +199,114 @@ struct ChatStoreIntegrationTests {
         #expect(store.failure == nil)
         let reply = try #require(store.messages.last?.content)
         #expect(reply.contains("搜索 ✓"))
+    }
+
+    @Test("搜索结果随用户消息落库，历史里还能解开")
+    func searchHitsPersisted() async throws {
+        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("KIMI_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinKimiProvider()
+        defer { restoreProvider() }
+        let restoreKey = MockKimiServer.stashKey()
+        defer { restoreKey() }
+        try CoachKeyStore.save("sk-mock", provider: .kimi)
+
+        let runtimeStore = RuntimeStore()
+        runtimeStore.start()
+        try await waitUntilBooted(runtimeStore)
+
+        let defaults = try #require(UserDefaults(suiteName: "search-\(UUID().uuidString)"))
+        KimiConversationStore.startNew(in: defaults)
+        let store = ChatStore(
+            modelContext: TestStore.context,
+            runtime: runtimeStore,
+            search: { _, _ in
+                SearchBundle(
+                    hits: [SearchHit(title: "标题", url: "https://example.com", snippet: "摘要")],
+                    pages: []
+                )
+            },
+            defaults: defaults
+        )
+        store.reload()
+
+        await store.send("最近有什么新闻", searchEnabled: true)
+
+        #expect(store.failure == nil)
+        let question = try #require(store.messages.first { $0.role == .user })
+        let hits = question.searchHits
+        #expect(hits.count == 1)
+        #expect(hits.first?.title == "标题")
+        #expect(hits.first?.url == "https://example.com")
+        #expect(hits.first?.snippet == "摘要")
+    }
+
+    @Test("搜索失败不写快照，只留失败提示")
+    func failedSearchLeavesNoSnapshot() async throws {
+        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("KIMI_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinKimiProvider()
+        defer { restoreProvider() }
+        let restoreKey = MockKimiServer.stashKey()
+        defer { restoreKey() }
+        try CoachKeyStore.save("sk-mock", provider: .kimi)
+
+        let runtimeStore = RuntimeStore()
+        runtimeStore.start()
+        try await waitUntilBooted(runtimeStore)
+
+        let defaults = try #require(UserDefaults(suiteName: "search-\(UUID().uuidString)"))
+        KimiConversationStore.startNew(in: defaults)
+        struct Boom: Error {}
+        let store = ChatStore(
+            modelContext: TestStore.context,
+            runtime: runtimeStore,
+            search: { _, _ in throw Boom() },
+            defaults: defaults
+        )
+        store.reload()
+
+        await store.send("最近有什么新闻", searchEnabled: true)
+
+        #expect(store.failure?.contains("联网搜索失败") == true)
+        let question = try #require(store.messages.first { $0.role == .user })
+        #expect(question.searchHits.isEmpty)
+    }
+
+    @Test("真实装配下：模型判「不用搜」就跳过搜索")
+    func classifierSkipsSearchEndToEnd() async throws {
+        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("KIMI_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinKimiProvider()
+        defer { restoreProvider() }
+        let restoreKey = MockKimiServer.stashKey()
+        defer { restoreKey() }
+        try CoachKeyStore.save("sk-mock", provider: .kimi)
+
+        let runtimeStore = RuntimeStore()
+        runtimeStore.start()
+        try await waitUntilBooted(runtimeStore)
+
+        let defaults = try #require(UserDefaults(suiteName: "search-\(UUID().uuidString)"))
+        KimiConversationStore.startNew(in: defaults)
+        var searches = 0
+        let store = ChatStore(
+            modelContext: TestStore.context,
+            runtime: runtimeStore,
+            search: { _, _ in
+                searches += 1
+                return .empty
+            },
+            defaults: defaults
+        )
+        store.reload()
+
+        await store.send("闲聊一下，你最近怎么样", searchEnabled: true)
+
+        #expect(store.failure == nil)
+        #expect(searches == 0, "分类器说不搜，就不该真的联网")
+        let reply = try #require(store.messages.last?.content)
+        #expect(reply.contains("搜索 ✗"), "请求里不该带 <search_results>")
     }
 
     /// 一条用例一段独立会话。测试共用 `TestStore.context` 这一个消息库，如果都用

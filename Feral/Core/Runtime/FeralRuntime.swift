@@ -58,7 +58,8 @@ final class FeralRuntime {
         conversation: [LlmMessage],
         question: String,
         images: [LlmImage] = [],
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        options: [String: JSONValue]? = nil
     ) -> AsyncThrowingStream<LlmStreamEvent, Error> {
         provider.chatStream(
             chatRequest(
@@ -66,7 +67,8 @@ final class FeralRuntime {
                 conversation: conversation,
                 question: question,
                 images: images,
-                headers: headers
+                headers: headers,
+                options: options
             )
         )
     }
@@ -85,13 +87,14 @@ final class FeralRuntime {
         conversation: [LlmMessage],
         question: String,
         images: [LlmImage] = [],
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        options: [String: JSONValue]? = nil
     ) -> LlmRequest {
         var user = LlmMessage("user", question)
         user.images = images
         return LlmRequest(
             messages: [LlmMessage("system", system)] + conversation + [user],
-            options: CoachLlmConfig.requestOptions,
+            options: options ?? CoachLlmConfig.requestOptions,
             headers: headers.isEmpty ? nil : headers
         )
     }

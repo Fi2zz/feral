@@ -51,16 +51,21 @@ enum CoachLlmConfig {
     }
 
     /// 要并进请求体顶层的字段。按当前模型的能力位组，一个多余字段都不发。
-    static var requestOptions: [String: JSONValue]? {
+    static var requestOptions: [String: JSONValue]? { options(effort: reasoningEffort, thinking: true) }
+
+    /// 意图判断这类轻量请求用低档，且不主动打开思考：只要一个词，不值得多等。
+    static var lightRequestOptions: [String: JSONValue]? { options(effort: .low, thinking: false) }
+
+    private static func options(effort: ReasoningEffort, thinking: Bool) -> [String: JSONValue]? {
         guard let current = provider.models.first(where: { $0.id == model }) else {
             return nil
         }
         var options: [String: JSONValue] = [:]
-        if current.acceptsThinkingToggle {
+        if thinking, current.acceptsThinkingToggle {
             options["thinking"] = .object(["type": .string("enabled")])
         }
         if current.acceptsReasoningEffort {
-            options["reasoning_effort"] = .string(reasoningEffort.rawValue)
+            options["reasoning_effort"] = .string(effort.rawValue)
         }
         return options.isEmpty ? nil : options
     }
