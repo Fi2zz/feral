@@ -49,8 +49,10 @@ service `com.fi2zz.feral.moonshot`、account `KIMI_API_KEY`；DeepSeek 是
 - **流式**：走 Swiftus 的 `chatStream`，正文增量边收边显示；思考增量先实时展开，
   落库后收成助手气泡上方的「思考过程」折叠区（翻历史也在）。生成中发送键变成停止键，
   停下来的部分照实留下并标「（已停止）」，已收到的思考一起留着。
-- **markdown**：`MarkdownParser` 先把回复切成段落/标题/列表/代码块，行内格式（粗体、行内代码、
-  链接）交给系统 `AttributedString(markdown:)`——`Text` 不渲染列表和代码块，所以块级得自己切。
+- **markdown / 聊天流**：聊天流由 `ChatWebTranscript`（WKWebView 容器）加载 `web/` 构建出的
+  `Resources/ChatWeb/chat.html`，由 React 页面负责 Markdown 渲染、流式增量与失败横幅。
+  旧的 `MarkdownParser` / `MarkdownText` / `ChatTranscript` / `ChatFailureBanner` 源码仍在
+  磁盘上，但已通过 `project.yml` 的 excludes 退出编译与测试目标，不再被引用。
 - **输入框**：圆角矩形，底部是「深度思考 / 智能搜索」两个开关和「＋ / 语音 / 发送」。
   `＋` 可以选照片或纯文本文件；有内容时麦克风位置换成发送键，生成中变停止键。语音先置灰占位。
 - **深度思考**：开 → `reasoning_effort = max`，关 → `high`；模型不认这个参数时置灰。
@@ -153,16 +155,20 @@ Feral/
 │   ├── Models/     SwiftData 模型与容器工厂（KimiChatMessage / ChatAttachment）
 │   ├── Attachments/ 文本文件读取、图片压缩、附件落库
 │   ├── Coach/      system prompt、会话分组与当前会话记录
-│   ├── Markdown/   Markdown 分块解析
+│   ├── Markdown/   Markdown 分块解析（旧实现，已退出编译）
 │   ├── Search/     Exa / Parallel MCP 客户端、搜索 Key、开关与结果格式化
 │   ├── Runtime/    Swiftus 上下文树 + 钥匙串凭据：FeralRuntime / RuntimeStore
 │   └── Support/    日期格式化
-├── Features/Chat/  对话界面：消息流、输入条、设置、历史会话、搜索 Key
-└── Resources/      Assets.xcassets、Info.plist（由 xcodegen 生成）
+├── Features/Chat/  对话界面：WebView 聊天流、输入条、设置、历史会话、搜索 Key
+└── Resources/      Assets.xcassets、Info.plist、ChatWeb/chat.html（由 xcodegen 生成）
 FeralTests/         swift-testing 用例
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）
 docs/               Swiftus 接入文档
+web/                WebView 聊天页（React + Vite，构建产物打进 ChatWeb/chat.html）
 ```
+
+> 回滚到旧的 Markdown 渲染实现：`git revert` 依次撤销「feat(chat): 聊天流改由 WebView 渲染」
+> 与「chore(chat): 旧渲染实现退出编译与测试」两个提交，再把 `project.yml` 的 excludes 去掉即可。
 
 ## 已经定下来的决策
 
