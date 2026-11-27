@@ -6,6 +6,7 @@ import WebKit
 /// 通过 `TranscriptCommand` 桥接到 Web 端渲染。
 struct ChatWebTranscript: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let messages: [KimiChatMessage]
     let streamingText: String
@@ -21,6 +22,7 @@ struct ChatWebTranscript: View {
     var body: some View {
         let theme = colorScheme == .dark ? "dark" : "light"
         let fontScale = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17) / 17
+        _ = dynamicTypeSize // 让 Dynamic Type 变化触发 body 重算，从而更新 fontScale
 
         return ZStack {
             TranscriptWebView(
@@ -99,6 +101,7 @@ private struct TranscriptWebView: UIViewRepresentable {
 
         if coordinator.lastRetryToken != retryToken {
             coordinator.lastRetryToken = retryToken
+            coordinator.isReady = false
             if let url = coordinator.chatURL {
                 webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
             }
@@ -146,8 +149,7 @@ private final class TranscriptWebViewCoordinator: NSObject {
     fileprivate weak var webView: WKWebView?
     fileprivate(set) var chatURL: URL?
     fileprivate(set) var lastRetryToken: Int = -1
-
-    private var isReady = false
+    fileprivate(set) var isReady = false
     private var lastSentIDs: [UUID] = []
     private var lastStream: TranscriptCommand?
     private var lastStatus: TranscriptCommand?
@@ -201,25 +203,30 @@ private final class TranscriptWebViewCoordinator: NSObject {
         self.currentTheme = theme
         self.currentFontScale = fontScale
 
-        if needsFullReset {
-            needsFullReset = false
-            lastSentIDs = []
-        }
-
         let payloads = messages.map(TranscriptSnapshotBuilder.message(from:))
         updateSchemeHandlerImages(messages)
 
-        let diff = TranscriptDiffing.diff(sentIDs: lastSentIDs, payloads: payloads)
-        switch diff {
-        case .none:
-            break
-        case .reset(let newPayloads):
-            let snapshot = TranscriptSnapshot(messages: newPayloads, theme: theme, fontScale: fontScale)
+        // 页面未就绪时只保留最新状态，由 ready() 做一次全量同步。
+        guard isReady else { return }
+
+        if needsFullReset {
+            needsFullReset = false
+            let snapshot = TranscriptSnapshot(messages: payloads, theme: theme, fontScale: fontScale)
             pump.enqueue(.reset(snapshot))
             lastSentIDs = payloads.map(\.id)
-        case .append(let appended):
-            pump.enqueue(.append(appended))
-            lastSentIDs = payloads.map(\.id)
+        } else {
+            let diff = TranscriptDiffing.diff(sentIDs: lastSentIDs, payloads: payloads)
+            switch diff {
+            case .none:
+                break
+            case .reset(let newPayloads):
+                let snapshot = TranscriptSnapshot(messages: newPayloads, theme: theme, fontScale: fontScale)
+                pump.enqueue(.reset(snapshot))
+                lastSentIDs = payloads.map(\.id)
+            case .append(let appended):
+                pump.enqueue(.append(appended))
+                lastSentIDs = payloads.map(\.id)
+            }
         }
 
         let streamCommand = TranscriptCommand.stream(
@@ -298,11 +305,19 @@ private final class TranscriptWebViewCoordinator: NSObject {
 
     private func enqueueStream(_ command: TranscriptCommand) {
         pendingStream = command
-        streamTask?.cancel()
+        // 如果已有 flush 在排队，只更新 pending 值；没有才开新 50 ms 窗口。
+        guard streamTask == nil else { return }
         streamTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(50))
-            guard let self, !Task.isCancelled else { return }
-            self.flushStream()
+            guard let self else { return }
+            repeat {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard self.isReady else {
+                    self.pendingStream = nil
+                    break
+                }
+                self.flushStream()
+            } while self.pendingStream != nil
+            self.streamTask = nil
         }
     }
 
@@ -380,10 +395,12 @@ extension TranscriptWebViewCoordinator: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        isReady = false
         loadFailed.wrappedValue = true
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isReady = false
         guard let url = chatURL else { return }
         webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     }
