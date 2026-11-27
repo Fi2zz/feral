@@ -146,6 +146,21 @@ OpenCode Go 生效**（选了 DeepSeek 时环境变量不顶任何东西，免�
 假服务的回话会把收到的东西回述一遍——system 字数、`x-opencode-session`、历史几条、最后一句是什么——
 所以它同时是一份「发出去的到底是什么」的现场证据。
 
+## Web 聊天页（web/）开发与构建
+
+聊天流页面是 React + Vite 单文件应用：源码在 `web/`，构建产物打进
+`Feral/Resources/ChatWeb/chat.html`。
+
+| 命令 | 作用 |
+|---|---|
+| `npm run dev`（或 `make web-dev`） | 在浏览器里用假数据调页面 |
+| `npm test`（或 `make web-test`） | 跑 Web 测试 |
+| `make web` | 构建并更新 `chat.html` |
+| `make web-check` | 核对 `chat.html` 是否与 `web/` 源码一致 |
+
+`Feral/Resources/ChatWeb/chat.html` 是**提交入库的 Vite 构建产物**：改了 `web/` 源码后要跑
+`make web` 重新构建，并把产物与源码一起提交；`make web-check` 在两者不一致时直接报错。
+
 ## 目录结构
 
 ```
@@ -160,15 +175,15 @@ Feral/
 │   ├── Runtime/    Swiftus 上下文树 + 钥匙串凭据：FeralRuntime / RuntimeStore
 │   └── Support/    日期格式化
 ├── Features/Chat/  对话界面：WebView 聊天流、输入条、设置、历史会话、搜索 Key
-└── Resources/      Assets.xcassets、Info.plist、ChatWeb/chat.html（由 xcodegen 生成）
+└── Resources/      Assets.xcassets、Info.plist（由 xcodegen 生成）、ChatWeb/chat.html（Vite 构建产物，随 web/ 一起提交）
 FeralTests/         swift-testing 用例
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）
 docs/               Swiftus 接入文档
 web/                WebView 聊天页（React + Vite，构建产物打进 ChatWeb/chat.html）
 ```
 
-> 回滚到旧的 Markdown 渲染实现：`git revert` 依次撤销「feat(chat): 聊天流改由 WebView 渲染」
-> 与「chore(chat): 旧渲染实现退出编译与测试」两个提交，再把 `project.yml` 的 excludes 去掉即可。
+> 回滚到旧的 Markdown 渲染实现：`git revert` 依次撤销「chore(chat): 旧渲染实现退出编译与测试」
+> 与「feat(chat): 聊天流改由 WebView 渲染」两个提交即可（先撤较新的 chore，再撤 feat）。
 
 ## 已经定下来的决策
 
