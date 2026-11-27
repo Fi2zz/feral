@@ -92,7 +92,8 @@ MarkdownUI 或 Apple swift-markdown 自渲染能补齐表格、引用、嵌套�
 
 新增：
 
-- `Feral/Features/Chat/ChatWebTranscript.swift`：`UIViewRepresentable` + `ChatTranscriptBridge`（`WKScriptMessageHandler`、命令队列、节流）。
+- `Feral/Features/Chat/ChatWebTranscript.swift`：`UIViewRepresentable` + `ChatTranscriptBridge`（`WKScriptMessageHandler`、命令队列、节流、重同步）。
+- `Feral/Features/Chat/AttachmentSchemeHandler.swift`：`WKURLSchemeHandler`，按附件 id 提供缩略图并缓存。
 - `Feral/Features/Chat/TranscriptSnapshot.swift`：可编码的消息快照、附件快照、搜索命中快照，以及「全量重置 / 追加后缀」的 diff 逻辑。
 - `FeralTests/TranscriptSnapshotTests.swift`。
 - `web/`：独立的 Web 工程（见下）。
@@ -145,7 +146,14 @@ web/
 - `Feral/Core/Markdown/MarkdownParser.swift`
 - `FeralTests/MarkdownParserTests.swift`
 
-这些文件仍然参与编译，`MarkdownParserTests` 仍然照跑，回滚时把 `ChatView` 的引用换回去即可。清理留到后续单独一次改动。
+这些文件仍然参与编译，`MarkdownParserTests` 仍然照跑。清理留到后续单独一次改动。
+
+### 回滚与加载失败
+
+- 回滚方式：`git revert` 切换 `ChatView` 的那个提交。引用、失败横幅、搜索行三处会一起回来；没有文件需要恢复。
+- 不做运行时降级到旧渲染器，否则就重新引用了它，违背本次「只是不引用」的约束。
+- `chat.html` 本地加载失败（文件缺失或损坏）时，显示一个最小的 SwiftUI 错误页 + 「重试」按钮；重试即重建 WebView，不退回旧渲染。
+- 旧实现的删除是后续独立改动，本次不设时间点。
 
 ### Swift 侧状态同步
 
@@ -163,7 +171,16 @@ web/
 2. `streamingText` / `streamingReasoning` 变化：合并到下一帧发送（见节流），发完整文本而不是增量，避免丢包后状态错位。
 3. `isSending` 变化：更新 `stream` 的 `active`；`isSearching` / `failure` 变化：发 `status`；`colorScheme` / 动态字体缩放变化：发 `theme`。
 
-附件图片编码为 `data:image/...;base64,...` 放进快照。只在新增消息时编码一次，不会随流式更新反复编码。文本附件只传文件名与 kind，不传正文（现有界面也只显示文件名 chip）。
+附件图片不进入 JSON：快照只带 `attachmentId`，Web 侧用 `<img src="feral-attachment://<id>">`，由 `WKURLSchemeHandler` 从已发送的附件字节里取图。首次请求时降到长边 720px、JPEG 0.7，按附件 id 缓存（`NSCache`），避免把 2048px 原图塞进 180pt 的显示位，也避免 `reset` 携带几 MB 的 base64。未知 id 返回 404，不暴露文件路径。文本附件只传文件名与 kind，不传正文（现有界面也只显示文件名 chip）。
+
+这样 `reset` 的体积只跟消息条数有关，与图片大小无关；图片由 WebKit 按可见性懒加载，滚动到才解码。
+
+### 重同步与失败恢复
+
+- `ready` 不是一次性握手，而是重同步信号：桥接丢掉 `lastSentIDs`，重发 `reset`（完整 messages、theme、fontScale），再补 `stream` 与 `status`。首次加载的空会话也走同一条路径。
+- `evaluateJavaScript` 抛错时置 `needsFullReset = true`，下一次成功发送前先 `reset`，避免 id 列表还对得上、页面却已经空了。
+- 实现 `webViewWebContentProcessDidTerminate`：重新 `loadFileURL`；加载后的 `ready` 自然触发上面的重同步。
+- 不缓存整份快照：`updateUIView` 随时能拿到当前状态，重发当前值比维护一份可能过期的镜像更稳。
 
 ### 桥接协议
 
@@ -177,7 +194,7 @@ Swift → JS，统一入口 `window.feral.receive(command)`：
 | `status` | `{ searching: Bool, failure: String? }` | 搜索中提示与失败提示 |
 | `theme` | `{ theme, fontScale }` | 深色/浅色与动态字体变化 |
 
-`Message` 快照字段：`id`、`role`（`user` / `assistant`）、`content`、`reasoning`、`createdAt`、`searchHits[]`、`attachments[]`。附件字段：`id`、`kind`（`image` / `textFile`）、`fileName`、`dataURL`（仅图片）。
+`Message` 快照字段：`id`、`role`（`user` / `assistant`）、`content`、`reasoning`、`createdAt`、`searchHits[]`、`attachments[]`。附件字段：`id`、`kind`（`image` / `textFile`）、`fileName`、`url`（仅图片，形如 `feral-attachment://<id>`）。
 
 JS → Swift，`window.webkit.messageHandlers.feral.postMessage(...)`：
 
@@ -193,7 +210,7 @@ Swift 侧链接处理只接受 `http` / `https`，用 `UIApplication.shared.open
 ### 节流
 
 - 流式更新 50ms 合并一次，保留最新值；`evaluateJavaScript` 未返回时继续积累，返回后整帧发送最新值，不排队积压。
-- 发送失败（页面未就绪、JS 异常）只记录日志，不阻塞输入；最终一致性由下一条消息或 `reset` 修正。
+- 发送失败（页面未就绪、JS 异常）只记录日志，不阻塞输入；置 `needsFullReset`，由下一次 `ready` 或下一次成功发送触发全量重同步。
 
 ### Web 侧渲染
 
@@ -229,6 +246,7 @@ Swift 侧链接处理只接受 `http` / `https`，用 `UIApplication.shared.open
 #### 滚动
 
 - 新内容到达时，若用户距底部小于约 80px，自动贴底；否则保持不动并显示「回到底部」浮动按钮。
+- 视口变化（键盘弹出/收起、状态区出现或消失）也要处理：用 `ResizeObserver` 观察滚动容器与内容，若之前处于贴底状态，在下一帧重新贴底，否则保持当前位置。
 - 会话切换 / `reset` 后直接贴底。
 - `prefers-reduced-motion` 时关闭平滑滚动。
 - 贴底判定做成 `scroll.ts` 里的纯函数，单测覆盖，不依赖真实布局。
@@ -263,8 +281,9 @@ Swift 侧链接处理只接受 `http` / `https`，用 `UIApplication.shared.open
 
 Swift 单元测试：
 
-- `TranscriptSnapshot` 编码：角色映射、搜索命中、图片 data URL、文本附件只带文件名。
+- `TranscriptSnapshot` 编码：角色映射、搜索命中、图片只带 `feral-attachment://<id>`、文本附件只带文件名。
 - diff：前缀追加、全量替换、id 相同不发。
+- `AttachmentSchemeHandler`：合法 id 返回图片、未知 id 返回 404、缩略图缓存命中不重复解码。
 - 保留现有 `ChatStoreIntegrationTests` 等，不触碰。
 
 Web 测试（Vitest + jsdom + Testing Library）：
@@ -272,7 +291,8 @@ Web 测试（Vitest + jsdom + Testing Library）：
 - `markdown.ts`：GFM 表格/引用/嵌套列表/任务列表、`breaks` 行为、XSS 用例（`<script>`、事件属性、`javascript:` 链接、`img` 一律被清掉）。
 - `store.ts`：`reset` / `append` / `stream` / `status` / `theme` 的命令回放，顺序与幂等。
 - 组件：用户消息有气泡、助手消息无气泡；思考折叠；搜索命中折叠；流式占位；空会话；失败提示点击发 `dismissFailure`；代码复制发 `copyCode`；链接点击发 `openLink`；非 http(s) 不发。
-- `scroll.ts`：贴底阈值与「用户已上滚」判定。
+- `scroll.ts`：贴底阈值、「用户已上滚」判定，以及视口变化时是否重新贴底。
+- 协议共用一份 fixture：`FeralTests/Fixtures/transcript-protocol.json`。Swift 测试用生产编码器（`.sortedKeys`、日期用 epoch 毫秒）编码同一份样例并与之逐字节比较；Vitest 读同一个文件回放到 reducer 并断言渲染。任一侧改了字段名都会在另一侧失败。
 - 假数据页：`npm run dev` / `test/fixtures.ts` 共用一套 fixture，既能浏览器里看，也能测试用。
 
 手动检查清单：
@@ -284,6 +304,7 @@ Web 测试（Vitest + jsdom + Testing Library）：
 - 思考过程折叠；搜索命中折叠。
 - 失败提示出现、点掉后消失；搜索中提示随阶段出现与消失。
 - 用户气泡与助手全宽样式；图片与文本附件。
+- 图片经 `feral-attachment://` 加载：首次出现、滚动回收再出现、切会话后重启都正常；未知 id 不崩。
 - 切会话、开新会话、删会话、杀进程重启。
 - 链接在外部打开；非 http(s) 链接无效。
 - VoiceOver 阅读顺序；长按选择复制。
@@ -294,7 +315,7 @@ Web 测试（Vitest + jsdom + Testing Library）：
 1. 搭 `web/` 工程（React + TS + Vite + Vitest），用 fixture 在浏览器里先跑通消息、气泡、Markdown、状态条。
 2. 加 `TranscriptSnapshot` 与 diff，补 Swift 单元测试（纯 Swift，不动界面）。
 3. 配 `vite-plugin-singlefile` 与 Makefile 目标，把产物落到 `Feral/Resources/ChatWeb/chat.html`。
-4. 加桥接骨架，在模拟器里跑通加载、`ready`、`reset`。
+4. 加桥接骨架与附件 scheme handler，在模拟器里跑通加载、`ready`、`reset`、图片。
 5. 把 `ChatView` 对 `ChatTranscript` 的引用换成 `ChatWebTranscript`，并把空会话提示、失败提示、搜索中提示一并移入 Web。
 6. 接流式与主题/字体推送，调节流与滚动。
 7. 确认旧实现已退出引用链（文件保留、测试保留），更新 README。
@@ -309,6 +330,7 @@ Web 测试（Vitest + jsdom + Testing Library）：
 - 内联产物预计几百 KB；本地加载没问题，但会增大 App 包体。
 - 两套工具链（Swift + TS）意味着测试要分两条命令跑；README 与 Makefile 必须写清楚。
 - 新旧两套渲染代码并存；旧实现仍参与编译、旧测试仍照跑。README 要标明 legacy，避免后来者误改错的那份。
+- `feral-attachment://` 自定义 scheme 需要尽早验证；若 WebKit 拒绝在 `file://` 页面里加载自定义 scheme，退回「缩略图 data URL + 单条会话图片总量上限」的方案，而不是退回原图 base64。
 - `marked` / `highlight.js` / `vite-plugin-singlefile` 版本升级可能改变输出；用 lockfile 固定，并在 README 记录升级方式。
 - 流式节流间隔需要实测调整；50ms 是起点。
 
