@@ -21,3 +21,12 @@ export type NativeEvent =
   | { type: "openLink"; url: string }
   | { type: "copyCode"; text: string }
   | { type: "dismissFailure" };
+
+declare global {
+  interface Window {
+    feral?: { receive: (command: Command) => void };
+    webkit?: {
+      messageHandlers: { feral?: { postMessage: (event: NativeEvent) => void } };
+    };
+  }
+}
