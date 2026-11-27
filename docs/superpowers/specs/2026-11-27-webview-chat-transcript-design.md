@@ -7,13 +7,15 @@
 
 当前聊天流由 SwiftUI 自绘：`ChatTranscript` + `Bubble` + `MarkdownText`，Markdown 结构由 166 行的 `MarkdownParser` 主动裁剪到段落、标题、列表、代码块，注释里写明表格、引用、脚注不做。想补表格、引用、嵌套列表、代码高亮这类呈现时，原生侧每加一项都要改分块器、写渲染、补测试；Web 侧有 marked、highlight.js 这类现成组件。
 
-所以把**消息流整块**交给一个 WKWebView 渲染，输入框、工具栏、失败提示、搜索中提示继续留在 SwiftUI。
+所以把**输入框和工具栏以上的一切**交给一个 WKWebView 渲染：消息流、空会话提示、失败提示、搜索中提示都在 Web 里。SwiftUI 只负责输入框（`ChatComposer`）和工具栏（历史、新会话、设置）。
 
 用户消息用气泡包裹：右侧、强调色底、宽度受限。助手（以及未来的系统）消息直接铺开渲染 Markdown，不加气泡。
 
 ## 目标
 
-- 消息流由单个 `WKWebView` 渲染，SwiftUI 只负责输入区与页面级状态。
+- 消息流、空会话提示、失败提示、搜索中提示由单个 `WKWebView` 渲染；SwiftUI 只负责输入框与工具栏。
+- 失败提示可点掉；点掉的动作通过桥接回传 `ChatStore.dismissFailure()`。
+- 搜索中提示与失败提示固定在 WebView 底部、紧贴输入框，不随消息滚动。
 - 支持 GFM：表格、引用、嵌套列表、任务列表、删除线、围栏代码块与语法高亮。
 - 用户消息右侧气泡；非用户消息全宽、无背景。
 - 保留现有信息与行为：流式正文、思考过程折叠、搜索命中折叠、图片/文本附件、贴底自动滚动、空会话提示。
@@ -25,7 +27,7 @@
 - 不做数学公式（KaTeX）和 mermaid，结构上留位置，后续可加。
 - 不做消息虚拟化或分页；长会话先接受全量 DOM。
 - 不改 `ChatStore`、`KimiChatMessage`、`ChatAttachment`、持久化与请求逻辑。
-- 不把输入框、工具栏、设置面板搬进 WebView。
+- 不把输入框、工具栏、设置面板搬进 WebView；除此之外的页面内容都在 Web 里。
 - 不做 Web 侧持久化，JS 不存任何对话状态。
 
 ## 反目标
@@ -73,11 +75,13 @@ MarkdownUI 或 Apple swift-markdown 自渲染能补齐表格、引用、嵌套�
 
 改动：
 
-- `Feral/Features/Chat/ChatTranscript.swift`：重写为「空会话 SwiftUI 提示 + `ChatWebView`」的薄容器，删除 `Bubble`、`SearchNote`、`TypingIndicator`、`CollapsibleNote`、`bubbleBackground`。
+- `Feral/Features/Chat/ChatTranscript.swift`：重写为只装 `ChatWebView` 的薄容器，删除 `Bubble`、`SearchNote`、`TypingIndicator`、`CollapsibleNote`、`bubbleBackground`；空会话提示、失败提示、搜索中提示全部移入 Web。
+- `Feral/Features/Chat/ChatView.swift`：去掉 `ChatFailureBanner` 与「正在联网搜索…」的 HStack，页面只留 `ChatTranscript` + `ChatComposer` + 工具栏与 sheet。
 
 删除（迁移完成后）：
 
 - `Feral/Features/Chat/MarkdownText.swift`
+- `Feral/Features/Chat/ChatFailureBanner.swift`
 - `Feral/Core/Markdown/MarkdownParser.swift`
 - `FeralTests/MarkdownParserTests.swift`
 - README 中关于 `MarkdownParser` 的描述改为 Web 渲染说明。
@@ -96,7 +100,7 @@ MarkdownUI 或 Apple swift-markdown 自渲染能补齐表格、引用、嵌套�
    - 旧列表是新列表的前缀：只编码并发送新增后缀（`append`）。
    - 否则：视为换会话，编码全量发送（`reset`）。
 2. `streamingText` / `streamingReasoning` 变化：合并到下一帧发送（见节流），发完整文本而不是增量，避免丢包后状态错位。
-3. `isSending` 变化、`colorScheme` 变化、动态字体缩放变化：立即发送对应命令。
+3. `isSending` 变化：更新 `stream` 的 `active`；`isSearching` / `failure` 变化：发 `status`；`colorScheme` / 动态字体缩放变化：发 `theme`。
 
 附件图片编码为 `data:image/...;base64,...` 放进快照。只在新增消息时编码一次，不会随流式更新反复编码。文本附件只传文件名与 kind，不传正文（现有界面也只显示文件名 chip）。
 
@@ -109,6 +113,7 @@ Swift → JS，统一入口 `window.feral.receive(command)`：
 | `reset` | `{ messages: [Message], theme, fontScale }` | 启动、切会话、重载 |
 | `append` | `{ messages: [Message] }` | 新消息落库 |
 | `stream` | `{ text, reasoning, active }` | 流式正文与思考；`active: false` 表示清掉流式气泡 |
+| `status` | `{ searching: Bool, failure: String? }` | 搜索中提示与失败提示 |
 | `theme` | `{ theme, fontScale }` | 深色/浅色与动态字体变化 |
 
 `Message` 快照字段：`id`、`role`（`user` / `assistant`）、`content`、`reasoning`、`createdAt`、`searchHits[]`、`attachments[]`。附件字段：`id`、`kind`（`image` / `textFile`）、`fileName`、`dataURL`（仅图片）。
@@ -120,6 +125,7 @@ JS → Swift，`window.webkit.messageHandlers.feral.postMessage(...)`：
 | `ready` | `{}` | 页面加载完成，Swift 开始推送；在此之前命令排队 |
 | `openLink` | `{ url }` | 用户点了 http/https 链接 |
 | `copyCode` | `{ text }` | 复制代码块（`navigator.clipboard` 在 `file://` 下不可靠，走 `UIPasteboard`) |
+| `dismissFailure` | `{}` | 用户点掉失败提示，Swift 调 `ChatStore.dismissFailure()` |
 
 Swift 侧链接处理只接受 `http` / `https`，用 `UIApplication.shared.open` 打开，与现在 `Link` 的行为一致。非 http(s) 一律忽略。`WKNavigationDelegate` 再兜一层：取消任何非本地页面导航。
 
@@ -149,6 +155,14 @@ Markdown 管线：
 - 搜索命中挂在对应的用户消息下方（与现在一致），折叠块标题「搜索了 N 条结果」，展开显示标题、链接、摘要。
 - 代码块：右上角复制按钮，语言标签，横向滚动。
 - 流式且正文为空时显示「正在生成…」占位。
+
+页面级状态（都在滚动区之外，固定在 WebView 底部）：
+
+- 空会话：一行灰色提示，沿用现有文案「问点什么吧，比如「帮我写一段周报开头」。」。
+- 搜索中：spinner + 「正在联网搜索…」，由 `status.searching` 控制显隐。
+- 失败：警告图标 + 文案 + `×`，由 `status.failure` 控制；点整行或 `×` 发 `dismissFailure`。
+
+布局上 WebView 是一个 flex 列：上方可滚动的消息区，下方固定的状态区；状态区没有内容时不占高度，保证紧贴 SwiftUI 输入框。
 
 滚动：
 
@@ -199,17 +213,18 @@ JS：本次不引入 JS 测试框架。把「文本 → HTML」收敛成纯函�
 - 代码块高亮、横向滚动、复制。
 - 长回复流式：不闪、不卡、贴底；上滚后不被拽回。
 - 思考过程折叠；搜索命中折叠。
+- 失败提示出现、点掉后消失；搜索中提示随阶段出现与消失。
 - 用户气泡与助手全宽样式；图片与文本附件。
 - 切会话、开新会话、删会话、杀进程重启。
 - 链接在外部打开；非 http(s) 链接无效。
 - VoiceOver 阅读顺序；长按选择复制。
-- 空会话提示不触发 WebView 反复加载。
+- 空会话提示由 Web 正确显示，且不触发 WebView 反复加载。
 
 ## 实施顺序
 
 1. 加 `TranscriptSnapshot` 与 diff，补单元测试（纯 Swift，不动界面）。
 2. 加 `ChatWeb/` 静态资源与桥接骨架；用一个假数据页面在模拟器里跑通加载、`ready`、`reset`。
-3. 用 `ChatWebView` 替换 `ChatTranscript` 主体，保留空会话提示与外部状态条。
+3. 用 `ChatWebView` 替换 `ChatTranscript` 主体，并把空会话提示、失败提示、搜索中提示一并移入 Web。
 4. 接流式与主题/字体推送，调节流与滚动。
 5. 删除原生 Markdown 渲染与旧测试，更新 README。
 6. 跑完整手动清单与单元测试。
