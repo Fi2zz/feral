@@ -24,24 +24,15 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ChatTranscript(
+                ChatWebTranscript(
                     messages: store?.messages ?? [],
                     streamingText: store?.streamingText ?? "",
                     streamingReasoning: store?.streamingReasoning ?? "",
-                    isSending: store?.isSending ?? false
+                    isSending: store?.isSending ?? false,
+                    isSearching: store?.isSearching ?? false,
+                    failure: store?.failure,
+                    onDismissFailure: { store?.dismissFailure() }
                 )
-                ChatFailureBanner(failure: store?.failure, onDismiss: { store?.dismissFailure() })
-                if store?.isSearching == true {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("正在联网搜索…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 4)
-                }
                 ChatComposer(
                     text: $draft,
                     isSending: store?.isSending ?? false,
