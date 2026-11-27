@@ -275,7 +275,7 @@ Swift 侧链接处理只接受 `http` / `https`，用 `UIApplication.shared.open
   - `make web-check`：重新构建后 `git diff --exit-code -- Feral/Resources/ChatWeb/chat.html`，防止产物过期。
   - `build` / `test` / `install` 依赖 `web`。
 - XcodeGen 仍然只认 `Feral/Resources/ChatWeb/chat.html` 一个文件，不需要改 `project.yml` 的资源规则。
-- Swift 用 `Bundle.main.url(forResource: "chat", withExtension: "html", subdirectory: "ChatWeb")`，再 `loadFileURL(url, allowingReadAccessTo: ChatWeb 目录)`。
+- Swift 用 `Bundle.main.url(forResource: "chat", withExtension: "html")` 找页面，再 `loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())`。XcodeGen 默认把资源文件平铺进 bundle 根，不保留 `ChatWeb/` 子目录；若实际保留了子目录，再加一次 `subdirectory: "ChatWeb"` 的兜底查找。产物是单文件，不需要额外读取权限。
 - 配置：`isOpaque = false`、`backgroundColor = .clear`、`scrollView.contentInsetAdjustmentBehavior = .never`，避免白闪与双重安全区；Debug 下 `isInspectable = true`。
 
 ### 测试与验证
