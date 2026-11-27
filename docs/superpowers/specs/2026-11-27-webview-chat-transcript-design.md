@@ -21,6 +21,7 @@
 - 保留现有信息与行为：流式正文、思考过程折叠、搜索命中折叠、图片/文本附件、贴底自动滚动、空会话提示。
 - 跟随系统深色模式与动态字体。
 - Web 侧有类型约束和自动化测试，渲染规则与桥接协议都能在没有 App 的情况下验证。
+- 旧 SwiftUI 渲染实现原样保留、不再被引用；本次不删除，方便回滚。
 
 ## 非目标
 
@@ -30,6 +31,7 @@
 - 不把输入框、工具栏、设置面板搬进 WebView；除此之外的页面内容都在 Web 里。
 - 不做 Web 侧持久化，JS 不存任何对话状态。
 - 不做多页面、路由、SSR。
+- 不删除 `ChatTranscript`、`ChatFailureBanner`、`MarkdownText`、`MarkdownParser` 及其测试；它们只是退出引用链。
 
 ## 反目标
 
@@ -50,7 +52,7 @@
 
 ### A. 单个 WebView 渲染整段对话（选定）
 
-`ChatTranscript` 的主体换成一个包 `WKWebView` 的 `UIViewRepresentable`。Swift 把消息快照、流式正文、思考内容、主题推给 JS；Web 侧负责 DOM、Markdown、高亮、滚动与选择。WebView 填充输入框上方剩余空间，自己管滚动。
+新增一个包 `WKWebView` 的 `UIViewRepresentable`，替换 `ChatView` 里对 `ChatTranscript` 的引用。Swift 把消息快照、流式正文、思考内容、主题推给 JS；Web 侧负责 DOM、Markdown、高亮、滚动与选择。WebView 填充输入框上方剩余空间，自己管滚动。旧的 `ChatTranscript` 原样留在仓库里，只是不再被引用。
 
 - 好处：滚动、长按选择、代码块复制、表格、公式（以后）、语法高亮都在 Web 侧解决；SwiftUI 页面结构基本不动。
 - 代价：Web 侧有一份渲染副本；启动时有一次本地页面加载；无障碍、动态字体、系统「查找」需要逐项验证；流式更新必须节流。
@@ -90,7 +92,7 @@ MarkdownUI 或 Apple swift-markdown 自渲染能补齐表格、引用、嵌套�
 
 新增：
 
-- `Feral/Features/Chat/ChatWebView.swift`：`UIViewRepresentable` + `ChatTranscriptBridge`（`WKScriptMessageHandler`、命令队列、节流）。
+- `Feral/Features/Chat/ChatWebTranscript.swift`：`UIViewRepresentable` + `ChatTranscriptBridge`（`WKScriptMessageHandler`、命令队列、节流）。
 - `Feral/Features/Chat/TranscriptSnapshot.swift`：可编码的消息快照、附件快照、搜索命中快照，以及「全量重置 / 追加后缀」的 diff 逻辑。
 - `FeralTests/TranscriptSnapshotTests.swift`。
 - `web/`：独立的 Web 工程（见下）。
@@ -131,17 +133,19 @@ web/
 
 改动：
 
-- `Feral/Features/Chat/ChatTranscript.swift`：重写为只装 `ChatWebView` 的薄容器，删除 `Bubble`、`SearchNote`、`TypingIndicator`、`CollapsibleNote`、`bubbleBackground`；空会话提示、失败提示、搜索中提示全部移入 Web。
-- `Feral/Features/Chat/ChatView.swift`：去掉 `ChatFailureBanner` 与「正在联网搜索…」的 HStack，页面只留 `ChatTranscript` + `ChatComposer` + 工具栏与 sheet。
+- `Feral/Features/Chat/ChatView.swift`：把 `ChatTranscript` 换成 `ChatWebTranscript`，去掉 `ChatFailureBanner` 与「正在联网搜索…」的 HStack；页面只留 `ChatWebTranscript` + `ChatComposer` + 工具栏与 sheet。
 - `Makefile`：新增 `web`、`web-test`、`web-dev`、`web-check`；`build` / `test` / `install` 先构建 Web 产物。
+- `README`：当前架构描述从原生 Markdown 渲染改为 WebView 渲染，并注明旧实现保留但未引用。
 
-删除（迁移完成后）：
+保留但不引用（本次一律不改文件）：
 
-- `Feral/Features/Chat/MarkdownText.swift`
+- `Feral/Features/Chat/ChatTranscript.swift`（含 `Bubble`、`SearchNote`、`TypingIndicator`、`CollapsibleNote`、`bubbleBackground`）
 - `Feral/Features/Chat/ChatFailureBanner.swift`
+- `Feral/Features/Chat/MarkdownText.swift`
 - `Feral/Core/Markdown/MarkdownParser.swift`
 - `FeralTests/MarkdownParserTests.swift`
-- README 中关于 `MarkdownParser` 的描述改为 Web 渲染说明。
+
+这些文件仍然参与编译，`MarkdownParserTests` 仍然照跑，回滚时把 `ChatView` 的引用换回去即可。清理留到后续单独一次改动。
 
 ### Swift 侧状态同步
 
@@ -291,9 +295,9 @@ Web 测试（Vitest + jsdom + Testing Library）：
 2. 加 `TranscriptSnapshot` 与 diff，补 Swift 单元测试（纯 Swift，不动界面）。
 3. 配 `vite-plugin-singlefile` 与 Makefile 目标，把产物落到 `Feral/Resources/ChatWeb/chat.html`。
 4. 加桥接骨架，在模拟器里跑通加载、`ready`、`reset`。
-5. 用 `ChatWebView` 替换 `ChatTranscript` 主体，并把空会话提示、失败提示、搜索中提示一并移入 Web。
+5. 把 `ChatView` 对 `ChatTranscript` 的引用换成 `ChatWebTranscript`，并把空会话提示、失败提示、搜索中提示一并移入 Web。
 6. 接流式与主题/字体推送，调节流与滚动。
-7. 删除原生 Markdown 渲染与旧测试，更新 README。
+7. 确认旧实现已退出引用链（文件保留、测试保留），更新 README。
 8. 跑 `make web-test`、`make test` 与完整手动清单。
 
 ## 已知风险
@@ -304,6 +308,7 @@ Web 测试（Vitest + jsdom + Testing Library）：
 - 产物入库会带来一次性的构建产物 diff；`make web-check` 用来防止源码与产物不一致。
 - 内联产物预计几百 KB；本地加载没问题，但会增大 App 包体。
 - 两套工具链（Swift + TS）意味着测试要分两条命令跑；README 与 Makefile 必须写清楚。
+- 新旧两套渲染代码并存；旧实现仍参与编译、旧测试仍照跑。README 要标明 legacy，避免后来者误改错的那份。
 - `marked` / `highlight.js` / `vite-plugin-singlefile` 版本升级可能改变输出；用 lockfile 固定，并在 README 记录升级方式。
 - 流式节流间隔需要实测调整；50ms 是起点。
 
