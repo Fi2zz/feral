@@ -20,7 +20,7 @@
 - 用户消息右侧气泡；非用户消息全宽、无背景。
 - 保留现有信息与行为：流式正文、思考过程折叠、搜索命中折叠、图片/文本附件、贴底自动滚动、空会话提示。
 - 跟随系统深色模式与动态字体。
-- 不引入 Node 构建步骤，Web 资源静态打进 App。
+- Web 侧有类型约束和自动化测试，渲染规则与桥接协议都能在没有 App 的情况下验证。
 
 ## 非目标
 
@@ -29,6 +29,7 @@
 - 不改 `ChatStore`、`KimiChatMessage`、`ChatAttachment`、持久化与请求逻辑。
 - 不把输入框、工具栏、设置面板搬进 WebView；除此之外的页面内容都在 Web 里。
 - 不做 Web 侧持久化，JS 不存任何对话状态。
+- 不做多页面、路由、SSR。
 
 ## 反目标
 
@@ -40,15 +41,16 @@
 
 - iOS 17、iPhone 竖屏（`TARGETED_DEVICE_FAMILY: 1`）、SwiftUI + SwiftData。
 - XcodeGen 生成工程；`project.yml` 的 `sources: - path: Feral` 会把 `Feral/Resources/` 下的非 Swift 文件作为资源打进 bundle。
-- 本机有 Node 23，但仓库目前没有 JS 构建链，本次也不加。
-- 本地页面用 `loadFileURL(_:allowingReadAccessTo:)` 加载。`file://` 下 ES module 会被 CORS 拦，Web 侧只能用传统 `<script src>`，不能写 `type="module"`。
+- 本机有 Node 23 / npm 10；Web 侧可以有自己的构建链，但只在 `web/` 内，不影响 Swift 侧依赖。
+- 构建产物是**单个 HTML 文件**，运行时仍然用 `loadFileURL(_:allowingReadAccessTo:)` 加载，页面不联网。
+- `file://` 下外部 ES module 会被 CORS 拦；用 `vite-plugin-singlefile` 把所有 JS/CSS 内联进产物，运行时没有外部模块请求。禁止动态 `import()` 与代码分割。
 - 模型输出是不可信内容，按不可信 HTML 处理。
 
 ## 方案
 
 ### A. 单个 WebView 渲染整段对话（选定）
 
-`ChatTranscript` 的主体换成一个包 `WKWebView` 的 `UIViewRepresentable`。Swift 把消息快照、流式正文、思考内容、主题推给 JS；JS 负责 DOM、Markdown、高亮、滚动与选择。WebView 填充输入框上方剩余空间，自己管滚动。
+`ChatTranscript` 的主体换成一个包 `WKWebView` 的 `UIViewRepresentable`。Swift 把消息快照、流式正文、思考内容、主题推给 JS；Web 侧负责 DOM、Markdown、高亮、滚动与选择。WebView 填充输入框上方剩余空间，自己管滚动。
 
 - 好处：滚动、长按选择、代码块复制、表格、公式（以后）、语法高亮都在 Web 侧解决；SwiftUI 页面结构基本不动。
 - 代价：Web 侧有一份渲染副本；启动时有一次本地页面加载；无障碍、动态字体、系统「查找」需要逐项验证；流式更新必须节流。
@@ -61,6 +63,27 @@
 
 MarkdownUI 或 Apple swift-markdown 自渲染能补齐表格、引用、嵌套列表，成本最低。但它给不了「以后随手插 Web 组件」的自由度，代码高亮、公式、mermaid 仍要自己补，样式定制度也不如 CSS。用户明确选择了 Web 侧生态，故不选。
 
+### A 内的实现方式
+
+#### A1. React + TypeScript + Vite（选定）
+
+- 组件模型直接对应消息、气泡、折叠块、代码块、状态条。
+- 测试栈最标准：Vitest + React Testing Library + jsdom，桥接和渲染都能脱离 App 验证。
+- 生态最大，后续接 KaTeX、mermaid、其他 Web 组件时选择最多。
+- 代价：运行时体积比 Svelte/Preact 大；产物内联后预计几百 KB，本地加载可以接受。
+
+#### A2. Vue 3 + Vite（弃）
+
+同样好写、测试也成熟（Vitest 同团队），但仓库里没有既有 Vue 经验或组件需要复用；相对 React 的优势不明显，故不选。
+
+#### A3. Svelte 5 + Vite（弃）
+
+产物最小、写起来最轻，但组件生态和测试资料不如 React；这次的主要收益是「组件生态 + 测试方便」，Svelte 反而削弱了前者。
+
+#### A4. 纯 HTML + 原生 JS（弃）
+
+零构建，但用户明确指出要框架来方便测试；手写 DOM diff 和状态管理会把复杂度转回代码里。
+
 ## 设计
 
 ### 组件边界
@@ -69,14 +92,48 @@ MarkdownUI 或 Apple swift-markdown 自渲染能补齐表格、引用、嵌套�
 
 - `Feral/Features/Chat/ChatWebView.swift`：`UIViewRepresentable` + `ChatTranscriptBridge`（`WKScriptMessageHandler`、命令队列、节流）。
 - `Feral/Features/Chat/TranscriptSnapshot.swift`：可编码的消息快照、附件快照、搜索命中快照，以及「全量重置 / 追加后缀」的 diff 逻辑。
-- `Feral/Resources/ChatWeb/chat.html`、`chat.css`、`chat.js`。
-- `Feral/Resources/ChatWeb/vendor/`：`marked.min.js`、`highlight.min.js`、`highlight-*.css`、`purify.min.js`，版本固定并记录在 README 或 `vendor/VERSIONS.md`。
 - `FeralTests/TranscriptSnapshotTests.swift`。
+- `web/`：独立的 Web 工程（见下）。
+- `Feral/Resources/ChatWeb/chat.html`：构建产物，提交入库，XcodeGen 作为资源带入。
+
+`web/` 结构：
+
+```
+web/
+  package.json           # React、Vite、Vitest、marked、DOMPurify、highlight.js
+  package-lock.json
+  vite.config.ts         # singlefile 输出到 Feral/Resources/ChatWeb/
+  tsconfig.json
+  index.html             # Vite 入口
+  src/
+    main.tsx             # 挂载、安装 window.feral.receive
+    bridge.ts            # 进出桥接 + 可注入的 post 传输
+    store.ts             # 纯 reducer：命令 -> 状态
+    types.ts             # Message / Command / NativeEvent
+    markdown.ts          # marked + DOMPurify 配置、纯函数
+    scroll.ts            # 贴底判定等纯函数
+    components/
+      Transcript.tsx
+      MessageRow.tsx
+      UserBubble.tsx
+      AssistantMessage.tsx
+      ReasoningNote.tsx
+      SearchNote.tsx
+      CodeBlock.tsx
+      StatusBar.tsx
+      EmptyHint.tsx
+      StreamingMessage.tsx
+    styles.css           # CSS 变量、明暗主题、字号
+  test/
+    fixtures.ts
+    *.test.tsx
+```
 
 改动：
 
 - `Feral/Features/Chat/ChatTranscript.swift`：重写为只装 `ChatWebView` 的薄容器，删除 `Bubble`、`SearchNote`、`TypingIndicator`、`CollapsibleNote`、`bubbleBackground`；空会话提示、失败提示、搜索中提示全部移入 Web。
 - `Feral/Features/Chat/ChatView.swift`：去掉 `ChatFailureBanner` 与「正在联网搜索…」的 HStack，页面只留 `ChatTranscript` + `ChatComposer` + 工具栏与 sheet。
+- `Makefile`：新增 `web`、`web-test`、`web-dev`、`web-check`；`build` / `test` / `install` 先构建 Web 产物。
 
 删除（迁移完成后）：
 
@@ -136,27 +193,28 @@ Swift 侧链接处理只接受 `http` / `https`，用 `UIApplication.shared.open
 
 ### Web 侧渲染
 
-文件与加载：
+#### 状态与桥接
 
-- `chat.html` 只含容器骨架和传统 `<script src>` 引用；`chat.css` 用 CSS 变量定义明暗主题与字号；`chat.js` 暴露 `window.feral.receive` 与内部渲染函数。
-- 加载完成后 `postMessage({type: "ready"})`。
+- `bridge.ts` 提供 `createBridge({ post })`：App 里 `post` 走 `window.webkit.messageHandlers.feral`；测试里注入 spy。`window.feral.receive` 只是桥接实例的入口。
+- `store.ts` 是纯 reducer（`applyCommand(state, command)`），React 只订阅状态。命令回放因此可以直接单测，不需要渲染。
+- 组件无副作用；`CodeBlock`、`StatusBar`、链接点击只调用桥接的 `post`。
 
-Markdown 管线：
+#### Markdown 管线
 
 1. `marked.parse(content, { gfm: true, breaks: true })`。`breaks: true` 是为了保持现有行为：中文回复里单换行就是换行。
-2. `DOMPurify.sanitize`，白名单式配置：允许常规排版标签、表格、`pre/code`、`a`、`img` 不放行（模型输出里的图片一律丢弃，避免远程加载与追踪）；禁止 `script/style/iframe/object/embed` 与所有事件属性；链接只允许 http/https。
-3. 插入前先清空目标节点再写 `innerHTML`，整个流程不评估任何模型提供的脚本。
+2. `DOMPurify.sanitize`，白名单式配置：允许常规排版标签、表格、`pre/code`、`a`；`img` 不放行（模型输出里的图片一律丢弃，避免远程加载与追踪）；禁止 `script/style/iframe/object/embed` 与所有事件属性；链接只允许 http/https。
+3. 经 `dangerouslySetInnerHTML` 写入，写入前已 sanitize；React 不会执行模型提供的脚本。
 4. 写入后对该气泡内的 `pre code` 调 `hljs.highlightElement`。流式气泡每次更新只重渲染最后一个气泡，已落库消息不重渲染。
 
-消息呈现：
+#### 消息呈现
 
-- 用户：右对齐，最大宽度约 78%，强调色淡底、圆角；附件在内容上方；气泡内纯文本按段落保留换行（不跑 Markdown 也可以，保持现有「用户原话直出」的行为）。
+- 用户：右对齐，最大宽度约 78%，强调色淡底、圆角；附件在内容上方；气泡内纯文本按段落保留换行（不跑 Markdown，保持现有「用户原话直出」的行为）。
 - 助手：全宽、无背景；有思考内容时上方渲染折叠块「思考过程」（流式时标题为「思考中…」且默认展开）；正文走 Markdown。
 - 搜索命中挂在对应的用户消息下方（与现在一致），折叠块标题「搜索了 N 条结果」，展开显示标题、链接、摘要。
 - 代码块：右上角复制按钮，语言标签，横向滚动。
 - 流式且正文为空时显示「正在生成…」占位。
 
-页面级状态（都在滚动区之外，固定在 WebView 底部）：
+#### 页面级状态（都在滚动区之外，固定在 WebView 底部）
 
 - 空会话：一行灰色提示，沿用现有文案「问点什么吧，比如「帮我写一段周报开头」。」。
 - 搜索中：spinner + 「正在联网搜索…」，由 `status.searching` 控制显隐。
@@ -164,37 +222,38 @@ Markdown 管线：
 
 布局上 WebView 是一个 flex 列：上方可滚动的消息区，下方固定的状态区；状态区没有内容时不占高度，保证紧贴 SwiftUI 输入框。
 
-滚动：
+#### 滚动
 
 - 新内容到达时，若用户距底部小于约 80px，自动贴底；否则保持不动并显示「回到底部」浮动按钮。
 - 会话切换 / `reset` 后直接贴底。
 - `prefers-reduced-motion` 时关闭平滑滚动。
+- 贴底判定做成 `scroll.ts` 里的纯函数，单测覆盖，不依赖真实布局。
 
-主题与字体：
+#### 主题与字体
 
 - Swift 传入 `theme`（`light` / `dark`）与 `fontScale`（以 `.body` 为基准的缩放系数，来自 `UIFontMetrics`）；CSS 变量控制字号与配色，代码字体不随正文字号放大。
 - 监听 `UIContentSizeCategory.didChangeNotification` 与 `colorScheme` 变化，重新推送 `theme`。
 - 正文字体用 `-apple-system`，代码用 `ui-monospace`，保持系统观感。
 
-可访问性：
+#### 可访问性
 
 - 用语义标签（`article` / `section` / `h1..h6` / `ul` / `ol` / `blockquote` / `table`）；气泡不是 `button`，不拦截 VoiceOver。
 - 复制按钮、回到底部按钮加 `aria-label`。
 - 文本可选中：`-webkit-user-select: text`。
 
-### 资源打包与加载
+### 构建与资源打包
 
-- `chat.html`、`chat.css`、`chat.js`、`vendor/` 放进 `Feral/Resources/ChatWeb/`，XcodeGen 作为资源自动带入。
+- `web/` 是唯一构建入口：`npm run build` 调 Vite，`vite-plugin-singlefile` 把 React、markdown、高亮、样式全部内联成一个 `Feral/Resources/ChatWeb/chat.html`。
+- 产物**提交入库**，这样只用 Xcode 构建、不开 Node 也能跑；改了 `web/` 之后必须重新构建并一起提交。
+- `Makefile`：
+  - `make web`：安装依赖（用戳文件跳过重复 `npm ci`）并构建产物。
+  - `make web-test`：`npm test`（Vitest）。
+  - `make web-dev`：起 Vite dev server，用内置假数据调样式与交互。
+  - `make web-check`：重新构建后 `git diff --exit-code -- Feral/Resources/ChatWeb/chat.html`，防止产物过期。
+  - `build` / `test` / `install` 依赖 `web`。
+- XcodeGen 仍然只认 `Feral/Resources/ChatWeb/chat.html` 一个文件，不需要改 `project.yml` 的资源规则。
 - Swift 用 `Bundle.main.url(forResource: "chat", withExtension: "html", subdirectory: "ChatWeb")`，再 `loadFileURL(url, allowingReadAccessTo: ChatWeb 目录)`。
-- 传统脚本与样式表用相对路径引用；不使用 `type="module"`、`fetch`、`import`。
 - 配置：`isOpaque = false`、`backgroundColor = .clear`、`scrollView.contentInsetAdjustmentBehavior = .never`，避免白闪与双重安全区；Debug 下 `isInspectable = true`。
-
-### 安全
-
-- 模型输出按不可信 HTML 处理，DOMPurify 是主防线；不使用模型输出拼接任何 JS。
-- 不放行 markdown 图片与 `data:` 链接；用户附件图片由 Swift 以 data URL 主动注入。
-- 链接协议白名单 + 导航代理兜底。
-- 页面不发起网络请求；资源全部本地。
 
 ### 测试与验证
 
@@ -204,7 +263,13 @@ Swift 单元测试：
 - diff：前缀追加、全量替换、id 相同不发。
 - 保留现有 `ChatStoreIntegrationTests` 等，不触碰。
 
-JS：本次不引入 JS 测试框架。把「文本 → HTML」收敛成纯函数，便于以后加 Node 测试；本次靠模拟器手动验证。
+Web 测试（Vitest + jsdom + Testing Library）：
+
+- `markdown.ts`：GFM 表格/引用/嵌套列表/任务列表、`breaks` 行为、XSS 用例（`<script>`、事件属性、`javascript:` 链接、`img` 一律被清掉）。
+- `store.ts`：`reset` / `append` / `stream` / `status` / `theme` 的命令回放，顺序与幂等。
+- 组件：用户消息有气泡、助手消息无气泡；思考折叠；搜索命中折叠；流式占位；空会话；失败提示点击发 `dismissFailure`；代码复制发 `copyCode`；链接点击发 `openLink`；非 http(s) 不发。
+- `scroll.ts`：贴底阈值与「用户已上滚」判定。
+- 假数据页：`npm run dev` / `test/fixtures.ts` 共用一套 fixture，既能浏览器里看，也能测试用。
 
 手动检查清单：
 
@@ -222,25 +287,31 @@ JS：本次不引入 JS 测试框架。把「文本 → HTML」收敛成纯函�
 
 ## 实施顺序
 
-1. 加 `TranscriptSnapshot` 与 diff，补单元测试（纯 Swift，不动界面）。
-2. 加 `ChatWeb/` 静态资源与桥接骨架；用一个假数据页面在模拟器里跑通加载、`ready`、`reset`。
-3. 用 `ChatWebView` 替换 `ChatTranscript` 主体，并把空会话提示、失败提示、搜索中提示一并移入 Web。
-4. 接流式与主题/字体推送，调节流与滚动。
-5. 删除原生 Markdown 渲染与旧测试，更新 README。
-6. 跑完整手动清单与单元测试。
+1. 搭 `web/` 工程（React + TS + Vite + Vitest），用 fixture 在浏览器里先跑通消息、气泡、Markdown、状态条。
+2. 加 `TranscriptSnapshot` 与 diff，补 Swift 单元测试（纯 Swift，不动界面）。
+3. 配 `vite-plugin-singlefile` 与 Makefile 目标，把产物落到 `Feral/Resources/ChatWeb/chat.html`。
+4. 加桥接骨架，在模拟器里跑通加载、`ready`、`reset`。
+5. 用 `ChatWebView` 替换 `ChatTranscript` 主体，并把空会话提示、失败提示、搜索中提示一并移入 Web。
+6. 接流式与主题/字体推送，调节流与滚动。
+7. 删除原生 Markdown 渲染与旧测试，更新 README。
+8. 跑 `make web-test`、`make test` 与完整手动清单。
 
 ## 已知风险
 
 - WebView 首次加载有可见延迟；用透明背景与提前创建缓解，但不保证完全无闪。
 - 超长会话全量 DOM 可能变慢；先不虚拟化，若出现卡顿再按窗口化处理。
 - 动态字体、VoiceOver、系统查找在 WebView 内需要逐项验证，不能假设与原生一致。
-- `marked` 与 `highlight.js` 版本升级可能改变输出；固定版本并在 `vendor` 内记录来源与许可证。
+- 产物入库会带来一次性的构建产物 diff；`make web-check` 用来防止源码与产物不一致。
+- 内联产物预计几百 KB；本地加载没问题，但会增大 App 包体。
+- 两套工具链（Swift + TS）意味着测试要分两条命令跑；README 与 Makefile 必须写清楚。
+- `marked` / `highlight.js` / `vite-plugin-singlefile` 版本升级可能改变输出；用 lockfile 固定，并在 README 记录升级方式。
 - 流式节流间隔需要实测调整；50ms 是起点。
 
 ## 留给 builder 的决定
 
+- React 版本与 Vite / Vitest 具体版本，以及是否用 Preact 进一步压体积。
 - 具体 CSS 视觉细节（间距、圆角、气泡最大宽度、代码块配色）。
 - 节流间隔与滚动阈值。
 - 是否在 App 启动时预创建 WebView。
-- vendor 文件是分文件还是内联进 `chat.html`。
+- 是否需要 Playwright WebKit 冒烟测试（真 WebKit 布局/滚动）。
 - 是否需要为超长会话引入窗口化。
