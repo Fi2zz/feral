@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Transcript } from "../src/components/Transcript";
@@ -85,5 +85,34 @@ describe("Transcript", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent("第一条");
     expect(rows[1]).toHaveTextContent("第二条");
+  });
+
+  it("上滚时贴底按钮出现在滚动容器内且带 sticky 定位", () => {
+    const { container } = renderTranscript(
+      makeState({
+        messages: [message("m-1", { role: "assistant", content: "内容" })],
+      }),
+    );
+
+    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll");
+    expect(scrollEl).not.toBeNull();
+
+    // jsdom 无布局：伪造滚动指标模拟上滚（远离底部）。
+    Object.defineProperty(scrollEl!, "scrollHeight", {
+      configurable: true,
+      value: 1000,
+    });
+    Object.defineProperty(scrollEl!, "clientHeight", {
+      configurable: true,
+      value: 100,
+    });
+    scrollEl!.scrollTop = 0;
+
+    fireEvent.scroll(scrollEl!);
+
+    const button = screen.getByRole("button", { name: "回到底部" });
+    expect(button).toBeInTheDocument();
+    expect(scrollEl).toContainElement(button);
+    expect(button).toHaveStyle({ position: "sticky" });
   });
 });

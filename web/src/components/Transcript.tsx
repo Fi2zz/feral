@@ -119,6 +119,13 @@ export function Transcript({
             className="jump-to-bottom"
             aria-label="回到底部"
             onClick={pinToBottom}
+            style={{
+              position: "sticky",
+              bottom: 12,
+              display: "block",
+              width: "fit-content",
+              margin: "12px auto 0",
+            }}
           >
             回到底部
           </button>
