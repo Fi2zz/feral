@@ -22,6 +22,10 @@ APP_DIR   := $(DERIVED)/Build/Products/$(CONFIG)-iphoneos
 APP       := $(APP_DIR)/$(SCHEME).app
 SIM_APP   := $(DERIVED)/Build/Products/$(CONFIG)-iphonesimulator/$(SCHEME).app
 
+# Web 聊天页（React + Vite，产物 Feral/Resources/ChatWeb/chat.html 入库）
+WEB_DIR  := web
+WEB_DEPS := $(WEB_DIR)/node_modules/.package-lock.json
+
 # 联调用的假 Kimi 服务。
 # 模拟器：默认绑 127.0.0.1，模拟器与 Mac 共享网络，直接能连。
 # 真机：要绑 0.0.0.0（make mock MOCK_HOST=0.0.0.0），地址填 Mac 的局域网地址：
@@ -59,7 +63,7 @@ DEVICE_ID := $(shell python3 tools/pick-device.py '$(DEVICE)')
 # App 图标：由 tools/make-icon/make_icon.swift 用 CoreGraphics 画出来，不是手改的 PNG。
 ICON_PNG := Feral/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
 
-.PHONY: help generate icon build test test-llm mock mock-fail device-list lan-ip run install run-console run-mock run-mock-device clean
+.PHONY: help generate icon web web-test web-dev web-check build test test-llm mock mock-fail device-list lan-ip run install run-console run-mock run-mock-device clean
 
 help: ## 列出所有目标
 	@grep -E '^[a-z-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -88,14 +92,30 @@ icon: ## 重出 AppIcon（改 tools/make-icon/make_icon.swift 后跑）
 	@swift tools/make-icon/make_icon.swift
 	@sips -g pixelWidth -g pixelHeight -g hasAlpha $(ICON_PNG) | tail -3
 
-build: generate ## 编译到模拟器用的 .app
+$(WEB_DEPS): $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json
+	cd $(WEB_DIR) && npm ci
+
+web: $(WEB_DEPS) ## 构建 Web 聊天页
+	cd $(WEB_DIR) && npm run build
+
+web-test: $(WEB_DEPS) ## 跑 Web 测试
+	cd $(WEB_DIR) && npm test
+
+web-dev: $(WEB_DEPS) ## 浏览器里用假数据调聊天页
+	cd $(WEB_DIR) && npm run dev
+
+web-check: web ## 检查构建产物是否已提交
+	@git diff --exit-code -- Feral/Resources/ChatWeb/chat.html \
+		|| { echo 'chat.html 与 web/ 源码不一致，提交重新构建的产物'; exit 1; }
+
+build: generate web ## 编译到模拟器用的 .app
 	@xcodebuild build \
 		-project $(SCHEME).xcodeproj -scheme $(SCHEME) -configuration $(CONFIG) \
 		-destination 'platform=iOS Simulator,name=$(SIM_NAME)' \
 		-derivedDataPath $(DERIVED) \
 		| tail -5
 
-test: generate ## 模拟器上跑全部用例
+test: generate web ## 模拟器上跑全部用例
 	@xcodebuild test \
 		-project $(SCHEME).xcodeproj -scheme $(SCHEME) -configuration $(CONFIG) \
 		-destination 'platform=iOS Simulator,name=$(SIM_NAME)' \
@@ -153,7 +173,7 @@ run-console: ## 同 run，但把 App 的 stdout 打到终端
 	@$(MAKE) --no-print-directory install
 	@xcrun devicectl device process launch --device $(DEVICE_ID) $(BUNDLE_ID) --console
 
-install: generate ## 只编译并安装，不启动
+install: generate web ## 只编译并安装，不启动
 	@test -n "$(DEVICE_ID)" || { echo '没找到能用的 iPhone，先插线解锁，或 make device-list 看看'; exit 1; }
 	@test -n "$(DEVELOPMENT_TEAM)" || { echo '取不到开发签名 Team ID，写进 local.mk 或 make run DEVELOPMENT_TEAM=XXXXXXXXXX'; exit 1; }
 	@xcodebuild build \
