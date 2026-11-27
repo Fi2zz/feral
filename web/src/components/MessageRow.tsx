@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Message } from "../types";
 import { AssistantMessage } from "./AssistantMessage";
 import { SearchNote } from "./SearchNote";
@@ -10,7 +11,7 @@ interface MessageRowProps {
 }
 
 /** 按角色分派：用户走气泡 + 搜索命中，其他走 Markdown 正文。 */
-export function MessageRow({
+function MessageRowComponent({
   message,
   onOpenLink,
   onCopyCode,
@@ -45,3 +46,5 @@ export function MessageRow({
     />
   );
 }
+
+export const MessageRow = memo(MessageRowComponent);

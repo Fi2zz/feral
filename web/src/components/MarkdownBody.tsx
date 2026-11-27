@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { highlightCodeBlocks } from "../highlight";
 import {
   bindLinks,
@@ -16,7 +16,7 @@ interface MarkdownBodyProps {
  * 渲染助手 Markdown。HTML 先经 `renderMarkdown` 清洗，再挂载高亮、
  * 复制按钮与链接拦截；正文保持可选中。
  */
-export function MarkdownBody({
+function MarkdownBodyComponent({
   text,
   onOpenLink,
   onCopyCode,
@@ -46,3 +46,5 @@ export function MarkdownBody({
     />
   );
 }
+
+export const MarkdownBody = memo(MarkdownBodyComponent);

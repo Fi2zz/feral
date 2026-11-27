@@ -1,9 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Transcript } from "../src/components/Transcript";
 import type { State } from "../src/store";
 import { message } from "./fixtures";
+import { ResizeObserverStub } from "./resizeObserver";
 
 function makeState(overrides: Partial<State> = {}): State {
   return {
@@ -29,8 +30,58 @@ function renderTranscript(state: State) {
       onDismissFailure={onDismissFailure}
     />,
   );
-  return { ...utils, onOpenLink, onCopyCode, onDismissFailure };
+  const rerenderState = (nextState: State) => {
+    utils.rerender(
+      <Transcript
+        state={nextState}
+        onOpenLink={onOpenLink}
+        onCopyCode={onCopyCode}
+        onDismissFailure={onDismissFailure}
+      />,
+    );
+  };
+  return { ...utils, rerenderState, onOpenLink, onCopyCode, onDismissFailure };
 }
+
+function setScrollMetrics(
+  element: HTMLDivElement,
+  metrics: { scrollTop: number; scrollHeight: number; clientHeight: number },
+) {
+  Object.defineProperty(element, "scrollHeight", {
+    configurable: true,
+    value: metrics.scrollHeight,
+  });
+  Object.defineProperty(element, "clientHeight", {
+    configurable: true,
+    value: metrics.clientHeight,
+  });
+  element.scrollTop = metrics.scrollTop;
+}
+
+function stubAnimationFrames() {
+  let nextID = 0;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    nextID += 1;
+    callbacks.set(nextID, callback);
+    return nextID;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    callbacks.delete(id);
+  });
+  return {
+    get pending() { return callbacks.size; },
+    flush() {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      pending.forEach((callback) => callback(0));
+    },
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("Transcript", () => {
   it("空消息且未流式时显示空提示", () => {
@@ -45,14 +96,24 @@ describe("Transcript", () => {
     expect(screen.getByText("正在联网搜索…")).toBeInTheDocument();
   });
 
-  it("失败时显示文案与关闭按钮，点击调用 onDismissFailure", async () => {
+  it("点击失败文案所在整行只调用一次 onDismissFailure", async () => {
     const user = userEvent.setup();
     const { onDismissFailure } = renderTranscript(
       makeState({ failure: "网络出错" }),
     );
 
-    expect(screen.getByText("网络出错")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "关闭失败提示" }));
+    await user.click(screen.getByText("网络出错"));
+    expect(onDismissFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("失败提示只有一个 accessible action，点击 × 只调用一次 dismiss", async () => {
+    const user = userEvent.setup();
+    const { onDismissFailure } = renderTranscript(
+      makeState({ failure: "网络出错" }),
+    );
+
+    expect(screen.getAllByRole("button", { name: "关闭失败提示" })).toHaveLength(1);
+    await user.click(screen.getByText("×"));
     expect(onDismissFailure).toHaveBeenCalledTimes(1);
   });
 
@@ -114,5 +175,73 @@ describe("Transcript", () => {
     expect(button).toBeInTheDocument();
     expect(scrollEl).toContainElement(button);
     expect(button).toHaveStyle({ position: "sticky" });
+  });
+
+  it("ResizeObserver 同时观察滚动 viewport 与内容 wrapper", () => {
+    const { container } = renderTranscript(
+      makeState({ messages: [message("m-1", { content: "内容" })] }),
+    );
+
+    const observer = ResizeObserverStub.instances.at(-1)!;
+    expect(observer.observedElements).toEqual([
+      container.querySelector(".transcript-scroll"),
+      container.querySelector(".transcript-content"),
+    ]);
+  });
+
+  it("贴底时内容增高会在下一帧重新贴底", () => {
+    const frames = stubAnimationFrames();
+    const { container } = renderTranscript(
+      makeState({ messages: [message("m-1", { content: "内容" })] }),
+    );
+    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+    setScrollMetrics(scrollEl, { scrollTop: 300, scrollHeight: 400, clientHeight: 100 });
+    fireEvent.scroll(scrollEl);
+
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      configurable: true,
+      value: 600,
+    });
+    const observer = ResizeObserverStub.instances.at(-1)!;
+    act(() => observer.trigger());
+
+    expect(frames.pending).toBe(1);
+    expect(scrollEl.scrollTop).toBe(300);
+    act(() => frames.flush());
+    expect(scrollEl.scrollTop).toBe(600);
+  });
+
+  it("首条消息从非空变为空时强制贴底", () => {
+    const initial = makeState({
+      messages: [message("m-1", { content: "旧会话" })],
+    });
+    const { container, rerenderState } = renderTranscript(initial);
+    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+    setScrollMetrics(scrollEl, { scrollTop: 0, scrollHeight: 800, clientHeight: 100 });
+    fireEvent.scroll(scrollEl);
+
+    rerenderState(makeState());
+
+    expect(scrollEl.scrollTop).toBe(800);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+  });
+
+  it("stream.active 变化时即使文本不变也继续贴底", () => {
+    const initial = makeState({
+      messages: [message("m-1", { content: "内容" })],
+      stream: { text: "", reasoning: "", active: false },
+    });
+    const { container, rerenderState } = renderTranscript(initial);
+    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+    setScrollMetrics(scrollEl, { scrollTop: 400, scrollHeight: 500, clientHeight: 100 });
+    fireEvent.scroll(scrollEl);
+    scrollEl.scrollTop = 0;
+
+    rerenderState({
+      ...initial,
+      stream: { text: "", reasoning: "", active: true },
+    });
+
+    expect(scrollEl.scrollTop).toBe(500);
   });
 });

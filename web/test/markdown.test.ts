@@ -101,6 +101,22 @@ describe("enhanceCodeBlocks", () => {
     expect(onCopy).toHaveBeenCalledWith("let a = 1\n");
   });
 
+  it("swift 围栏代码在 pre 外显示语言标签且不改变复制文本", () => {
+    const root = renderInto("```swift\nlet a = 1\n```");
+    const onCopy = vi.fn();
+    enhanceCodeBlocks(root, onCopy);
+
+    const wrapper = root.querySelector("div.code-block")!;
+    const pre = wrapper.querySelector("pre")!;
+    const label = wrapper.querySelector(".code-language");
+    expect(label).toHaveTextContent("swift");
+    expect(pre.contains(label)).toBe(false);
+    expect(pre).toHaveTextContent("let a = 1");
+
+    (wrapper.querySelector("button[data-copy]") as HTMLButtonElement).click();
+    expect(onCopy).toHaveBeenCalledWith("let a = 1\n");
+  });
+
   it("重复调用不会重复加按钮", () => {
     const root = renderInto("```swift\nlet a = 1\n```");
     enhanceCodeBlocks(root, () => {});

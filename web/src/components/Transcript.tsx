@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { isAtBottom } from "../scroll";
+import { hasConversationSwitched, isAtBottom } from "../scroll";
 import type { State } from "../store";
 import { EmptyHint } from "./EmptyHint";
 import { MessageRow } from "./MessageRow";
@@ -22,8 +22,10 @@ export function Transcript({
   onDismissFailure,
 }: TranscriptProps): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const wasAtBottomRef = useRef(true);
   const firstMessageIdRef = useRef<string | undefined>(undefined);
+  const resizeFrameRef = useRef<number | null>(null);
   const [showJump, setShowJump] = useState(false);
 
   const pinToBottom = useCallback(() => {
@@ -52,35 +54,51 @@ export function Transcript({
     if (!el) return;
 
     const firstId = state.messages[0]?.id;
-    const switched =
-      firstId !== undefined && firstId !== firstMessageIdRef.current;
+    const switched = hasConversationSwitched(firstMessageIdRef.current, firstId);
     firstMessageIdRef.current = firstId;
 
     if (switched) {
-      wasAtBottomRef.current = true;
-      el.scrollTop = el.scrollHeight;
-      setShowJump(false);
+      pinToBottom();
       return;
     }
 
     if (wasAtBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [state.messages, state.stream.text, state.stream.reasoning]);
+  }, [
+    state.messages,
+    state.stream.text,
+    state.stream.reasoning,
+    state.stream.active,
+    pinToBottom,
+  ]);
 
-  // 容器尺寸变化时，若此前贴底则重新贴底（例如流式内容撑高）。
+  // viewport 或内容尺寸变化时，若此前贴底则在下一帧重新贴底。
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    const content = contentRef.current;
+    if (!el || !content) return;
 
     const observer = new ResizeObserver(() => {
-      if (wasAtBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
+      if (!wasAtBottomRef.current) return;
+      if (resizeFrameRef.current !== null) {
+        cancelAnimationFrame(resizeFrameRef.current);
       }
+      resizeFrameRef.current = requestAnimationFrame(() => {
+        resizeFrameRef.current = null;
+        if (wasAtBottomRef.current) pinToBottom();
+      });
     });
     observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      if (resizeFrameRef.current !== null) {
+        cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
+      }
+    };
+  }, [pinToBottom]);
 
   const empty = state.messages.length === 0 && !state.stream.active;
 
@@ -99,20 +117,22 @@ export function Transcript({
           position: "relative",
         }}
       >
-        <EmptyHint visible={empty} />
-        {state.messages.map((m) => (
-          <MessageRow
-            key={m.id}
-            message={m}
+        <div ref={contentRef} className="transcript-content">
+          <EmptyHint visible={empty} />
+          {state.messages.map((m) => (
+            <MessageRow
+              key={m.id}
+              message={m}
+              onOpenLink={onOpenLink}
+              onCopyCode={onCopyCode}
+            />
+          ))}
+          <StreamingMessage
+            stream={state.stream}
             onOpenLink={onOpenLink}
             onCopyCode={onCopyCode}
           />
-        ))}
-        <StreamingMessage
-          stream={state.stream}
-          onOpenLink={onOpenLink}
-          onCopyCode={onCopyCode}
-        />
+        </div>
         {showJump && (
           <button
             type="button"

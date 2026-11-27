@@ -57,6 +57,13 @@ struct ChatWebTranscript: View {
 
 // MARK: - UIViewRepresentable
 
+enum ChatWebResourceResolver {
+    static func chatHTMLURL(in bundle: Bundle) -> URL? {
+        bundle.url(forResource: "chat", withExtension: "html")
+            ?? bundle.url(forResource: "chat", withExtension: "html", subdirectory: "ChatWeb")
+    }
+}
+
 private struct TranscriptWebView: UIViewRepresentable {
     @Binding var loadFailed: Bool
     let retryToken: Int
@@ -92,7 +99,7 @@ private struct TranscriptWebView: UIViewRepresentable {
         coordinator.webView = webView
         coordinator.schemeHandler = schemeHandler
 
-        loadPage(in: webView, coordinator: coordinator)
+        coordinator.loadPage(in: webView)
         return webView
     }
 
@@ -101,10 +108,7 @@ private struct TranscriptWebView: UIViewRepresentable {
 
         if coordinator.lastRetryToken != retryToken {
             coordinator.lastRetryToken = retryToken
-            coordinator.isReady = false
-            if let url = coordinator.chatURL {
-                webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-            }
+            coordinator.loadPage(in: webView)
         }
 
         coordinator.update(
@@ -128,19 +132,12 @@ private struct TranscriptWebView: UIViewRepresentable {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "feral")
     }
 
-    private func loadPage(in webView: WKWebView, coordinator: TranscriptWebViewCoordinator) {
-        let url = Bundle.main.url(forResource: "chat", withExtension: "html")
-            ?? Bundle.main.url(forResource: "chat", withExtension: "html", subdirectory: "ChatWeb")
-        guard let url else { return }
-        coordinator.chatURL = url
-        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-    }
 }
 
 // MARK: - TranscriptWebViewCoordinator
 
 @MainActor
-private final class TranscriptWebViewCoordinator: NSObject {
+final class TranscriptWebViewCoordinator: NSObject {
     private var pump: TranscriptCommandPump!
     private let onDismissFailure: () -> Void
     private var loadFailed: Binding<Bool>
@@ -150,11 +147,7 @@ private final class TranscriptWebViewCoordinator: NSObject {
     fileprivate(set) var chatURL: URL?
     fileprivate(set) var lastRetryToken: Int = -1
     fileprivate(set) var isReady = false
-    private var lastSentIDs: [UUID] = []
-    private var lastStream: TranscriptCommand?
-    private var lastStatus: TranscriptCommand?
-    private var lastTheme: TranscriptCommand?
-    private var needsFullReset = false
+    private var planner = TranscriptSyncPlanner()
 
     private var pendingStream: TranscriptCommand?
     private var streamTask: Task<Void, Never>?
@@ -178,9 +171,23 @@ private final class TranscriptWebViewCoordinator: NSObject {
             self?.send(command, completion: completion)
         }
         pump.onSendFailure = { [weak self] in
-            self?.needsFullReset = true
+            self?.planner.noteSendFailure()
         }
         self.pump = pump
+    }
+
+    @discardableResult
+    func loadPage(in webView: WKWebView, bundle: Bundle = .main) -> Bool {
+        isReady = false
+        guard let url = ChatWebResourceResolver.chatHTMLURL(in: bundle) else {
+            chatURL = nil
+            loadFailed.wrappedValue = true
+            return false
+        }
+        chatURL = url
+        loadFailed.wrappedValue = false
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        return true
     }
 
     func update(
@@ -203,94 +210,58 @@ private final class TranscriptWebViewCoordinator: NSObject {
         self.currentTheme = theme
         self.currentFontScale = fontScale
 
-        let payloads = messages.map(TranscriptSnapshotBuilder.message(from:))
         updateSchemeHandlerImages(messages)
 
         // 页面未就绪时只保留最新状态，由 ready() 做一次全量同步。
         guard isReady else { return }
-
-        if needsFullReset {
-            needsFullReset = false
-            let snapshot = TranscriptSnapshot(messages: payloads, theme: theme, fontScale: fontScale)
-            pump.enqueue(.reset(snapshot))
-            lastSentIDs = payloads.map(\.id)
-        } else {
-            let diff = TranscriptDiffing.diff(sentIDs: lastSentIDs, payloads: payloads)
-            switch diff {
-            case .none:
-                break
-            case .reset(let newPayloads):
-                let snapshot = TranscriptSnapshot(messages: newPayloads, theme: theme, fontScale: fontScale)
-                pump.enqueue(.reset(snapshot))
-                lastSentIDs = payloads.map(\.id)
-            case .append(let appended):
-                pump.enqueue(.append(appended))
-                lastSentIDs = payloads.map(\.id)
-            }
-        }
-
-        let streamCommand = TranscriptCommand.stream(
-            text: streamingText,
-            reasoning: streamingReasoning,
-            active: isSending
-        )
-        if streamCommand != lastStream {
-            if isSending {
-                enqueueStream(streamCommand)
-            } else {
-                streamTask?.cancel()
-                streamTask = nil
-                pendingStream = nil
-                pump.enqueue(streamCommand)
-            }
-            lastStream = streamCommand
-        }
-
-        let statusCommand = TranscriptCommand.status(searching: isSearching, failure: failure ?? "")
-        if statusCommand != lastStatus {
-            pump.enqueue(statusCommand)
-            lastStatus = statusCommand
-        }
-
-        let themeCommand = TranscriptCommand.themeUpdate(theme, fontScale: fontScale)
-        if themeCommand != lastTheme {
-            pump.enqueue(themeCommand)
-            lastTheme = themeCommand
-        }
+        synchronize()
     }
 
     // MARK: - Private
 
     private func ready() {
         isReady = true
-        lastSentIDs = []
+        synchronize(forceReset: true)
+    }
 
+    private func synchronize(forceReset: Bool = false) {
         let snapshot = TranscriptSnapshotBuilder.snapshot(
             messages: currentMessages,
             theme: currentTheme,
             fontScale: currentFontScale
         )
-        pump.enqueue(.reset(snapshot))
-        lastSentIDs = currentMessages.map { $0.id }
-
-        let streamCommand = TranscriptCommand.stream(
-            text: currentStreamingText,
-            reasoning: currentStreamingReasoning,
-            active: currentIsSending
+        let commands = planner.commands(
+            snapshot: snapshot,
+            stream: .stream(
+                text: currentStreamingText,
+                reasoning: currentStreamingReasoning,
+                active: currentIsSending
+            ),
+            status: .status(searching: currentIsSearching, failure: currentFailure ?? ""),
+            theme: .themeUpdate(currentTheme, fontScale: currentFontScale),
+            forceReset: forceReset
         )
-        pump.enqueue(streamCommand)
-        lastStream = streamCommand
+        let containsReset = commands.contains { $0.type == "reset" }
+        if containsReset {
+            streamTask?.cancel()
+            streamTask = nil
+            pendingStream = nil
+        }
 
-        let statusCommand = TranscriptCommand.status(
-            searching: currentIsSearching,
-            failure: currentFailure ?? ""
-        )
-        pump.enqueue(statusCommand)
-        lastStatus = statusCommand
-
-        let themeCommand = TranscriptCommand.themeUpdate(currentTheme, fontScale: currentFontScale)
-        pump.enqueue(themeCommand)
-        lastTheme = themeCommand
+        for command in commands {
+            if command.type == "stream", !containsReset {
+                if currentIsSending {
+                    enqueueStream(command)
+                } else {
+                    streamTask?.cancel()
+                    streamTask = nil
+                    pendingStream = nil
+                    pump.enqueue(command)
+                }
+            } else {
+                pump.enqueue(command)
+            }
+        }
     }
 
     private func updateSchemeHandlerImages(_ messages: [KimiChatMessage]) {
@@ -334,7 +305,10 @@ private final class TranscriptWebViewCoordinator: NSObject {
         }
         do {
             let json = try command.jsonString()
-            webView.evaluateJavaScript("window.feral.receive(\(json))") { _, error in
+            webView.evaluateJavaScript("window.feral.receive(\(json))") { [weak self] _, error in
+                if error == nil, command.type == "reset" {
+                    self?.planner.noteFullSyncSucceeded()
+                }
                 completion(error)
             }
         } catch {

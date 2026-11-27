@@ -137,6 +137,20 @@ body {
   line-height: 1.5;
 }
 
+.code-block.has-language pre {
+  padding-top: 32px;
+}
+
+.code-language {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
 .copy-code {
   position: absolute;
   top: 6px;

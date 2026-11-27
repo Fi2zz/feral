@@ -24,9 +24,22 @@ export function StatusBar({
         </div>
       )}
       {failure !== "" && (
-        <div
+        <button
+          type="button"
           className="status-row status-failure"
-          style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px" }}
+          aria-label="关闭失败提示"
+          onClick={onDismissFailure}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "8px 12px",
+            width: "100%",
+            border: 0,
+            textAlign: "left",
+            font: "inherit",
+            cursor: "pointer",
+          }}
         >
           <span className="status-warning" aria-hidden="true">
             ⚠
@@ -34,15 +47,10 @@ export function StatusBar({
           <span className="status-failure-text" style={{ flex: "1 1 auto" }}>
             {failure}
           </span>
-          <button
-            type="button"
-            className="status-dismiss"
-            aria-label="关闭失败提示"
-            onClick={onDismissFailure}
-          >
+          <span className="status-dismiss" aria-hidden="true">
             ×
-          </button>
-        </div>
+          </span>
+        </button>
       )}
     </div>
   );

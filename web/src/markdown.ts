@@ -66,6 +66,17 @@ export function enhanceCodeBlocks(
     pre.replaceWith(wrapper);
     wrapper.appendChild(pre);
 
+    const language = pre
+      .querySelector("code")
+      ?.className.match(/(?:^|\s)language-([^\s]+)/)?.[1];
+    if (language) {
+      wrapper.classList.add("has-language");
+      const label = document.createElement("span");
+      label.className = "code-language";
+      label.textContent = language;
+      wrapper.appendChild(label);
+    }
+
     const button = document.createElement("button");
     button.type = "button";
     button.className = "copy-code";

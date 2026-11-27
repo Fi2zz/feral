@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { JSX } from "react";
 import type { Bridge } from "./bridge";
 import { Transcript } from "./components/Transcript";
@@ -21,12 +21,25 @@ export function App({ bridge }: { bridge: Bridge }): JSX.Element {
     );
   }, [state.theme, state.fontScale]);
 
+  const onOpenLink = useCallback(
+    (url: string) => bridge.post({ type: "openLink", url }),
+    [bridge],
+  );
+  const onCopyCode = useCallback(
+    (text: string) => bridge.post({ type: "copyCode", text }),
+    [bridge],
+  );
+  const onDismissFailure = useCallback(
+    () => bridge.post({ type: "dismissFailure" }),
+    [bridge],
+  );
+
   return (
     <Transcript
       state={state}
-      onOpenLink={(url) => bridge.post({ type: "openLink", url })}
-      onCopyCode={(text) => bridge.post({ type: "copyCode", text })}
-      onDismissFailure={() => bridge.post({ type: "dismissFailure" })}
+      onOpenLink={onOpenLink}
+      onCopyCode={onCopyCode}
+      onDismissFailure={onDismissFailure}
     />
   );
 }
