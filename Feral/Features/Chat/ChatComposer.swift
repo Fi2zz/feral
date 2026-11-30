@@ -127,6 +127,7 @@ struct ChatComposer: View {
                 text = String(newValue.dropLast())
                 send()
             }
+            .background(EmptyReturnKeyDisabler().frame(width: 0, height: 0))
     }
 
     private var isVoiceFieldEmpty: Bool {
