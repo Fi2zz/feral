@@ -50,6 +50,7 @@ struct ChatView: View {
                 )
             }
             .navigationTitle("对话")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { historyButton }
                 ToolbarItem(placement: .topBarTrailing) { newConversationButton }
