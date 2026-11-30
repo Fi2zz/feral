@@ -235,7 +235,8 @@ final class TranscriptWebViewCoordinator: NSObject {
             stream: .stream(
                 text: currentStreamingText,
                 reasoning: currentStreamingReasoning,
-                active: currentIsSending
+                // 搜索阶段只显示用户消息和搜索状态，别提前冒出「正在生成…」。
+                active: currentIsSending && !currentIsSearching
             ),
             status: .status(searching: currentIsSearching, failure: currentFailure ?? ""),
             theme: .themeUpdate(currentTheme, fontScale: currentFontScale),

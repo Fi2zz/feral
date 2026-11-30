@@ -119,6 +119,10 @@ final class ChatStore {
         isSending = true
         failure = nil
 
+        // 先把用户这句落在界面上：联网搜索可能要等一两秒，不能让它先显示「正在生成…」。
+        let history = recentTurns()
+        let userMessage = record(role: .user, content: text, attachments: attachments)
+
         var searchBundle = SearchBundle.empty
         if searchEnabled, !text.isEmpty, await needsSearch(text) {
             isSearching = true
@@ -128,11 +132,12 @@ final class ChatStore {
                 failure = "联网搜索失败：\(ErrorText.reason(error))（已不带搜索结果继续）"
             }
             isSearching = false
+            if !searchBundle.hits.isEmpty {
+                userMessage.searchSnapshot = SearchSnapshotCodec.encode(searchBundle.hits)
+                try? modelContext.save()
+            }
         }
 
-        // 先取历史再记录：这一句要拼进前缀，不能同时又当历史发一遍。
-        let history = recentTurns()
-        record(role: .user, content: text, attachments: attachments, searchHits: searchBundle.hits)
         let prompt = Self.prompt(
             for: text,
             attachments: attachments,
@@ -252,13 +257,14 @@ final class ChatStore {
             .map { LlmMessage($0.role == .user ? "user" : "assistant", $0.content) }
     }
 
+    @discardableResult
     private func record(
         role: ChatRole,
         content: String,
         reasoning: String = "",
         attachments: [PendingAttachment] = [],
         searchHits: [SearchHit] = []
-    ) {
+    ) -> KimiChatMessage {
         let message = KimiChatMessage(
             role: role,
             content: content,
@@ -274,6 +280,7 @@ final class ChatStore {
         messages.append(message)
         allMessages.append(message)
         conversations = ConversationLog.summaries(from: allMessages)
+        return message
     }
 
     /// 实际发给模型的 user 文本：用户原话 + 文本附件 + 搜索结果 + 抓回的正文。

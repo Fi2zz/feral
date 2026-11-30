@@ -201,6 +201,35 @@ struct ChatStoreIntegrationTests {
         #expect(reply.contains("搜索 ✓"))
     }
 
+    @Test("搜索开始前用户消息已经上屏，不会先显示正在生成")
+    func userMessageVisibleBeforeSearch() async throws {
+        let runtimeStore = RuntimeStore()
+        let defaults = try #require(UserDefaults(suiteName: "search-\(UUID().uuidString)"))
+        KimiConversationStore.startNew(in: defaults)
+        let store = ChatStore(
+            modelContext: TestStore.context,
+            runtime: runtimeStore,
+            search: { _, _ in
+                try await Task.sleep(for: .seconds(2))
+                return SearchBundle.empty
+            },
+            shouldSearch: { _, _ in true },
+            defaults: defaults
+        )
+        store.reload()
+
+        let task = Task { await store.send("最近有什么新闻", searchEnabled: true) }
+        try await Task.sleep(for: .milliseconds(250))
+
+        #expect(store.isSearching)
+        #expect(store.messages.last?.role == .user)
+        #expect(store.messages.last?.content == "最近有什么新闻")
+
+        task.cancel()
+        _ = await task.value
+        try TestStore.reset()
+    }
+
     @Test("搜索结果随用户消息落库，历史里还能解开")
     func searchHitsPersisted() async throws {
         setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
