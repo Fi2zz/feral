@@ -5,13 +5,13 @@
 
 ## 意图
 
-给对话输入条接上 DeepSeek 的语音识别：按住麦克风说话，松手后整段音频上传到
+给对话输入条接上 DeepSeek 的语音识别：按住输入框空白处说话，松手后整段音频上传到
 `POST https://api.deepseek.com/v1/tools/asr`，转写出的文字填入输入框。ASR 使用**单独保存的
 DeepSeek API Key**，与对话提供商、对话 Key 都不共用。
 
 ## 目标
 
-- 输入为空时，右下角麦克风可按住录音；松手转写，识别完成后**直接发送**。
+- 输入为空时，按住输入框空白处可录音；松手转写，识别完成后**直接发送**。
 - 上滑超过阈值再松手 = 取消，不转写、不上传。
 - 按住时底部升起整块蓝色渐变录音面板（约 320 pt 高）：白色「松手发送，上滑取消」文案 + 小号计时 +
   底部白色波形条；聊天流仍在上方可见，输入条继续挂载在被覆盖的位置（保证手指下的手势不丢）。
@@ -36,7 +36,7 @@ DeepSeek API Key**，与对话提供商、对话 Key 都不共用。
 - 接口无语言参数，语种自动识别；双声道只认左声道，我们直接录单声道。
 - 录音需要 `NSMicrophoneUsageDescription`，由 XcodeGen 从 `project.yml` 写进 Info.plist。
 - 首次按住触发系统权限弹窗会打断当前手势，授权后需再按一次；界面要说明。
-- 录音期间不能替换手指下的手势视图，否则松手事件会丢；麦克风按钮保持同一身份。
+- 录音期间不能替换手指下的手势视图，否则松手事件会丢；输入框占位区保持同一身份。
 
 ## 方案
 
@@ -56,7 +56,7 @@ DeepSeek API Key**，与对话提供商、对话 Key 都不共用。
 - `Feral/Core/Voice/VoiceRecorder.swift`：权限、音频会话、录音、120 秒上限、临时文件生命周期。
 - `Feral/Features/Chat/VoiceInputController.swift`：`@MainActor` 状态机（idle / recording / transcribing），
   把录音与上传串起来，输出 `elapsed`、`cancelArmed`、`error` 和转写结果。
-- `Feral/Features/Chat/VoiceHoldButton.swift`：麦克风按钮与按住/上滑手势（视图身份在录音期间不变）。
+- `Feral/Features/Chat/HoldToTalkModifier.swift`：按住/上滑/轻点手势（视图身份在录音期间不变）。
 - `Feral/Features/Chat/VoiceRecordingPanel.swift`：底部蓝色渐变面板、文案与波形动画。
 - `Feral/Features/Chat/AsrKeySection.swift`：设置页 Key 区。
 - 修改：`ChatComposer`（嵌入按钮）、`ChatView`（持有 controller、面板覆盖、转写后发送、错误弹窗）、
@@ -64,7 +64,7 @@ DeepSeek API Key**，与对话提供商、对话 Key 都不共用。
 
 ### 交互细节
 
-- 输入为空才显示麦克风（沿用现状）。按住：底部升起蓝色渐变面板，覆盖输入区与部分聊天流；
+- 输入为空时，占位区可按住说话。按住：底部升起蓝色渐变面板，覆盖输入区与部分聊天流；
   面板顶部渐隐到背景色，底部为饱和蓝色，中间是「松手发送，上滑取消」，底部一排白色波形条
   （`TimelineView(.animation)` 驱动，正弦相位差，不额外起 Timer）。
 - 按住期间输入条保持挂载、被面板盖住（面板 `allowsHitTesting(false)`），不要在手指下替换按钮。

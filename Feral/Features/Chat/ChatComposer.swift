@@ -17,7 +17,7 @@ struct ChatComposer: View {
     let onSend: () -> Void
     let onStop: () -> Void
 
-    private static let controlSize: CGFloat = 38
+    private static let controlSize: CGFloat = 34
     private static let cornerRadius: CGFloat = 26
     private let accentBlue = Color(red: 0.16, green: 0.42, blue: 0.98)
 
@@ -137,8 +137,8 @@ struct ChatComposer: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.subheadline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .foregroundStyle(active ? accentBlue : accentBlue.opacity(0.55))
                 .background(
                     active ? accentBlue.opacity(0.16) : accentBlue.opacity(0.08),
@@ -193,15 +193,7 @@ struct ChatComposer: View {
             circle(fill: .accentColor, icon: "arrow.up", iconColor: .white, action: send)
                 .transition(.scale.combined(with: .opacity))
         } else {
-            VoiceHoldButton(
-                isActive: voice.phase != .idle,
-                onPress: {
-                    focused = false
-                    voice.press()
-                },
-                onDrag: voice.dragChanged,
-                onRelease: voice.release
-            )
+            EmptyView()
         }
     }
 
