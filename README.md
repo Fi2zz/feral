@@ -1,7 +1,7 @@
 # Feral
 
 一个纯对话的 iOS App。SwiftUI + SwiftData + CloudKit 私有库同步，
-对话模型（Kimi / DeepSeek / OpenCode Go 可选）经 [Swiftus](https://github.com/Fi2zz/swiftus) 的
+对话模型（DeepSeek / OpenCode Go 可选）经 [Swiftus](https://github.com/Fi2zz/swiftus) 的
 OpenAI 兼容 wire 层调用。
 
 当前只有对话一个功能：多会话、流式输出、Markdown 渲染、停止生成、Key 存钥匙串。
@@ -37,9 +37,8 @@ make run           # 编译 → 装到已连接的手机 → 启动
 
 ## 选提供商、填 API Key
 
-打开 App，点右上角的钥匙图标：先选提供商（Kimi / DeepSeek / OpenCode Go），
-再在这家自己的 Key 区块里粘贴 `sk-…` 点保存。各家的 Key 分别存钥匙串（Kimi 是
-service `com.fi2zz.feral.moonshot`、account `KIMI_API_KEY`；DeepSeek 是
+打开 App，点右上角的钥匙图标：先选提供商（DeepSeek / OpenCode Go），
+再在这家自己的 Key 区块里粘贴 `sk-…` 点保存。各家的 Key 分别存钥匙串（DeepSeek 是
 `com.fi2zz.feral.deepseek`；OpenCode Go 是 `com.fi2zz.feral.opencode-go`），不落文件、不进仓库；
 保存后运行时立刻重新装配，状态行应该从「装配失败：缺少凭据」变成「已就绪」。同一页也能清除已保存的 Key。
 
@@ -78,12 +77,7 @@ service `com.fi2zz.feral.moonshot`、account `KIMI_API_KEY`；DeepSeek 是
 
 ### 模型
 
-同一页下面可以点选模型，每家提供商各自记住自己的选择。Kimi 的两个：
-
-| 模型 | 上下文 | 说明 |
-|---|---|---|
-| `kimi-k3` | 1M token | 默认。旗舰，支持图片 |
-| `kimi-k2.6` | 256K token | 通用备选，更省，支持图片 |
+同一页下面可以点选模型，每家提供商各自记住自己的选择。
 
 DeepSeek 预设 `deepseek-flash`（V4.1 Flash，快且省，支持思考模式）。预设失效就按服务端返回的报错提示，改
 `Feral/Core/Runtime/CoachProvider.swift` 一处即可。
@@ -103,16 +97,16 @@ OpenCode Go 走订阅制网关 `https://opencode.ai/zen/go/v1`，只列了走 Ch
 OpenCode Go 要求每个会话带稳定的 `x-opencode-session`，这里的取值就是当前会话 id；请求的
 `User-Agent` 统一是 `Feral/0.1.0`（满足网关的客户端标识要求）。
 
-换模型会立刻重新装配。联调时可以 `KIMI_MODEL=kimi-k2.6` 临时顶掉（只对 Kimi 生效），
-设置页会显示被顶掉的状态。
+换模型会立刻重新装配。联调时可以 `DEEPSEEK_MODEL=…`（只对 DeepSeek 生效）或
+`OPENCODE_GO_MODEL=…`（只对 OpenCode Go 生效）临时顶掉，设置页会显示被顶掉的状态。
 
-推理档位：K3、DeepSeek 与 OpenCode Go 上认这个参数的模型都支持请求顶层 `reasoning_effort`
-（`low` / `high` / `max`，Kimi 官方默认 `max`），这里**默认发 `high`**——日常对话满档推理收益有限
+推理档位：DeepSeek 与 OpenCode Go 上认这个参数的模型都支持请求顶层 `reasoning_effort`
+（`low` / `high` / `max`），这里**默认发 `high`**——日常对话满档推理收益有限
 却要等更久。DeepSeek 另外带思考模式开关 `thinking: {"type": "enabled"}`，思维链增量
-（`reasoning_content`）复用 K3 的流式渲染链路（正文未到时，打字指示区先显示思考摘要）。
-**只给认这些字段的模型发**：K2.6、Qwen、MiniMax、MiMo 一个多余字段都不带。
+（`reasoning_content`）复用助手消息的流式渲染链路（正文未到时，打字指示区先显示思考摘要）。
+**只给认这些字段的模型发**：Qwen、MiniMax、MiMo 一个多余字段都不带。
 设置页的「模型」区块可以改档位（认 effort 的模型共用这一档，下一条消息就生效，不用重启）；
-联调时 `KIMI_REASONING_EFFORT=low` 仍能顶掉（只对 Kimi 生效），认不出的值退回默认。
+联调时 `DEEPSEEK_REASONING_EFFORT=low` 仍能顶掉（只对 DeepSeek 生效），认不出的值退回默认。
 
 ## 联调 LLM（不打真服务端）
 
@@ -137,9 +131,9 @@ make run-mock-device MOCK_URL=http://192.168.x.x:8099/v1   # 终端 B
 其余：`make test-llm` 起服务并跑联调用例；`make mock-fail` 固定返回 401 验错误提示；
 `make lan-ip` 打印 Mac 的局域网地址。真机第一次跑要允许「本地网络」权限弹窗。
 
-App 侧靠环境变量改端点，默认值不动：Kimi 用 `KIMI_BASE_URL` / `KIMI_MODEL` /
-`KIMI_REASONING_EFFORT`，OpenCode Go 用 `OPENCODE_GO_*` 同名后缀。**这条通道只对 Kimi 与
-OpenCode Go 生效**（选了 DeepSeek 时环境变量不顶任何东西，免得 mock 串到真服务）。设置页会显示
+App 侧靠环境变量改端点，默认值不动：DeepSeek 用 `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` /
+`DEEPSEEK_REASONING_EFFORT`，OpenCode Go 用 `OPENCODE_GO_*` 同名后缀。**这条通道只对 DeepSeek 与
+OpenCode Go 生效**（变量名按当前选中的提供商拼，选了哪家就读哪家的）。设置页会显示
 当前端点，被改过还会挂一条橙色提示，免得以为在跟真服务端说话。端点被指到本机时，
 钥匙串里没有 Key 会补一把占位 Key（假服务不校验 Key），干净模拟器也能直接跑。
 

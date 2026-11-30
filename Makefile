@@ -26,7 +26,7 @@ SIM_APP   := $(DERIVED)/Build/Products/$(CONFIG)-iphonesimulator/$(SCHEME).app
 WEB_DIR  := web
 WEB_DEPS := $(WEB_DIR)/node_modules/.package-lock.json
 
-# 联调用的假 Kimi 服务。
+# 联调用的假 OpenAI 兼容服务（目录名沿用 mock-kimi）。
 # 模拟器：默认绑 127.0.0.1，模拟器与 Mac 共享网络，直接能连。
 # 真机：要绑 0.0.0.0（make mock MOCK_HOST=0.0.0.0），地址填 Mac 的局域网地址：
 #   make run-mock-device MOCK_URL=http://$(make lan-ip 2>/dev/null):8099/v1
@@ -155,13 +155,13 @@ test-llm: generate ## 起假服务并跑 LLM 联调用例
 
 run-mock: generate build ## 模拟器：装好并指到本机假服务
 	@xcrun simctl install booted $(SIM_APP)
-	@SIMCTL_CHILD_KIMI_BASE_URL=$(MOCK_URL) xcrun simctl launch booted $(BUNDLE_ID)
+	@SIMCTL_CHILD_DEEPSEEK_BASE_URL=$(MOCK_URL) xcrun simctl launch booted $(BUNDLE_ID)
 	@echo '指到 $(MOCK_URL) 了。假服务没起就先 make mock。'
 
 run-mock-device: install ## 真机：指到 MOCK_URL（要填 Mac 的局域网地址）
 	@xcrun devicectl device process launch \
 		--device $(DEVICE_ID) \
-		--environment-variables "{\"KIMI_BASE_URL\":\"$(MOCK_URL)\"}" \
+		--environment-variables "{\"DEEPSEEK_BASE_URL\":\"$(MOCK_URL)\"}" \
 		$(BUNDLE_ID)
 	@echo '指到 $(MOCK_URL) 了。真机连不到 127.0.0.1，用 Mac 的局域网地址。'
 
