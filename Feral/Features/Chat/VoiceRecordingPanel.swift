@@ -7,6 +7,7 @@ struct VoiceRecordingPanel: View {
     let elapsed: TimeInterval
     let cancelArmed: Bool
     let autoStopped: Bool
+    let recognizedText: String
 
     private let blue = Color(red: 0.16, green: 0.42, blue: 0.98)
 
@@ -14,13 +15,26 @@ struct VoiceRecordingPanel: View {
         VStack(spacing: 10) {
             Spacer(minLength: 60)
 
-            Text(caption)
-                .font(.headline)
-                .foregroundStyle(.white)
+            if recognizedText.isEmpty {
+                Text(caption)
+                    .font(.headline)
+                    .foregroundStyle(.white)
 
-            Text(VoiceRecordingRules.clock(elapsed))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.75))
+                Text(VoiceRecordingRules.clock(elapsed))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+            } else {
+                Label("已识别", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.8))
+
+                Text(recognizedText)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 28)
+            }
 
             Spacer(minLength: 20)
 

@@ -60,7 +60,8 @@ struct ChatView: View {
                         phase: voice.phase,
                         elapsed: voice.elapsed,
                         cancelArmed: voice.cancelArmed,
-                        autoStopped: voice.autoStopped
+                        autoStopped: voice.autoStopped,
+                        recognizedText: voice.recognizedText
                     )
                     .ignoresSafeArea(edges: .bottom)
                     .transition(.opacity)

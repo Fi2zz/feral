@@ -59,6 +59,8 @@ final class VoiceInputController: ObservableObject {
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var cancelArmed = false
     @Published private(set) var autoStopped = false
+    /// 识别结果：在蓝色面板里先给用户看到，同时已经发送上屏。
+    @Published private(set) var recognizedText = ""
     @Published var alert: VoiceAlert?
 
     /// 转写成功后的回调。宿主写入输入框并立即发送。
@@ -215,12 +217,18 @@ final class VoiceInputController: ObservableObject {
 
     private func deliver(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        reset()
         guard !trimmed.isEmpty else {
+            reset()
             alert = .emptyResult
             return
         }
+        recognizedText = trimmed
+        // 先上屏发送，面板保留一小会儿让用户看清识别结果，再收起。
         onTranscript?(trimmed)
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            self?.reset()
+        }
     }
 
     /// 第一次真正录音时才创建 AVAudioRecorder，让 init 保持 nonisolated，方便 `@StateObject` 初始化。
@@ -239,6 +247,7 @@ final class VoiceInputController: ObservableObject {
         elapsed = 0
         cancelArmed = false
         autoStopped = false
+        recognizedText = ""
         startedAt = nil
     }
 }
