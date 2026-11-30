@@ -119,20 +119,13 @@ struct ChatComposer: View {
             .focused($focused)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
-            .submitLabel(.done)
+            .submitLabel(.send)
             .onSubmit { send() }
             // 多行输入框的 return 默认插换行；这里只拦「刚敲下的这一个换行」，改成立即发送。
             .onChange(of: text) { oldValue, newValue in
                 guard newValue.count == oldValue.count + 1, newValue.hasSuffix("\n") else { return }
                 text = String(newValue.dropLast())
                 send()
-            }
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("确定") { send() }
-                        .disabled(!canSend)
-                }
             }
     }
 
