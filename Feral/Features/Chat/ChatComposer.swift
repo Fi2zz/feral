@@ -19,6 +19,7 @@ struct ChatComposer: View {
 
     private static let controlSize: CGFloat = 38
     private static let cornerRadius: CGFloat = 26
+    private let accentBlue = Color(red: 0.16, green: 0.42, blue: 0.98)
 
     @FocusState private var focused: Bool
 
@@ -31,6 +32,7 @@ struct ChatComposer: View {
                 attachmentStrip
             }
             textField
+                .padding(.bottom, 18)
             bottomRow
         }
         .padding(14)
@@ -137,9 +139,9 @@ struct ChatComposer: View {
                 .font(.subheadline)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .foregroundStyle(active ? accentBlue : accentBlue.opacity(0.55))
                 .background(
-                    active ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08),
+                    active ? accentBlue.opacity(0.16) : accentBlue.opacity(0.08),
                     in: .capsule
                 )
         }
@@ -167,10 +169,10 @@ struct ChatComposer: View {
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.primary)
                 .frame(width: Self.controlSize, height: Self.controlSize)
                 .overlay {
-                    Circle().strokeBorder(.primary.opacity(0.75), lineWidth: 1.5)
+                    Circle().strokeBorder(Color.primary.opacity(0.75), lineWidth: 1.5)
                 }
         }
         .accessibilityLabel("添加附件")

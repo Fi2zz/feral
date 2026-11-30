@@ -11,16 +11,16 @@ struct VoiceHoldButton: View {
     private static let size: CGFloat = 38
 
     var body: some View {
-        Image(systemName: "mic")
+        Image(systemName: "waveform")
             .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(isActive ? Color.white : Color.secondary)
+            .foregroundStyle(isActive ? Color.white : Color.primary)
             .frame(width: Self.size, height: Self.size)
             .background {
                 Circle().fill(isActive ? Color.red : Color.clear)
             }
             .overlay {
                 Circle().strokeBorder(
-                    isActive ? Color.red : Color.secondary.opacity(0.35),
+                    isActive ? Color.red : Color.primary.opacity(0.75),
                     lineWidth: 1.5
                 )
             }
