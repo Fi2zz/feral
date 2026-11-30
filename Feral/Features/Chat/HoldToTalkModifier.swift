@@ -6,6 +6,7 @@ import SwiftUI
 /// 麦克风按钮延迟为 0，按下去立刻开始录。
 struct HoldToTalkModifier: ViewModifier {
     var delay: Duration = .zero
+    var enabled: Bool = true
     let onPress: () -> Void
     let onDrag: (CGFloat) -> Void
     let onRelease: () -> Void
@@ -18,9 +19,10 @@ struct HoldToTalkModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .contentShape(Rectangle())
-            .gesture(
+            .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard enabled else { return }
                         if !starting && !holding {
                             starting = true
                             startTask = Task { @MainActor in
@@ -35,6 +37,13 @@ struct HoldToTalkModifier: ViewModifier {
                         }
                     }
                     .onEnded { _ in
+                        guard enabled else {
+                            startTask?.cancel()
+                            startTask = nil
+                            starting = false
+                            holding = false
+                            return
+                        }
                         startTask?.cancel()
                         startTask = nil
                         let wasHolding = holding

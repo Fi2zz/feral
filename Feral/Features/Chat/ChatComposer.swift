@@ -45,36 +45,28 @@ struct ChatComposer: View {
     // MARK: - 文本
 
     private var textField: some View {
-        ZStack(alignment: .leading) {
-            TextField("发消息或按住说话", text: $text, axis: .vertical)
-                .font(.body)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .focused($focused)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
-                .allowsHitTesting(!isVoiceFieldEmpty)
-
-            // 输入为空时整块文字区都能按住说话；轻点仍聚焦输入框打字。
-            if isVoiceFieldEmpty {
-                Color.clear
-                    .frame(maxWidth: .infinity, minHeight: 28)
-                    .modifier(
-                        HoldToTalkModifier(
-                            delay: .milliseconds(250),
-                            onPress: {
-                                focused = false
-                                voice.press()
-                            },
-                            onDrag: voice.dragChanged,
-                            onRelease: voice.release,
-                            onTap: { focused = true }
-                        )
-                    )
-                    .accessibilityLabel("按住说话")
-                    .accessibilityAddTraits(.isButton)
-            }
-        }
+        TextField("发消息或按住说话", text: $text, axis: .vertical)
+            .font(.body)
+            .lineLimit(1...6)
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            // 手势直接挂在输入框上，不额外加覆盖层，避免改变输入条高度；
+            // 只有空白时才消费按住手势，轻点仍由输入框自己聚焦。
+            .modifier(
+                HoldToTalkModifier(
+                    delay: .milliseconds(250),
+                    enabled: isVoiceFieldEmpty,
+                    onPress: {
+                        focused = false
+                        voice.press()
+                    },
+                    onDrag: voice.dragChanged,
+                    onRelease: voice.release,
+                    onTap: { focused = true }
+                )
+            )
     }
 
     private var isVoiceFieldEmpty: Bool {
