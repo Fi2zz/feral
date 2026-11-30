@@ -104,11 +104,44 @@ struct CoachProviderTests {
     func environmentIgnoredForOtherProviders() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let previousModel = UserDefaults.standard.string(forKey: CoachProvider.openCodeGo.modelDefaultsKey)
+        CoachModelStore.save(CoachProvider.openCodeGo.models[1], provider: .openCodeGo)
+        defer {
+            if let previousModel {
+                UserDefaults.standard.set(previousModel, forKey: CoachProvider.openCodeGo.modelDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: CoachProvider.openCodeGo.modelDefaultsKey)
+            }
+        }
         setenv("DEEPSEEK_MODEL", "deepseek-mock", 1)
         defer { unsetenv("DEEPSEEK_MODEL") }
 
-        #expect(CoachLlmConfig.model == "deepseek-v4.1-flash")
+        #expect(CoachLlmConfig.model == "kimi-k3.1-pro")
         #expect(CoachLlmConfig.isModelOverridden == false)
+    }
+
+    @Test("DEEPSEEK_BASE_URL 不会顶掉 OpenCode Go")
+    func deepSeekBaseUrlIgnoredForOpenCodeGo() throws {
+        let restore = pinProvider(.openCodeGo)
+        defer { restore() }
+        unsetenv("OPENCODE_GO_BASE_URL")
+        setenv("DEEPSEEK_BASE_URL", "http://127.0.0.1:9/v1", 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+
+        #expect(CoachLlmConfig.baseUrl == CoachProvider.openCodeGo.defaultBaseUrl)
+        #expect(CoachLlmConfig.isBaseUrlOverridden == false)
+    }
+
+    @Test("OPENCODE_GO_BASE_URL 不会顶掉 DeepSeek")
+    func openCodeGoBaseUrlIgnoredForDeepSeek() throws {
+        let restore = pinProvider(.deepseek)
+        defer { restore() }
+        unsetenv("DEEPSEEK_BASE_URL")
+        setenv("OPENCODE_GO_BASE_URL", "http://127.0.0.1:9/v1", 1)
+        defer { unsetenv("OPENCODE_GO_BASE_URL") }
+
+        #expect(CoachLlmConfig.baseUrl == CoachProvider.deepseek.defaultBaseUrl)
+        #expect(CoachLlmConfig.isBaseUrlOverridden == false)
     }
 
     @Test("空串不算设过，别把默认模型顶掉")
