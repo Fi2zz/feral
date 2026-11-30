@@ -22,6 +22,9 @@ struct ChatComposer: View {
 
     @FocusState private var focused: Bool
 
+    /// 没在打字时用可按住说话的占位区，轻点才切换成真正的 TextField。
+    @State private var isEditingText = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !attachments.isEmpty {
@@ -45,6 +48,46 @@ struct ChatComposer: View {
     // MARK: - 文本
 
     private var textField: some View {
+        Group {
+            if isVoiceFieldEmpty && !isEditingText {
+                voicePlaceholder
+            } else {
+                editingField
+                    .onAppear {
+                        if isVoiceFieldEmpty { focused = true }
+                    }
+                    .onChange(of: focused) { _, isFocused in
+                        if !isFocused && isVoiceFieldEmpty {
+                            isEditingText = false
+                        }
+                    }
+            }
+        }
+    }
+
+    /// 空输入时的占位区：看起来和输入框的 placeholder 一样，但它是普通 Text，
+    /// 按住手势不会被 TextField 吞掉；轻点再聚焦真正的输入框。
+    private var voicePlaceholder: some View {
+        Text("发消息或按住说话")
+            .font(.body)
+            .foregroundStyle(Color(uiColor: .placeholderText))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+            .modifier(
+                HoldToTalkModifier(
+                    delay: .milliseconds(250),
+                    onPress: { voice.press() },
+                    onDrag: voice.dragChanged,
+                    onRelease: voice.release,
+                    onTap: { isEditingText = true }
+                )
+            )
+            .accessibilityLabel("按住说话")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    private var editingField: some View {
         TextField("发消息或按住说话", text: $text, axis: .vertical)
             .font(.body)
             .lineLimit(1...6)
@@ -52,21 +95,6 @@ struct ChatComposer: View {
             .focused($focused)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
-            // 手势直接挂在输入框上，不额外加覆盖层，避免改变输入条高度；
-            // 只有空白时才消费按住手势，轻点仍由输入框自己聚焦。
-            .modifier(
-                HoldToTalkModifier(
-                    delay: .milliseconds(250),
-                    enabled: isVoiceFieldEmpty,
-                    onPress: {
-                        focused = false
-                        voice.press()
-                    },
-                    onDrag: voice.dragChanged,
-                    onRelease: voice.release,
-                    onTap: { focused = true }
-                )
-            )
     }
 
     private var isVoiceFieldEmpty: Bool {
