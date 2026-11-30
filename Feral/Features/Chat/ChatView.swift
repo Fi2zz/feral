@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftData
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 对话页：先选提供商、填 API Key 与模型，再聊天。
@@ -9,6 +10,7 @@ struct ChatView: View {
     @Environment(RuntimeStore.self) private var runtime
 
     @State var store: ChatStore?
+    @StateObject private var voice = VoiceInputController()
     @State private var draft = ""
     @State private var keyFailure: String?
     @State private var attachmentError: String?
@@ -23,32 +25,47 @@ struct ChatView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ChatWebTranscript(
-                    messages: store?.messages ?? [],
-                    streamingText: store?.streamingText ?? "",
-                    streamingReasoning: store?.streamingReasoning ?? "",
-                    isSending: store?.isSending ?? false,
-                    isSearching: store?.isSearching ?? false,
-                    failure: store?.failure,
-                    onDismissFailure: { store?.dismissFailure() }
-                )
-                ChatComposer(
-                    text: $draft,
-                    isSending: store?.isSending ?? false,
-                    isSearching: store?.isSearching ?? false,
-                    attachments: attachments,
-                    imagesAllowed: imagesAllowed,
-                    deepThinking: $deepThinking,
-                    deepThinkingAvailable: deepThinkingAvailable,
-                    smartSearch: $smartSearch,
-                    onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
-                    onPickPhotos: { isPickingPhotos = true },
-                    onPickFiles: { isPickingFiles = true },
-                    onSend: send,
-                    onStop: { store?.stop() }
-                )
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    ChatWebTranscript(
+                        messages: store?.messages ?? [],
+                        streamingText: store?.streamingText ?? "",
+                        streamingReasoning: store?.streamingReasoning ?? "",
+                        isSending: store?.isSending ?? false,
+                        isSearching: store?.isSearching ?? false,
+                        failure: store?.failure,
+                        onDismissFailure: { store?.dismissFailure() }
+                    )
+                    ChatComposer(
+                        text: $draft,
+                        isSending: store?.isSending ?? false,
+                        isSearching: store?.isSearching ?? false,
+                        attachments: attachments,
+                        imagesAllowed: imagesAllowed,
+                        deepThinking: $deepThinking,
+                        deepThinkingAvailable: deepThinkingAvailable,
+                        smartSearch: $smartSearch,
+                        voice: voice,
+                        onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+                        onPickPhotos: { isPickingPhotos = true },
+                        onPickFiles: { isPickingFiles = true },
+                        onSend: send,
+                        onStop: { store?.stop() }
+                    )
+                }
+
+                if voice.phase != .idle {
+                    VoiceRecordingPanel(
+                        phase: voice.phase,
+                        elapsed: voice.elapsed,
+                        cancelArmed: voice.cancelArmed
+                    )
+                    .ignoresSafeArea(edges: .bottom)
+                    .transition(.opacity)
+                    .zIndex(1)
+                }
             }
+            .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
             .navigationTitle("对话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -100,6 +117,25 @@ struct ChatView: View {
                 Button("好", role: .cancel) {}
             } message: {
                 Text(attachmentError ?? "")
+            }
+            .alert(
+                voice.alert?.title ?? "",
+                isPresented: voiceAlertBinding,
+                presenting: voice.alert
+            ) { alert in
+                if alert.opensSettings {
+                    Button("去设置") {
+                        voice.dismissAlert()
+                        if alert == .missingKey {
+                            isShowingSettings = true
+                        } else {
+                            openSystemSettings()
+                        }
+                    }
+                }
+                Button("好", role: .cancel) { voice.dismissAlert() }
+            } message: { alert in
+                Text(alert.message)
             }
             .sheet(isPresented: $isShowingHistory) {
                 ConversationListSheet(
@@ -221,6 +257,10 @@ struct ChatView: View {
     private func prepare() {
         runtime.start()
         deepThinking = ReasoningEffortStore.selected() == .max
+        voice.onTranscript = { text in
+            draft = text
+            send()
+        }
         if let store {
             store.reload()
             return
@@ -240,6 +280,15 @@ struct ChatView: View {
 
     private var keyFailureBinding: Binding<Bool> {
         Binding(get: { keyFailure != nil }, set: { if !$0 { keyFailure = nil } })
+    }
+
+    private var voiceAlertBinding: Binding<Bool> {
+        Binding(get: { voice.alert != nil }, set: { if !$0 { voice.dismissAlert() } })
+    }
+
+    private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     private var attachmentErrorBinding: Binding<Bool> {

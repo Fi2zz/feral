@@ -10,6 +10,7 @@ struct ChatComposer: View {
     @Binding var deepThinking: Bool
     let deepThinkingAvailable: Bool
     @Binding var smartSearch: Bool
+    let voice: VoiceInputController
     let onRemoveAttachment: (UUID) -> Void
     let onPickPhotos: () -> Void
     let onPickFiles: () -> Void
@@ -143,14 +144,15 @@ struct ChatComposer: View {
             circle(fill: .accentColor, icon: "arrow.up", iconColor: .white, action: send)
                 .transition(.scale.combined(with: .opacity))
         } else {
-            Image(systemName: "mic")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .frame(width: Self.controlSize, height: Self.controlSize)
-                .overlay {
-                    Circle().strokeBorder(.secondary.opacity(0.35), lineWidth: 1.5)
-                }
-                .accessibilityLabel("语音输入（即将支持）")
+            VoiceHoldButton(
+                isActive: voice.phase != .idle,
+                onPress: {
+                    focused = false
+                    voice.press()
+                },
+                onDrag: voice.dragChanged,
+                onRelease: voice.release
+            )
         }
     }
 

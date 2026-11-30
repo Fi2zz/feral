@@ -39,6 +39,7 @@ struct CoachSettingsSheet: View {
                 ProviderModelSection(provider: provider, onModelChange: onModelChange)
                     .id(provider)
                 runtimeSection
+                AsrKeySection()
                 SearchKeySection()
             }
             .navigationTitle("设置")

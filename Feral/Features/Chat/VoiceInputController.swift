@@ -63,7 +63,7 @@ final class VoiceInputController: ObservableObject {
     /// 转写成功后的回调。宿主写入输入框并立即发送。
     var onTranscript: ((String) -> Void)?
 
-    private let recorder: VoiceRecording
+    private var recorder: VoiceRecording?
     private let hasKey: () -> Bool
     private let permission: () -> VoicePermission
     private let requestPermission: () async -> Bool
@@ -73,7 +73,7 @@ final class VoiceInputController: ObservableObject {
     private var startedAt: Date?
     private var ticker: Task<Void, Never>?
 
-    init(
+    nonisolated init(
         recorder: VoiceRecording? = nil,
         hasKey: @escaping () -> Bool = { AsrKeyStore.isSaved() },
         permission: @escaping () -> VoicePermission = { VoicePermission.current },
@@ -86,7 +86,7 @@ final class VoiceInputController: ObservableObject {
         },
         now: @escaping () -> Date = Date.init
     ) {
-        self.recorder = recorder ?? VoiceRecorder()
+        self.recorder = recorder
         self.hasKey = hasKey
         self.permission = permission
         self.requestPermission = requestPermission
@@ -126,7 +126,7 @@ final class VoiceInputController: ObservableObject {
     func release() {
         guard phase == .recording else { return }
         if cancelArmed {
-            recorder.cancel()
+            recorder?.cancel()
             reset()
             return
         }
@@ -149,7 +149,7 @@ final class VoiceInputController: ObservableObject {
 
     private func startRecording() {
         do {
-            _ = try recorder.start()
+            _ = try engine().start()
             startedAt = now()
             elapsed = 0
             cancelArmed = false
@@ -174,7 +174,7 @@ final class VoiceInputController: ObservableObject {
     private func finishRecording() {
         ticker?.cancel()
         ticker = nil
-        guard let clip = recorder.stop() else {
+        guard let clip = recorder?.stop() else {
             reset()
             return
         }
@@ -209,6 +209,14 @@ final class VoiceInputController: ObservableObject {
             return
         }
         onTranscript?(trimmed)
+    }
+
+    /// 第一次真正录音时才创建 AVAudioRecorder，让 init 保持 nonisolated，方便 `@StateObject` 初始化。
+    private func engine() -> VoiceRecording {
+        if let recorder { return recorder }
+        let made = VoiceRecorder()
+        recorder = made
+        return made
     }
 
     private func reset() {

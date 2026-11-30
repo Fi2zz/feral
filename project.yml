@@ -60,6 +60,7 @@ targets:
           NSAllowsLocalNetworking: true
         UILaunchScreen: {}
         UIRequiresFullScreen: true
+        NSMicrophoneUsageDescription: 按住说话需要录音，音频会发送给 DeepSeek 转写成文字。
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     settings:
