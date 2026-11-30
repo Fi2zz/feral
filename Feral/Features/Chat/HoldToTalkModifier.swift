@@ -7,6 +7,8 @@ import SwiftUI
 struct HoldToTalkModifier: ViewModifier {
     var delay: Duration = .zero
     var enabled: Bool = true
+    var onTouchDown: () -> Void = {}
+    var onTouchUp: () -> Void = {}
     let onPress: () -> Void
     let onDrag: (CGFloat) -> Void
     let onRelease: () -> Void
@@ -25,6 +27,7 @@ struct HoldToTalkModifier: ViewModifier {
                         guard enabled else { return }
                         if !starting && !holding {
                             starting = true
+                            onTouchDown()
                             startTask = Task { @MainActor in
                                 try? await Task.sleep(for: delay)
                                 guard !Task.isCancelled else { return }
@@ -37,6 +40,7 @@ struct HoldToTalkModifier: ViewModifier {
                         }
                     }
                     .onEnded { _ in
+                        onTouchUp()
                         guard enabled else {
                             startTask?.cancel()
                             startTask = nil

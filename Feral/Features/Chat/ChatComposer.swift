@@ -26,6 +26,7 @@ struct ChatComposer: View {
 
     /// 没在打字时用可按住说话的占位区，轻点才切换成真正的 TextField。
     @State private var isEditingText = false
+    @State private var isTouchingVoice = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -53,11 +54,18 @@ struct ChatComposer: View {
         Group {
             if isVoiceFieldEmpty && !isEditingText {
                 voicePlaceholder
-                    .padding(.bottom, 28)
+                    .padding(.bottom, 44)
+                    .background(
+                        accentBlue.opacity(isTouchingVoice ? 0.08 : 0),
+                        in: RoundedRectangle(cornerRadius: 12)
+                    )
+                    .animation(.easeOut(duration: 0.12), value: isTouchingVoice)
                     .contentShape(Rectangle())
                     .modifier(
                         HoldToTalkModifier(
-                            delay: .milliseconds(150),
+                            delay: .milliseconds(100),
+                            onTouchDown: { isTouchingVoice = true },
+                            onTouchUp: { isTouchingVoice = false },
                             onPress: {
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 voice.press()
@@ -69,7 +77,7 @@ struct ChatComposer: View {
                     )
             } else {
                 editingField
-                    .padding(.bottom, 28)
+                    .padding(.bottom, 44)
                     .onAppear {
                         if isVoiceFieldEmpty { focused = true }
                     }
