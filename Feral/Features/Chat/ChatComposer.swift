@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 输入条：圆角矩形，底部一行放「深度思考 / 智能搜索」与「＋ / 语音 / 发送」。
 struct ChatComposer: View {
@@ -32,7 +33,6 @@ struct ChatComposer: View {
                 attachmentStrip
             }
             textField
-                .padding(.bottom, 18)
             bottomRow
         }
         .padding(14)
@@ -53,8 +53,23 @@ struct ChatComposer: View {
         Group {
             if isVoiceFieldEmpty && !isEditingText {
                 voicePlaceholder
+                    .padding(.bottom, 28)
+                    .contentShape(Rectangle())
+                    .modifier(
+                        HoldToTalkModifier(
+                            delay: .milliseconds(150),
+                            onPress: {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                voice.press()
+                            },
+                            onDrag: voice.dragChanged,
+                            onRelease: voice.release,
+                            onTap: { isEditingText = true }
+                        )
+                    )
             } else {
                 editingField
+                    .padding(.bottom, 28)
                     .onAppear {
                         if isVoiceFieldEmpty { focused = true }
                     }
@@ -75,16 +90,6 @@ struct ChatComposer: View {
             .foregroundStyle(Color(uiColor: .placeholderText))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
-            .contentShape(Rectangle())
-            .modifier(
-                HoldToTalkModifier(
-                    delay: .milliseconds(250),
-                    onPress: { voice.press() },
-                    onDrag: voice.dragChanged,
-                    onRelease: voice.release,
-                    onTap: { isEditingText = true }
-                )
-            )
             .accessibilityLabel("按住说话")
             .accessibilityAddTraits(.isButton)
     }
