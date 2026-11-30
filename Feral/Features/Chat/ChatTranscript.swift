@@ -50,9 +50,8 @@ struct ChatTranscript: View {
     }
 
     private var anchor: String { "chat-bottom" }
-
     private var emptyHint: some View {
-        Text("问点什么吧，比如「帮我写一段周报开头」。")
+        Text("尽管问")
             .font(.callout)
             .foregroundStyle(.secondary)
     }

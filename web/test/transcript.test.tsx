@@ -70,7 +70,9 @@ function stubAnimationFrames() {
     callbacks.delete(id);
   });
   return {
-    get pending() { return callbacks.size; },
+    get pending() {
+      return callbacks.size;
+    },
     flush() {
       const pending = [...callbacks.values()];
       callbacks.clear();
@@ -86,9 +88,11 @@ afterEach(() => {
 describe("Transcript", () => {
   it("空消息且未流式时显示空提示", () => {
     renderTranscript(makeState());
-    expect(
-      screen.getByText("问点什么吧，比如「帮我写一段周报开头」。"),
-    ).toBeInTheDocument();
+    const hint = screen.getByText("尽管问");
+    expect(hint).toBeInTheDocument();
+    expect(hint).toHaveStyle(
+      "position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;",
+    );
   });
 
   it("搜索中显示「正在联网搜索…」", () => {
@@ -112,7 +116,9 @@ describe("Transcript", () => {
       makeState({ failure: "网络出错" }),
     );
 
-    expect(screen.getAllByRole("button", { name: "关闭失败提示" })).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "关闭失败提示" }),
+    ).toHaveLength(1);
     await user.click(screen.getByText("×"));
     expect(onDismissFailure).toHaveBeenCalledTimes(1);
   });
@@ -155,7 +161,8 @@ describe("Transcript", () => {
       }),
     );
 
-    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll");
+    const scrollEl =
+      container.querySelector<HTMLDivElement>(".transcript-scroll");
     expect(scrollEl).not.toBeNull();
 
     // jsdom 无布局：伪造滚动指标模拟上滚（远离底部）。
@@ -194,8 +201,13 @@ describe("Transcript", () => {
     const { container } = renderTranscript(
       makeState({ messages: [message("m-1", { content: "内容" })] }),
     );
-    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
-    setScrollMetrics(scrollEl, { scrollTop: 300, scrollHeight: 400, clientHeight: 100 });
+    const scrollEl =
+      container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+    setScrollMetrics(scrollEl, {
+      scrollTop: 300,
+      scrollHeight: 400,
+      clientHeight: 100,
+    });
     fireEvent.scroll(scrollEl);
 
     Object.defineProperty(scrollEl, "scrollHeight", {
@@ -216,8 +228,13 @@ describe("Transcript", () => {
       messages: [message("m-1", { content: "旧会话" })],
     });
     const { container, rerenderState } = renderTranscript(initial);
-    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
-    setScrollMetrics(scrollEl, { scrollTop: 0, scrollHeight: 800, clientHeight: 100 });
+    const scrollEl =
+      container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+    setScrollMetrics(scrollEl, {
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 100,
+    });
     fireEvent.scroll(scrollEl);
 
     rerenderState(makeState());
@@ -232,8 +249,13 @@ describe("Transcript", () => {
       stream: { text: "", reasoning: "", active: false },
     });
     const { container, rerenderState } = renderTranscript(initial);
-    const scrollEl = container.querySelector<HTMLDivElement>(".transcript-scroll")!;
-    setScrollMetrics(scrollEl, { scrollTop: 400, scrollHeight: 500, clientHeight: 100 });
+    const scrollEl =
+      container.querySelector<HTMLDivElement>(".transcript-scroll")!;
+    setScrollMetrics(scrollEl, {
+      scrollTop: 400,
+      scrollHeight: 500,
+      clientHeight: 100,
+    });
     fireEvent.scroll(scrollEl);
     scrollEl.scrollTop = 0;
 

@@ -5,7 +5,5 @@ import { createBridge } from "../src/bridge";
 
 it("渲染应用根节点", () => {
   render(<App bridge={createBridge({ post: vi.fn() })} />);
-  expect(
-    screen.getByText("问点什么吧，比如「帮我写一段周报开头」。"),
-  ).toBeInTheDocument();
+  expect(screen.getByText("尽管问")).toBeInTheDocument();
 });
