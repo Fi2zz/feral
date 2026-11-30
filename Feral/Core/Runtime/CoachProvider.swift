@@ -3,7 +3,6 @@ import Foundation
 /// 对话可用的 LLM 提供商。两家都是 OpenAI 兼容协议，运行时统一走
 /// `OpenAiCompatibleProvider`，差异全部收敛在 `profile` 这张表里。
 enum CoachProvider: String, CaseIterable, Identifiable, Sendable {
-    case kimi
     case deepseek
     case openCodeGo = "opencode-go"
 
@@ -12,7 +11,6 @@ enum CoachProvider: String, CaseIterable, Identifiable, Sendable {
     // REASON: 静态映射表 —— 提供商元数据天然是一张表，一处说清几家差异，比散开的 switch 易读。
     var profile: CoachProviderProfile {
         switch self {
-        case .kimi: .kimi
         case .deepseek: .deepseek
         case .openCodeGo: .openCodeGo
         }
@@ -32,12 +30,11 @@ enum CoachProvider: String, CaseIterable, Identifiable, Sendable {
         return ["x-opencode-session": sessionID.uuidString]
     }
 
-    /// 联调环境变量前缀。DeepSeek 没有 mock 通道，返回 nil。
+    /// 联调环境变量前缀：`DEEPSEEK_*` / `OPENCODE_GO_*`。
     var environmentPrefix: String? {
         switch self {
-        case .kimi: "KIMI"
+        case .deepseek: "DEEPSEEK"
         case .openCodeGo: "OPENCODE_GO"
-        case .deepseek: nil
         }
     }
 
@@ -53,38 +50,14 @@ struct CoachProviderProfile: Sendable {
     let defaultBaseUrl: String
     /// 凭据源（钥匙串快照）里的键名。
     let credentialKey: String
-    /// 钥匙串 service。kimi 沿用旧的 Moonshot 名字，老用户的 Key 无感保留。
+    /// 钥匙串 service。
     let keychainService: String
-    /// 各自记住各自选过的模型；kimi 沿用旧键名，升级前存的选择不丢。
+    /// 各自记住各自选过的模型。
     let modelDefaultsKey: String
     let models: [CoachModel]
 }
 
 extension CoachProviderProfile {
-    static let kimi = CoachProviderProfile(
-        title: "Kimi（月之暗面）",
-        keyConsoleHint: "去 platform.moonshot.cn 的「API Key 管理」拿一把。",
-        defaultBaseUrl: "https://api.moonshot.cn/v1",
-        credentialKey: "KIMI_API_KEY",
-        keychainService: "com.fi2zz.feral.moonshot",
-        modelDefaultsKey: "feral.kimi.model",
-        models: [
-            CoachModel(
-                id: "kimi-k3",
-                title: "Kimi K3",
-                note: "旗舰，1M 上下文，支持图片",
-                acceptsReasoningEffort: true,
-                acceptsImages: true
-            ),
-            CoachModel(
-                id: "kimi-k2.6",
-                title: "Kimi K2.6",
-                note: "通用，256K 上下文，支持图片",
-                acceptsImages: true
-            ),
-        ]
-    )
-
     static let deepseek = CoachProviderProfile(
         title: "DeepSeek",
         keyConsoleHint: "去 platform.deepseek.com 的「API keys」拿一把。",
@@ -178,7 +151,7 @@ enum CoachProviderStore {
     static func selected(in defaults: UserDefaults = .standard) -> CoachProvider {
         guard let raw = defaults.string(forKey: defaultsKey),
               let provider = CoachProvider(rawValue: raw) else {
-            return .kimi
+            return .deepseek
         }
         return provider
     }

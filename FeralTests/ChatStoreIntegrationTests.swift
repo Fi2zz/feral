@@ -13,14 +13,14 @@ import Testing
 struct ChatStoreIntegrationTests {
     @Test("ChatStore 发一轮：落两条消息、不发失败")
     func chatStoreRoundTrip() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
-        defer { unsetenv("KIMI_BASE_URL") }
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
         try await waitUntilBooted(runtimeStore)
@@ -37,13 +37,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("ChatStore 流式：收完落一条助手消息，草稿清空")
     func chatStoreStreamsThenPersists() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -61,13 +61,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("思考过程随助手消息落库，收完草稿清掉")
     func reasoningPersisted() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -85,13 +85,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("开新会话之后，下一次请求真的不带旧历史")
     func newConversationDropsHistory() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -114,13 +114,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("切回历史会话能接着聊：请求里带上那一段的历史")
     func resumingHistoryCarriesItsOwnHistory() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -166,13 +166,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("智能搜索：结果以 <search_results> 拼进请求")
     func searchResultsInjected() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -203,13 +203,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("搜索结果随用户消息落库，历史里还能解开")
     func searchHitsPersisted() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -243,13 +243,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("搜索失败不写快照，只留失败提示")
     func failedSearchLeavesNoSnapshot() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()
@@ -275,13 +275,13 @@ struct ChatStoreIntegrationTests {
 
     @Test("真实装配下：模型判「不用搜」就跳过搜索")
     func classifierSkipsSearchEndToEnd() async throws {
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
 
         let runtimeStore = RuntimeStore()
         runtimeStore.start()

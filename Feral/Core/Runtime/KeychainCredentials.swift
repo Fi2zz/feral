@@ -40,7 +40,7 @@ final class KeychainCredentials: Credentials {
     ///
     /// 例外：端点被环境变量指到本机假服务时补一把占位 Key——假服务不校验 Key，
     /// 这样 `make run-mock` 在干净的模拟器上也能直接跑通，不必先手输一把假 key。
-    /// 环境变量覆盖只对 Kimi 开放，所以这里认 `CoachLlmConfig.isOverridden` 就够。
+    /// 环境变量覆盖对 DeepSeek 与 OpenCode Go 开放，所以这里认 `CoachLlmConfig.isOverridden` 就够。
     func refresh() async throws {
         let entries = [credentialKey].compactMap { key -> Credential? in
             guard let value = try? KeychainStore.read(service: service, account: key),

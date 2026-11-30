@@ -77,10 +77,8 @@ struct CoachIntegrationTests {
         #expect(reasoning.joined().contains("理一下思路"), "思考增量也要到（DeepSeek 思考模式同链路）")
     }
 
-    @Test("K3 的请求真的带上了 reasoning_effort=high")
-    func carriesEffortForK3() async throws {
-        setenv("KIMI_MODEL", "kimi-k3", 1)
-        defer { unsetenv("KIMI_MODEL") }
+    @Test("DeepSeek 的请求真的带上了 reasoning_effort=high")
+    func carriesEffortForDeepSeek() async throws {
         let runtime = try await bootstrapAgainstMock()
 
         let answer = try await runtime.ask(system: "s", conversation: [], question: "在吗")
@@ -88,26 +86,15 @@ struct CoachIntegrationTests {
         #expect(answer.contains("reasoning_effort：high"))
     }
 
-    @Test("K2.6 的请求里没有 reasoning_effort")
-    func omitsEffortForK26() async throws {
-        setenv("KIMI_MODEL", "kimi-k2.6", 1)
-        defer { unsetenv("KIMI_MODEL") }
-        let runtime = try await bootstrapAgainstMock()
-
-        let answer = try await runtime.ask(system: "s", conversation: [], question: "在吗")
-
-        #expect(answer.contains("reasoning_effort：（无）"))
-    }
-
     private func bootstrapAgainstMock(pathSuffix: String = "") async throws -> FeralRuntime {
         // 这次装配会读环境变量，所以先指过去；App 里的默认端点不受影响。
-        setenv("KIMI_BASE_URL", MockKimiServer.baseUrl + pathSuffix, 1)
-        defer { unsetenv("KIMI_BASE_URL") }
-        let restoreProvider = MockKimiServer.pinKimiProvider()
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl + pathSuffix, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
         defer { restoreProvider() }
         let restoreKey = MockKimiServer.stashKey()
         defer { restoreKey() }
-        try CoachKeyStore.save("sk-mock", provider: .kimi)
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
         return try await FeralRuntime.bootstrap()
     }
 }

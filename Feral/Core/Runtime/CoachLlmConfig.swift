@@ -3,7 +3,7 @@ import SwiftusCore
 import SwiftusLLM
 
 /// 对话 LLM 的端点与模型配置，全部按当前选中的提供商取值。
-/// 环境变量覆盖是 Kimi 专属的联调通道（`make run-mock`），其余两家没有。
+/// 环境变量覆盖是 DeepSeek 与 OpenCode Go 的联调通道（`make run-mock`）。
 enum CoachLlmConfig {
     static var provider: CoachProvider {
         CoachProviderStore.selected()
@@ -18,7 +18,7 @@ enum CoachLlmConfig {
         overridden("BASE_URL") ?? provider.defaultBaseUrl
     }
 
-    /// 模型：kimi 联调可用环境变量顶掉 > 设置页点选的 > 默认。
+    /// 模型：联调可用环境变量顶掉 > 设置页点选的 > 默认。
     static var model: String {
         overridden("MODEL") ?? CoachModelStore.selected(provider: provider).id
     }
@@ -77,8 +77,8 @@ enum CoachLlmConfig {
         return config
     }
 
-    /// 空串当作没设，免得 `KIMI_BASE_URL=` 反而把默认端点顶掉。
-    /// 键名按提供商前缀拼：Kimi 是 `KIMI_*`，OpenCode Go 是 `OPENCODE_GO_*`。
+    /// 空串当作没设，免得 `DEEPSEEK_BASE_URL=` 反而把默认端点顶掉。
+    /// 键名按提供商前缀拼：DeepSeek 是 `DEEPSEEK_*`，OpenCode Go 是 `OPENCODE_GO_*`。
     private static func overridden(_ suffix: String) -> String? {
         guard let prefix = provider.environmentPrefix,
               let value = ProcessInfo.processInfo.environment["\(prefix)_\(suffix)"], !value.isEmpty else { return nil }
@@ -86,7 +86,7 @@ enum CoachLlmConfig {
     }
 }
 
-/// 推理档位。Kimi K3 与 DeepSeek 都支持 `low` / `high` / `max`，Kimi 官方默认是 `max`。
+/// 推理档位。DeepSeek 与 OpenCode Go 上认这个参数的模型都支持 `low` / `high` / `max`。
 ///
 /// 这里的默认取 `high`：日常对话满档推理收益有限，却要等更久、花更多 token。认这个参数的模型见
 /// `CoachModel.acceptsReasoningEffort`。

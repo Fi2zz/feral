@@ -12,7 +12,7 @@ enum MockKimiServer {
     /// 用例会往钥匙串里塞一把假 Key。调用方拿这个动作用 defer 收尾还原：
     /// 测试宿主的钥匙串就是模拟器里 App 的钥匙串，留一把 sk-mock 会让 App
     /// 拿着假 Key 去撞真接口，还显示「已就绪」。
-    static func stashKey(provider: CoachProvider = .kimi) -> () -> Void {
+    static func stashKey(provider: CoachProvider = .deepseek) -> () -> Void {
         let previous = try? KeychainStore.read(
             service: provider.keychainService,
             account: provider.credentialKey
@@ -40,8 +40,8 @@ enum MockKimiServer {
         }
     }
 
-    static func pinKimiProvider() -> () -> Void {
-        pinProvider(.kimi)
+    static func pinDeepSeekProvider() -> () -> Void {
+        pinProvider(.deepseek)
     }
 
     /// 直接做一次 TCP 连接，不走 URLSession——这个值在读测试 trait 时求值，
