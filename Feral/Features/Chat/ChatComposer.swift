@@ -45,13 +45,40 @@ struct ChatComposer: View {
     // MARK: - 文本
 
     private var textField: some View {
-        TextField("发消息或按住说话", text: $text, axis: .vertical)
-            .font(.body)
-            .lineLimit(1...6)
-            .textFieldStyle(.plain)
-            .focused($focused)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 4)
+        ZStack(alignment: .leading) {
+            TextField("发消息或按住说话", text: $text, axis: .vertical)
+                .font(.body)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+                .allowsHitTesting(!isVoiceFieldEmpty)
+
+            // 输入为空时整块文字区都能按住说话；轻点仍聚焦输入框打字。
+            if isVoiceFieldEmpty {
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .modifier(
+                        HoldToTalkModifier(
+                            delay: .milliseconds(250),
+                            onPress: {
+                                focused = false
+                                voice.press()
+                            },
+                            onDrag: voice.dragChanged,
+                            onRelease: voice.release,
+                            onTap: { focused = true }
+                        )
+                    )
+                    .accessibilityLabel("按住说话")
+                    .accessibilityAddTraits(.isButton)
+            }
+        }
+    }
+
+    private var isVoiceFieldEmpty: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
     }
 
     // MARK: - 底部一行

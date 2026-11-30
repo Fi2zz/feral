@@ -10,40 +10,28 @@ struct VoiceHoldButton: View {
 
     private static let size: CGFloat = 38
 
-    @State private var pressed = false
-
     var body: some View {
         Image(systemName: "mic")
             .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(highlighted ? Color.white : Color.secondary)
+            .foregroundStyle(isActive ? Color.white : Color.secondary)
             .frame(width: Self.size, height: Self.size)
             .background {
-                Circle().fill(highlighted ? Color.red : Color.clear)
+                Circle().fill(isActive ? Color.red : Color.clear)
             }
             .overlay {
                 Circle().strokeBorder(
-                    highlighted ? Color.red : Color.secondary.opacity(0.35),
+                    isActive ? Color.red : Color.secondary.opacity(0.35),
                     lineWidth: 1.5
                 )
             }
-            .contentShape(Circle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        if !pressed {
-                            pressed = true
-                            onPress()
-                        }
-                        onDrag(value.translation.height)
-                    }
-                    .onEnded { _ in
-                        pressed = false
-                        onRelease()
-                    }
+            .modifier(
+                HoldToTalkModifier(
+                    onPress: onPress,
+                    onDrag: onDrag,
+                    onRelease: onRelease
+                )
             )
             .accessibilityLabel("按住说话")
             .accessibilityAddTraits(.isButton)
     }
-
-    private var highlighted: Bool { pressed || isActive }
 }
