@@ -58,6 +58,7 @@ final class VoiceInputController: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var cancelArmed = false
+    @Published private(set) var autoStopped = false
     @Published var alert: VoiceAlert?
 
     /// 转写成功后的回调。宿主写入输入框并立即发送。
@@ -133,6 +134,16 @@ final class VoiceInputController: ObservableObject {
         finishRecording()
     }
 
+    /// 手势被系统取消、App 退到后台或来电打断时调用：停录音、删文件、不发送。
+    func cancel() {
+        ticker?.cancel()
+        ticker = nil
+        if phase == .recording {
+            recorder?.cancel()
+        }
+        reset()
+    }
+
     func dismissAlert() {
         alert = nil
     }
@@ -141,8 +152,9 @@ final class VoiceInputController: ObservableObject {
     func tick() {
         guard phase == .recording, let startedAt else { return }
         elapsed = now().timeIntervalSince(startedAt)
-        if elapsed >= VoiceRecordingRules.maxDuration {
+        if elapsed >= VoiceRecordingRules.autoStopDuration {
             elapsed = VoiceRecordingRules.maxDuration
+            autoStopped = true
             finishRecording()
         }
     }
@@ -178,7 +190,7 @@ final class VoiceInputController: ObservableObject {
             reset()
             return
         }
-        elapsed = clip.duration
+        elapsed = min(clip.duration, VoiceRecordingRules.maxDuration)
 
         guard VoiceRecordingRules.shouldTranscribe(clip.duration) else {
             try? FileManager.default.removeItem(at: clip.url)
@@ -215,6 +227,7 @@ final class VoiceInputController: ObservableObject {
     private func engine() -> VoiceRecording {
         if let recorder { return recorder }
         let made = VoiceRecorder()
+        made.onInterruption = { [weak self] in self?.cancel() }
         recorder = made
         return made
     }
@@ -225,6 +238,7 @@ final class VoiceInputController: ObservableObject {
         phase = .idle
         elapsed = 0
         cancelArmed = false
+        autoStopped = false
         startedAt = nil
     }
 }

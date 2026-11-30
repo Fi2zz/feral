@@ -5,6 +5,8 @@ import Foundation
 enum VoiceRecordingRules {
     static let minDuration: TimeInterval = 0.5
     static let maxDuration: TimeInterval = 120
+    /// 自动停的阈值留半秒余量，避免上传时刚好越过接口的 120 秒上限。
+    static let autoStopDuration: TimeInterval = maxDuration - 0.5
     static let maxBytes = 8 * 1024 * 1024
 
     static func shouldTranscribe(_ duration: TimeInterval) -> Bool {

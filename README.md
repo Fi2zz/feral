@@ -52,7 +52,7 @@ make run           # 编译 → 装到已连接的手机 → 启动
   `Resources/ChatWeb/chat.html`，由 React 页面负责 Markdown 渲染、流式增量与失败横幅。
   旧的 `MarkdownParser` / `MarkdownText` / `ChatTranscript` / `ChatFailureBanner` 源码仍在
   磁盘上，但已通过 `project.yml` 的 excludes 退出编译与测试目标，不再被引用。
-- **输入框**：圆角矩形，底部是「深度思考 / 智能搜索」两个开关和「＋ / 语音 / 发送」。
+- **输入框**：圆角矩形，底部是「深度思考 / 智能搜索」两个开关和「＋ / 发送」。
   `＋` 可以选照片或纯文本文件；有内容时右侧出现发送键，生成中变停止键。输入为空时按住输入框空白处说话，松手直接发送。
 - **深度思考**：开 → `reasoning_effort = max`，关 → `high`；模型不认这个参数时置灰。
 - **智能搜索**：开启后也不是每条都搜——先本地挡掉「你好啊」这类寒暄，拿不准的再让模型

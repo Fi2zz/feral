@@ -46,8 +46,12 @@ enum VoiceRecorderError: LocalizedError {
 /// 120 秒上限和临时文件清理由状态机负责，这里只管一段录音的开始与结束。
 @MainActor
 final class VoiceRecorder: VoiceRecording {
+    /// 音频会话被来电等打断时通知状态机取消，避免把截断的音频当成完整录音上传。
+    var onInterruption: (() -> Void)?
+
     private var recorder: AVAudioRecorder?
     private var fileURL: URL?
+    private var interruptionObserver: NSObjectProtocol?
 
     func start() throws -> URL {
         guard VoicePermission.current == .granted else { throw VoiceRecorderError.cannotStart }
@@ -67,18 +71,25 @@ final class VoiceRecorder: VoiceRecording {
             AVLinearPCMIsBigEndianKey: false,
         ]
 
-        let recorder = try AVAudioRecorder(url: url, settings: settings)
-        guard recorder.record() else { throw VoiceRecorderError.cannotStart }
-
-        self.recorder = recorder
-        fileURL = url
-        return url
+        do {
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            guard recorder.record() else { throw VoiceRecorderError.cannotStart }
+            self.recorder = recorder
+            fileURL = url
+            observeInterruptions()
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            deactivateSession()
+            throw error
+        }
     }
 
     func stop() -> (url: URL, duration: TimeInterval)? {
         guard let recorder, let fileURL else { return nil }
         let duration = recorder.currentTime
         recorder.stop()
+        removeInterruptionObserver()
         deactivateSession()
         self.recorder = nil
         self.fileURL = nil
@@ -88,10 +99,31 @@ final class VoiceRecorder: VoiceRecording {
     func cancel() {
         guard let recorder, let fileURL else { return }
         recorder.stop()
+        removeInterruptionObserver()
         deactivateSession()
         try? FileManager.default.removeItem(at: fileURL)
         self.recorder = nil
         self.fileURL = nil
+    }
+
+    private func observeInterruptions() {
+        removeInterruptionObserver()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            Task { @MainActor in self?.onInterruption?() }
+        }
+    }
+
+    private func removeInterruptionObserver() {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
     }
 
     private func deactivateSession() {

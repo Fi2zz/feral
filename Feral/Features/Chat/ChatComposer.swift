@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// 输入条：圆角矩形，底部一行放「深度思考 / 智能搜索」与「＋ / 语音 / 发送」。
+/// 输入条：圆角矩形，底部一行放「深度思考 / 智能搜索」与「＋ / 发送」。
+/// 输入为空时，占位区本身支持按住说话。
 struct ChatComposer: View {
     @Binding var text: String
     let isSending: Bool
@@ -72,7 +73,11 @@ struct ChatComposer: View {
                             },
                             onDrag: voice.dragChanged,
                             onRelease: voice.release,
-                            onTap: { isEditingText = true }
+                            onTap: { isEditingText = true },
+                            onCancel: {
+                                voice.cancel()
+                                isTouchingVoice = false
+                            }
                         )
                     )
             } else {
@@ -99,11 +104,15 @@ struct ChatComposer: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .accessibilityLabel("按住说话")
+            .accessibilityHint("轻点两下开始打字；在操作菜单里可以开始或结束语音输入。")
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default) { isEditingText = true }
+            .accessibilityAction(named: "开始语音输入") { voice.press() }
+            .accessibilityAction(named: "结束语音输入") { voice.release() }
     }
 
     private var editingField: some View {
-        TextField("发消息或按住说话", text: $text, axis: .vertical)
+        TextField("发消息", text: $text, axis: .vertical)
             .font(.body)
             .lineLimit(1...6)
             .textFieldStyle(.plain)

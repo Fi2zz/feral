@@ -14,9 +14,11 @@ struct VoiceRecordingRulesTests {
         #expect(VoiceRecordingRules.shouldTranscribe(120))
     }
 
-    @Test("接口上限：120 秒、8 MiB")
+    @Test("接口上限：120 秒、8 MiB；自动停在 119.5 秒")
     func limits() {
         #expect(VoiceRecordingRules.maxDuration == 120)
+        #expect(VoiceRecordingRules.autoStopDuration == 119.5)
+        #expect(VoiceRecordingRules.autoStopDuration < VoiceRecordingRules.maxDuration)
         #expect(VoiceRecordingRules.maxBytes == 8 * 1024 * 1024)
         #expect(VoiceRecordingRules.fits(0))
         #expect(VoiceRecordingRules.fits(VoiceRecordingRules.maxBytes))

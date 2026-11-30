@@ -1,11 +1,12 @@
 import SwiftUI
 
 /// 按住说话时从底部升起的整块面板：蓝色渐变、白色文案与波形。
-/// 它只负责显示，不拦截触摸——手指仍按在下面的麦克风上。
+/// 它只负责显示，不拦截触摸——手指仍按在下面的输入框占位区上。
 struct VoiceRecordingPanel: View {
     let phase: VoiceInputController.Phase
     let elapsed: TimeInterval
     let cancelArmed: Bool
+    let autoStopped: Bool
 
     private let blue = Color(red: 0.16, green: 0.42, blue: 0.98)
 
@@ -37,7 +38,9 @@ struct VoiceRecordingPanel: View {
     }
 
     private var caption: String {
-        if phase == .transcribing { return "正在识别…" }
+        if phase == .transcribing {
+            return autoStopped ? "已达 2 分钟，正在识别…" : "正在识别…"
+        }
         return cancelArmed ? "松开取消" : "松手发送，上滑取消"
     }
 

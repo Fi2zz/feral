@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// 对话页：先选提供商、填 API Key 与模型，再聊天。
 struct ChatView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(RuntimeStore.self) private var runtime
 
     @State var store: ChatStore?
@@ -58,7 +59,8 @@ struct ChatView: View {
                     VoiceRecordingPanel(
                         phase: voice.phase,
                         elapsed: voice.elapsed,
-                        cancelArmed: voice.cancelArmed
+                        cancelArmed: voice.cancelArmed,
+                        autoStopped: voice.autoStopped
                     )
                     .ignoresSafeArea(edges: .bottom)
                     .transition(.opacity)
@@ -79,6 +81,9 @@ struct ChatView: View {
             }
             .onChange(of: smartSearch) { _, on in
                 SearchSettings.save(enabled: on)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { voice.cancel() }
             }
             .onChange(of: isShowingSettings) { _, showing in
                 if !showing {
@@ -175,6 +180,8 @@ struct ChatView: View {
             attachmentError = "当前模型不支持图片，请切换到支持视觉的模型。"
             return
         }
+        // 正在生成或搜索时不要把草稿清掉；语音转写也走这里，文本会留在输入框里等下一轮。
+        guard store?.isSending != true, store?.isSearching != true else { return }
         draft = ""
         attachments = []
         _Concurrency.Task {
@@ -259,7 +266,11 @@ struct ChatView: View {
         deepThinking = ReasoningEffortStore.selected() == .max
         voice.onTranscript = { text in
             draft = text
-            send()
+            let action = VoiceTranscriptDelivery.action(
+                isSending: store?.isSending ?? false,
+                isSearching: store?.isSearching ?? false
+            )
+            if action == .send { send() }
         }
         if let store {
             store.reload()

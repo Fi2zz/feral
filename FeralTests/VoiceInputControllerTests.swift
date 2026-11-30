@@ -217,6 +217,27 @@ struct VoiceInputControllerTests {
         #expect(controller.phase == .idle)
     }
 
+    @Test("手势被系统取消：停录音、删文件、不转写")
+    func cancelFromGesture() {
+        let recorder = FakeRecorder()
+        let spy = Spy()
+        let controller = VoiceInputController(
+            recorder: recorder,
+            hasKey: { true },
+            permission: { .granted },
+            transcribe: { url in spy.transcribedURLs.append(url); return "不该出现" }
+        )
+
+        controller.press()
+        #expect(controller.phase == .recording)
+        controller.cancel()
+
+        #expect(controller.phase == .idle)
+        #expect(recorder.cancelled)
+        #expect(spy.transcribedURLs.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: recorder.fileURL.path) == false)
+    }
+
     @Test("到 120 秒自动停：只转写一次、只发送一次")
     func autoStopAtTwoMinutes() async {
         let recorder = FakeRecorder()
@@ -237,6 +258,9 @@ struct VoiceInputControllerTests {
 
         clock.now = clock.now.addingTimeInterval(120)
         controller.tick()
+        #expect(controller.autoStopped, "自动停要标记出来，面板显示已达 2 分钟")
+        #expect(controller.phase == .transcribing)
+        #expect(VoiceRecordingRules.clock(controller.elapsed) == "2:00", "不能显示 2:01")
         controller.tick()
         controller.release()
         await waitUntil { spy.transcripts.isEmpty == false }
