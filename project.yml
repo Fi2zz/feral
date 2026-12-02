@@ -41,9 +41,6 @@ targets:
     platform: iOS
     sources:
       - path: Feral
-        excludes:
-          - Features/Chat/MarkdownText.swift
-          - Core/Markdown/MarkdownParser.swift
     dependencies:
       # 只取按需产品，跳过伞产品 Swiftus（它会把 Yams/CYaml 和 SwiftusTasks.Task 一起带进来）。
       - package: Swiftus
@@ -90,8 +87,6 @@ targets:
     platform: iOS
     sources:
       - path: FeralTests
-        excludes:
-          - MarkdownParserTests.swift
     dependencies:
       - target: Feral
     settings:

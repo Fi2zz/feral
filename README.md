@@ -48,10 +48,10 @@ make run           # 编译 → 装到已连接的手机 → 启动
 - **流式**：走 Swiftus 的 `chatStream`，正文增量边收边显示；思考增量先实时展开，
   落库后收成助手气泡上方的「思考过程」折叠区（翻历史也在）。生成中发送键变成停止键，
   停下来的部分照实留下并标「（已停止）」，已收到的思考一起留着。
-- **markdown / 聊天流**：聊天流由 `ChatWebTranscript`（WKWebView 容器）加载 `web/` 构建出的
-  `Resources/ChatWeb/chat.html`，由 React 页面负责 Markdown 渲染、流式增量与失败横幅。
-  旧的 `MarkdownParser` / `MarkdownText` / `ChatTranscript` / `ChatFailureBanner` 源码仍在
-  磁盘上，但已通过 `project.yml` 的 excludes 退出编译与测试目标，不再被引用。
+- **markdown / 聊天流**：聊天流由 SwiftUI 原生渲染（`ChatTranscript`），助手消息用
+  MarkdownUI 渲染 GFM（表格、引用、嵌套/任务列表、删除线、代码块），代码块带语法高亮与复制按钮。
+  流式文本约 80ms 合并刷新一次；只有停在底部附近时才自动跟随，上滑后出现「回到底部」。
+  模型输出里的图片不会自动加载：块级图片点按后才请求，行内图片显示为可点链接。
 - **输入框**：圆角矩形，底部是「深度思考 / 智能搜索」两个开关和「＋ / 发送」。
   `＋` 可以选照片或纯文本文件；有内容时右侧出现发送键，生成中变停止键。输入为空时按住输入框空白处说话，松手直接发送。
   键盘的 return 显示「发送」，不再换行，按下直接发送。
@@ -152,21 +152,6 @@ OpenCode Go 生效**（变量名按当前选中的提供商拼，选了哪家就
 假服务的回话会把收到的东西回述一遍——system 字数、`x-opencode-session`、历史几条、最后一句是什么——
 所以它同时是一份「发出去的到底是什么」的现场证据。
 
-## Web 聊天页（web/）开发与构建
-
-聊天流页面是 React + Vite 单文件应用：源码在 `web/`，构建产物打进
-`Feral/Resources/ChatWeb/chat.html`。
-
-| 命令 | 作用 |
-|---|---|
-| `npm run dev`（或 `make web-dev`） | 在浏览器里用假数据调页面 |
-| `npm test`（或 `make web-test`） | 跑 Web 测试 |
-| `make web` | 构建并更新 `chat.html` |
-| `make web-check` | 核对 `chat.html` 是否与 `web/` 源码一致 |
-
-`Feral/Resources/ChatWeb/chat.html` 是**提交入库的 Vite 构建产物**：改了 `web/` 源码后要跑
-`make web` 重新构建，并把产物与源码一起提交；`make web-check` 在两者不一致时直接报错。
-
 ## 目录结构
 
 ```
@@ -176,20 +161,17 @@ Feral/
 │   ├── Models/     SwiftData 模型与容器工厂（KimiChatMessage / ChatAttachment）
 │   ├── Attachments/ 文本文件读取、图片压缩、附件落库
 │   ├── Coach/      system prompt、会话分组与当前会话记录
-│   ├── Markdown/   Markdown 分块解析（旧实现，已退出编译）
 │   ├── Search/     Exa / Parallel MCP 客户端、搜索 Key、开关与结果格式化
 │   ├── Runtime/    Swiftus 上下文树 + 钥匙串凭据：FeralRuntime / RuntimeStore
 │   └── Support/    日期格式化
-├── Features/Chat/  对话界面：WebView 聊天流、输入条、设置、历史会话、搜索 Key
-└── Resources/      Assets.xcassets、Info.plist（由 xcodegen 生成）、ChatWeb/chat.html（Vite 构建产物，随 web/ 一起提交）
+├── Features/Chat/  对话界面：聊天流、输入条、设置、历史会话、搜索 Key
+└── Resources/      Assets.xcassets、Info.plist（由 xcodegen 生成）
 FeralTests/         swift-testing 用例
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）
 docs/               Swiftus 接入文档
-web/                WebView 聊天页（React + Vite，构建产物打进 ChatWeb/chat.html）
 ```
 
-> 回滚到旧的 Markdown 渲染实现：`git revert` 依次撤销「chore(chat): 旧渲染实现退出编译与测试」
-> 与「feat(chat): 聊天流改由 WebView 渲染」两个提交即可（先撤较新的 chore，再撤 feat）。
+> WebView 版聊天流的完整实现备份在 `backup/web-chat-transcript` 分支。
 
 ## 已经定下来的决策
 
