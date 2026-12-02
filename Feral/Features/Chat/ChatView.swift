@@ -27,19 +27,22 @@ struct ChatView: View {
     @State private var smartSearch = SearchSettings.enabled()
     @State var isShowingSettings = false
     @State var isShowingHistory = false
+    @State private var composerHeight: CGFloat = 0
 
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
+                ChatTranscript(
+                    conversationID: store?.conversationID ?? Self.placeholderConversationID,
+                    messages: store?.messages ?? [],
+                    streamingText: store?.streamingText ?? "",
+                    streamingReasoning: store?.streamingReasoning ?? "",
+                    isSending: store?.isSending ?? false,
+                    isSearching: store?.isSearching ?? false,
+                    bottomInset: composerHeight
+                )
+
                 VStack(spacing: 0) {
-                    ChatTranscript(
-                        conversationID: store?.conversationID ?? Self.placeholderConversationID,
-                        messages: store?.messages ?? [],
-                        streamingText: store?.streamingText ?? "",
-                        streamingReasoning: store?.streamingReasoning ?? "",
-                        isSending: store?.isSending ?? false,
-                        isSearching: store?.isSearching ?? false
-                    )
                     ChatFailureBanner(failure: store?.failure) {
                         store?.dismissFailure()
                     }
@@ -60,6 +63,14 @@ struct ChatView: View {
                         onStop: { store?.stop() }
                     )
                 }
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: ComposerHeightKey.self,
+                            value: geometry.size.height
+                        )
+                    }
+                }
 
                 if voice.phase != .idle {
                     VoiceRecordingPanel(
@@ -73,6 +84,7 @@ struct ChatView: View {
                     .zIndex(1)
                 }
             }
+            .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
             .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
             .navigationTitle("对话")
             .navigationBarTitleDisplayMode(.inline)
@@ -310,5 +322,15 @@ struct ChatView: View {
 
     private var attachmentErrorBinding: Binding<Bool> {
         Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })
+    }
+}
+
+/// 输入区（失败横幅 + 输入框）的实际高度，传给聊天流当底部留白，
+/// 让消息可以滚到输入框后面。
+private struct ComposerHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }

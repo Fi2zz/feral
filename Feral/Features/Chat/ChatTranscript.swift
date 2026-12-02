@@ -15,6 +15,8 @@ struct ChatTranscript: View {
     let streamingReasoning: String
     let isSending: Bool
     let isSearching: Bool
+    /// 输入区高度：留在内容末尾，让最后一条消息能滚到输入框上方。
+    let bottomInset: CGFloat
 
     @State private var follow = ScrollFollowController()
     @State private var cache = MarkdownContentCache()
@@ -32,6 +34,9 @@ struct ChatTranscript: View {
                         }
                         if showsStreamingRow {
                             streamingRow
+                        }
+                        if bottomInset > 0 {
+                            Color.clear.frame(height: bottomInset)
                         }
                         Color.clear
                             .frame(height: 1)
@@ -104,6 +109,9 @@ struct ChatTranscript: View {
                     scrollIfFollowing(proxy)
                 }
                 .onChange(of: isSending) { _, _ in
+                    scrollIfFollowing(proxy)
+                }
+                .onChange(of: bottomInset) { _, _ in
                     scrollIfFollowing(proxy)
                 }
                 .onChange(of: conversationID) { _, _ in
@@ -268,7 +276,8 @@ struct ChatTranscript: View {
                     .background(.regularMaterial, in: .capsule)
             }
             .buttonStyle(.plain)
-            .padding(12)
+            .padding(.trailing, 12)
+            .padding(.bottom, bottomInset + 12)
             .accessibilityLabel("回到底部")
             .transition(.opacity)
         }
