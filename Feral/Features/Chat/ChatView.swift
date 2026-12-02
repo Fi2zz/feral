@@ -27,7 +27,6 @@ struct ChatView: View {
     @State private var smartSearch = SearchSettings.enabled()
     @State var isShowingSettings = false
     @State var isShowingHistory = false
-    @State private var composerHeight: CGFloat = 0
 
     var body: some View {
         NavigationStack {
@@ -38,39 +37,31 @@ struct ChatView: View {
                     streamingText: store?.streamingText ?? "",
                     streamingReasoning: store?.streamingReasoning ?? "",
                     isSending: store?.isSending ?? false,
-                    isSearching: store?.isSearching ?? false,
-                    bottomInset: composerHeight
+                    isSearching: store?.isSearching ?? false
                 )
-
-                VStack(spacing: 0) {
-                    ChatFailureBanner(failure: store?.failure) {
-                        store?.dismissFailure()
-                    }
-                    ChatComposer(
-                        text: $draft,
-                        isSending: store?.isSending ?? false,
-                        isSearching: store?.isSearching ?? false,
-                        attachments: attachments,
-                        imagesAllowed: imagesAllowed,
-                        deepThinking: $deepThinking,
-                        deepThinkingAvailable: deepThinkingAvailable,
-                        smartSearch: $smartSearch,
-                        voice: voice,
-                        onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
-                        onPickPhotos: { isPickingPhotos = true },
-                        onPickFiles: { isPickingFiles = true },
-                        onSend: send,
-                        onStop: { store?.stop() },
-                        bottomSafeInset: bottomSafeInset
-                    )
-                }
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(
-                            key: ComposerHeightKey.self,
-                            value: geometry.size.height
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) {
+                        ChatFailureBanner(failure: store?.failure) {
+                            store?.dismissFailure()
+                        }
+                        ChatComposer(
+                            text: $draft,
+                            isSending: store?.isSending ?? false,
+                            isSearching: store?.isSearching ?? false,
+                            attachments: attachments,
+                            imagesAllowed: imagesAllowed,
+                            deepThinking: $deepThinking,
+                            deepThinkingAvailable: deepThinkingAvailable,
+                            smartSearch: $smartSearch,
+                            voice: voice,
+                            onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+                            onPickPhotos: { isPickingPhotos = true },
+                            onPickFiles: { isPickingFiles = true },
+                            onSend: send,
+                            onStop: { store?.stop() }
                         )
                     }
+                    .ignoresSafeArea(.container, edges: .bottom)
                 }
 
                 if voice.phase != .idle {
@@ -85,8 +76,6 @@ struct ChatView: View {
                     .zIndex(1)
                 }
             }
-            .ignoresSafeArea(.container, edges: .bottom)
-            .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
             .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
             .navigationTitle(currentTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -306,13 +295,6 @@ struct ChatView: View {
         return store.conversations.first { $0.id == store.conversationID }?.title ?? "对话"
     }
 
-    /// Home Indicator 高度：免责声明让开它，底部背景仍然铺到屏幕边。
-    private var bottomSafeInset: CGFloat {
-        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
-            .keyWindow?.safeAreaInsets.bottom ?? 0
-    }
-
-
     private var deepThinkingAvailable: Bool {
         CoachLlmConfig.selectedModel.acceptsReasoningEffort
     }
@@ -336,15 +318,5 @@ struct ChatView: View {
 
     private var attachmentErrorBinding: Binding<Bool> {
         Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })
-    }
-}
-
-/// 输入区（失败横幅 + 输入框）的实际高度，传给聊天流当底部留白，
-/// 让消息可以滚到输入框后面。
-private struct ComposerHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }

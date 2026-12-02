@@ -1,9 +1,19 @@
 # 底部输入区 / 免责声明交接
 
 - 日期：2026-12-02
-- 状态：未解决。聊天流主体、Markdown、代码块、流式节流、后台重发等都已完成并通过测试；只有底部输入区与 DeepSeek App 的视觉对齐没做对。
-- 代码：master，最后一个提交 `2c81933`。`make test` 151 个用例全绿；`make test-llm` 同样全绿。
+- 状态：已解决。底部输入区已按 DeepSeek 参考图完成布局与材质修复。
+- 原始代码：master，最后一个提交 `2c81933`。
 - 工作区：`FeralTests/VoiceInputControllerTests.swift` 有一处用户自己的未提交改动，与本次无关，不要动。
+
+## 修复结果
+
+- `ChatView` 改用 `ChatTranscript.safeAreaInset(edge: .bottom)` 装配失败横幅与输入区；inset 根容器只忽略 `.container` 底部安全区，由 SwiftUI 管理滚动 inset 和键盘。
+- 删除 `ComposerHeightKey`、手工 `bottomInset`、窗口 `safeAreaInsets` 读取及声明的 focus 条件间距；声明使用 6pt 顶部、18pt 底部间距，实底与 14pt 快速软边覆盖到屏幕底。
+- 输入卡片统一为 `.regularMaterial` 加 55% `systemBackground` 覆盖层，保留 16pt 左右边距、30pt 圆角和柔和阴影；后方正文不可读。
+- 真实模拟器截图覆盖：长消息穿过卡片与底部、滚到底、浅色/深色、键盘弹起、回到底部按钮、Safari 后台切换后恢复。
+- 最终代码移除所有临时演示启动参数；`make test` 与 `make test-llm` 均为 151 个用例、27 个套件全绿。
+
+## 原交接记录
 
 ## 目标
 
@@ -16,7 +26,7 @@
 - 卡片有柔和阴影，左右约 16pt 边距，圆角约 30pt。
 - 键盘弹起时输入区正常上移，不额外留 34pt 空白。
 
-## 当前实现
+## 修复前实现
 
 `Feral/Features/Chat/ChatView.swift`
 
@@ -32,7 +42,7 @@
 - `disclaimerBar`：白底（`systemBackground`），顶部 14pt 透明→白的渐变软化边缘，顶部 padding 16，底部 padding `focused ? 8 : 8 + bottomSafeInset`。
 - 输入区整体挂在一个 `VStack(spacing: 0)` 里，卡片在上、声明条在下。
 
-## 已知症状（与参考图的差异）
+## 修复前症状（与参考图的差异）
 
 1. **卡片太透**：消息正文能清楚地透过卡片读出来；参考图里只能隐约看到模糊色块。
 2. **消息漏到底部**：历史构建里，免责声明下方、左右两侧和 Home Indicator 附近能看到消息文字。当前提交试图用白色底 + 安全区 padding 修，但用户确认仍未对齐。
@@ -51,14 +61,14 @@
 - `39f1846` 白底软边、隐藏 Home Indicator、卡片阴影
 - `2c81933` 当前版本：白卡片 tint、白底、声明让开 Home Indicator
 
-## 根因假设（未验证）
+## 修复前根因假设（当时未验证）
 
 1. **glassEffect 的透明度**：`.regular` 本身就是高透玻璃；`tint` 是否能压到参考图的白色程度，需要真机比对。ImageRenderer 不能渲染真实玻璃，离屏截图会误导。
 2. **底部安全区归属**：`ZStack` 忽略 `.container` 底部后，`keyWindow` 的 `safeAreaInsets.bottom` 在首次渲染可能是 0，导致声明贴底或被指示条压住；也可能与 ScrollView 自己向安全区延伸的行为叠加。
 3. **白色底没有真正盖住**：`disclaimerBar` 的背景只覆盖自身 frame；如果布局或安全区让它的 frame 没到屏幕底，下面就会露出 ScrollView 内容。
 4. **Composer 高度测量**：`composerHeight` 包含声明条和安全区 padding，`ChatTranscript` 的底部 inset 与视觉位置可能不同步，导致滚动内容停在错误位置。
 
-## 建议的下一步
+## 修复前建议的下一步
 
 ### 1. 先做一个能复现的可视化调试环境（强烈建议）
 

@@ -18,8 +18,6 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onSend: () -> Void
     let onStop: () -> Void
-    /// 免责声明要让开 Home Indicator；底部背景仍然铺到屏幕边。
-    let bottomSafeInset: CGFloat
 
     private static let controlSize: CGFloat = 34
     private static let cornerRadius: CGFloat = 30
@@ -48,19 +46,21 @@ struct ChatComposer: View {
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity)
-            .padding(.top, 16)
-            .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
-            .background {
-                VStack(spacing: 0) {
-                    LinearGradient(
-                        colors: [background.opacity(0), background],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 14)
-
-                    background
-                }
+            .padding(.top, 6)
+            .padding(.bottom, 18)
+            .background(background)
+            .overlay(alignment: .top) {
+                LinearGradient(
+                    stops: [
+                        .init(color: background.opacity(0), location: 0),
+                        .init(color: background, location: 0.35),
+                        .init(color: background, location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 14)
+                .offset(y: -14)
             }
     }
 
@@ -325,26 +325,22 @@ struct ChatComposer: View {
     }
 }
 
-/// iOS 26 用液态玻璃；更低系统退回毛玻璃材质。
+/// 毛玻璃加系统底色覆盖层，让后方正文只能透出模糊色块。
 private struct ComposerGlass: ViewModifier {
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(
-                .regular.tint(Color(uiColor: .systemBackground).opacity(0.55)),
-                in: .rect(cornerRadius: cornerRadius)
-            )
-        } else {
-            content
-                .background(
-                    .thinMaterial,
-                    in: RoundedRectangle(cornerRadius: cornerRadius)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
-                }
-        }
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+
+        content
+            .background {
+                shape.fill(.regularMaterial)
+                    .overlay {
+                        shape.fill(Color(uiColor: .systemBackground).opacity(0.55))
+                    }
+            }
+            .overlay {
+                shape.strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
+            }
     }
 }
