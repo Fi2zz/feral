@@ -50,4 +50,32 @@ struct ChatInterruptionTests {
             interruptedForBackground: false
         ))
     }
+
+    @Test("回到前台且没有在跑请求时，自动重发被中断的那一轮")
+    func resumesWhenBackAndIdle() {
+        #expect(ChatInterruption.shouldResume(
+            isActive: true,
+            isSending: false,
+            hasPendingTurn: true
+        ))
+    }
+
+    @Test("还在后台、还在跑或没有待重发的一轮，都不重发")
+    func doesNotResumeOtherwise() {
+        #expect(!ChatInterruption.shouldResume(
+            isActive: false,
+            isSending: false,
+            hasPendingTurn: true
+        ))
+        #expect(!ChatInterruption.shouldResume(
+            isActive: true,
+            isSending: true,
+            hasPendingTurn: true
+        ))
+        #expect(!ChatInterruption.shouldResume(
+            isActive: true,
+            isSending: false,
+            hasPendingTurn: false
+        ))
+    }
 }

@@ -69,6 +69,19 @@ struct ConversationTests {
         #expect(history.last?.content == "第 8 句")
     }
 
+    @Test("自动重发时历史里不再带上刚问的这句")
+    func retryHistoryDropsTrailingUserMessage() throws {
+        let store = try makeStore()
+        try insert(role: .user, content: "上一问", conversation: store.conversationID)
+        try insert(role: .assistant, content: "上一答", conversation: store.conversationID)
+        try insert(role: .user, content: "被打断的问", conversation: store.conversationID)
+        store.reload()
+
+        let history = store.recentTurns(droppingTrailingUser: true)
+
+        #expect(history.map(\.content) == ["上一问", "上一答"])
+    }
+
     @Test("开新会话：界面清空，旧会话进列表")
     func startNewClearsScreenButKeepsHistory() throws {
         let store = try makeStore()

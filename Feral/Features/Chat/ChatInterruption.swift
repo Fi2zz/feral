@@ -14,4 +14,13 @@ enum ChatInterruption {
         if let urlError = error as? URLError, urlError.code == .cancelled { return true }
         return false
     }
+
+    /// 回到前台、没有在跑、且有一轮被后台中断的对话时，自动重发。
+    static func shouldResume(
+        isActive: Bool,
+        isSending: Bool,
+        hasPendingTurn: Bool
+    ) -> Bool {
+        isActive && !isSending && hasPendingTurn
+    }
 }

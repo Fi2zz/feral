@@ -43,7 +43,16 @@ final class ChatStore {
     private var flushTask: _Concurrency.Task<Void, Never>?
     /// 锁屏 / 退到后台导致的中断：保留已收内容，不报网络错误。
     private var interruptedForBackground = false
+    /// 被后台打断、回到前台要自动重发的那一轮。
+    private var pendingTurn: PendingTurn?
+    private var isAppActive = true
     private static let maxTurns = 6
+
+    private struct PendingTurn {
+        let text: String
+        let attachments: [PendingAttachment]
+        let searchEnabled: Bool
+    }
 
     init(
         modelContext: ModelContext,
@@ -117,7 +126,8 @@ final class ChatStore {
     func send(
         _ question: String,
         attachments: [PendingAttachment] = [],
-        searchEnabled: Bool = false
+        searchEnabled: Bool = false,
+        recordUserMessage: Bool = true
     ) async {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, !isSending else { return }
@@ -126,8 +136,22 @@ final class ChatStore {
         interruptedForBackground = false
 
         // 先把用户这句落在界面上：联网搜索可能要等一两秒，不能让它先显示「正在生成…」。
-        let history = recentTurns()
-        let userMessage = record(role: .user, content: text, attachments: attachments)
+        let history = recentTurns(droppingTrailingUser: !recordUserMessage)
+        let userMessage: KimiChatMessage
+        if recordUserMessage {
+            userMessage = record(role: .user, content: text, attachments: attachments)
+        } else if let existing = messages.last(where: { $0.role == .user }) {
+            // 自动重发不重复落用户消息，接着原来那条继续。
+            userMessage = existing
+        } else {
+            isSending = false
+            return
+        }
+        pendingTurn = PendingTurn(
+            text: text,
+            attachments: attachments,
+            searchEnabled: searchEnabled
+        )
 
         var searchBundle = SearchBundle.empty
         if searchEnabled, !text.isEmpty, await needsSearch(text) {
@@ -193,11 +217,35 @@ final class ChatStore {
         inFlight?.cancel()
     }
 
-    /// 锁屏 / 退到后台：停掉在跑的请求，按「被中断」收尾，不弹网络错误。
+    /// 锁屏 / 退到后台：停掉在跑的请求，按「被中断」收尾，不弹网络错误；
+    /// 回到前台时自动重发被中断的那一轮。
     func setAppActive(_ active: Bool) {
-        guard !active else { return }
+        isAppActive = active
+        guard !active else {
+            resumeIfNeeded()
+            return
+        }
         interruptedForBackground = true
         inFlight?.cancel()
+    }
+
+    private func resumeIfNeeded() {
+        guard
+            ChatInterruption.shouldResume(
+                isActive: isAppActive,
+                isSending: isSending,
+                hasPendingTurn: pendingTurn != nil
+            ),
+            let turn = pendingTurn
+        else { return }
+
+        pendingTurn = nil
+        _Concurrency.Task { await self.send(
+            turn.text,
+            attachments: turn.attachments,
+            searchEnabled: turn.searchEnabled,
+            recordUserMessage: false
+        ) }
     }
 
     /// 收流：正文增量拼成答案，思考增量单独走，收完写一条助手消息。
@@ -220,13 +268,16 @@ final class ChatStore {
             try await consume(stream)
             commitAnswer()
         } catch {
-            if ChatInterruption.shouldKeepPartial(
+            let interrupted = ChatInterruption.shouldKeepPartial(
                 error: error,
                 taskCancelled: _Concurrency.Task.isCancelled,
                 interruptedForBackground: interruptedForBackground
-            ) {
-                finishPartial()
+            )
+            if interrupted {
+                // 后台中断不留半截，回前台自动重发；用户主动停止才留。
+                if !interruptedForBackground { finishPartial() }
             } else {
+                pendingTurn = nil
                 failure = ErrorText.reason(error)
             }
         }
@@ -300,10 +351,18 @@ final class ChatStore {
     private func clearStreamingState() {
         isSending = false
         beginStreaming()
+        // 后台中断时请求刚结束、前台可能已经恢复；让出一次 runloop 再决定是否重发。
+        if pendingTurn != nil {
+            _Concurrency.Task { [weak self] in
+                await _Concurrency.Task.yield()
+                self?.resumeIfNeeded()
+            }
+        }
     }
 
     /// 流正常收完：落一条助手消息。空回复也如实说，不留一条看不出所以然的气泡。
     private func commitAnswer() {
+        pendingTurn = nil
         flushStreaming()
         let answer = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
         record(
@@ -313,8 +372,9 @@ final class ChatStore {
         )
     }
 
-    /// 被中止：收到多少留多少。
+    /// 被中止（用户主动停止）：收到多少留多少。
     private func finishPartial() {
+        pendingTurn = nil
         flushStreaming()
         let partial = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !partial.isEmpty else { return }
@@ -327,9 +387,10 @@ final class ChatStore {
 
     /// 只把**当前会话**的最近几轮交给模型：避免越聊越贵，也避免上一段会话的
     /// 话题把新会话带偏。
-    func recentTurns() -> [LlmMessage] {
-        messages
-            .filter { $0.conversationID == conversationID }
+    func recentTurns(droppingTrailingUser: Bool = false) -> [LlmMessage] {
+        var turns = messages.filter { $0.conversationID == conversationID }
+        if droppingTrailingUser, turns.last?.role == .user { turns.removeLast() }
+        return turns
             .suffix(ChatStore.maxTurns)
             .map { LlmMessage($0.role == .user ? "user" : "assistant", $0.content) }
     }
