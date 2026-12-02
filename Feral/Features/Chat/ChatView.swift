@@ -102,6 +102,7 @@ struct ChatView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { voice.cancel() }
+                store?.setAppActive(phase == .active)
             }
             .onChange(of: isShowingSettings) { _, showing in
                 if !showing {

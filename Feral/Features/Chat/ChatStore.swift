@@ -41,6 +41,8 @@ final class ChatStore {
     /// 流式增量先攒在这里，按 80ms 发布一次；模型每个 token 不直接改界面状态。
     private var streamBuffer = StreamTextBuffer()
     private var flushTask: _Concurrency.Task<Void, Never>?
+    /// 锁屏 / 退到后台导致的中断：保留已收内容，不报网络错误。
+    private var interruptedForBackground = false
     private static let maxTurns = 6
 
     init(
@@ -121,6 +123,7 @@ final class ChatStore {
         guard !text.isEmpty || !attachments.isEmpty, !isSending else { return }
         isSending = true
         failure = nil
+        interruptedForBackground = false
 
         // 先把用户这句落在界面上：联网搜索可能要等一两秒，不能让它先显示「正在生成…」。
         let history = recentTurns()
@@ -132,6 +135,11 @@ final class ChatStore {
             do {
                 searchBundle = try await search(text, conversationID)
             } catch {
+                if interruptedForBackground {
+                    isSearching = false
+                    clearStreamingState()
+                    return
+                }
                 failure = "联网搜索失败：\(ErrorText.reason(error))（已不带搜索结果继续）"
             }
             isSearching = false
@@ -139,6 +147,12 @@ final class ChatStore {
                 userMessage.searchSnapshot = SearchSnapshotCodec.encode(searchBundle.hits)
                 try? modelContext.save()
             }
+        }
+
+        // 搜索期间退到后台：搜完也别再起请求，回来接着聊。
+        if interruptedForBackground {
+            clearStreamingState()
+            return
         }
 
         let prompt = Self.prompt(
@@ -179,6 +193,13 @@ final class ChatStore {
         inFlight?.cancel()
     }
 
+    /// 锁屏 / 退到后台：停掉在跑的请求，按「被中断」收尾，不弹网络错误。
+    func setAppActive(_ active: Bool) {
+        guard !active else { return }
+        interruptedForBackground = true
+        inFlight?.cancel()
+    }
+
     /// 收流：正文增量拼成答案，思考增量单独走，收完写一条助手消息。
     private func receive(
         history: [LlmMessage],
@@ -187,6 +208,7 @@ final class ChatStore {
         includesSearchResults: Bool
     ) async {
         defer { clearStreamingState() }
+        guard !interruptedForBackground else { return }
         do {
             let stream = try await runtime.askStream(
                 question: question,
@@ -197,10 +219,16 @@ final class ChatStore {
             )
             try await consume(stream)
             commitAnswer()
-        } catch is CancellationError {
-            finishPartial()
         } catch {
-            failure = ErrorText.reason(error)
+            if ChatInterruption.shouldKeepPartial(
+                error: error,
+                taskCancelled: _Concurrency.Task.isCancelled,
+                interruptedForBackground: interruptedForBackground
+            ) {
+                finishPartial()
+            } else {
+                failure = ErrorText.reason(error)
+            }
         }
     }
 
