@@ -36,17 +36,6 @@ struct ChatView: View {
                         isSending: store?.isSending ?? false,
                         isSearching: store?.isSearching ?? false
                     )
-                    if store?.isSearching == true {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text("正在联网搜索…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 6)
-                    }
                     ChatFailureBanner(failure: store?.failure) {
                         store?.dismissFailure()
                     }

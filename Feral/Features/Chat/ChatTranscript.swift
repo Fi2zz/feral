@@ -302,16 +302,13 @@ func bubbleBackground(for role: ChatRole) -> Color {
     role == .user ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12)
 }
 
-/// 「正在生成」提示。正文还没来时占位；思考内容另走 `CollapsibleNote`。
+/// 正文还没来时的占位：只转圈，不写「正在生成」。
+/// 思考内容另走 `CollapsibleNote`。
 private struct TypingIndicator: View {
     var body: some View {
-        HStack(spacing: 6) {
-            ProgressView().controlSize(.mini)
-            Text("正在生成…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
+        ProgressView()
+            .controlSize(.small)
+            .accessibilityLabel("正在生成")
     }
 }
 
