@@ -338,6 +338,30 @@ struct ChatStoreIntegrationTests {
         #expect(reply.contains("搜索 ✗"), "请求里不该带 <search_results>")
     }
 
+    @Test("流式结束后落库内容完整，草稿清空")
+    func finalFlushKeepsWholeAnswer() async throws {
+        setenv("DEEPSEEK_BASE_URL", MockKimiServer.baseUrl, 1)
+        defer { unsetenv("DEEPSEEK_BASE_URL") }
+        let restoreProvider = MockKimiServer.pinDeepSeekProvider()
+        defer { restoreProvider() }
+        let restoreKey = MockKimiServer.stashKey()
+        defer { restoreKey() }
+        try CoachKeyStore.save("sk-mock", provider: .deepseek)
+
+        let runtimeStore = RuntimeStore()
+        runtimeStore.start()
+        try await waitUntilBooted(runtimeStore)
+        let store = try freshStore(runtimeStore: runtimeStore)
+
+        await store.send("在吗")
+
+        let reply = try #require(store.messages.last)
+        #expect(reply.role == .assistant)
+        #expect(reply.content.contains("（mock）收到了"))
+        #expect(store.streamingText.isEmpty)
+        #expect(store.isSending == false)
+    }
+
     /// 一条用例一段独立会话。测试共用 `TestStore.context` 这一个消息库，如果都用
     /// 默认的「遗留会话」id，别的用例的消息就会混进来（历史条数、消息条数全不准）。
     private func freshStore(runtimeStore: RuntimeStore) throws -> ChatStore {

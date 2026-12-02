@@ -38,6 +38,9 @@ final class ChatStore {
     /// 免得每来一条消息都要重新查一遍库。
     private var allMessages: [KimiChatMessage] = []
     private var inFlight: _Concurrency.Task<Void, Never>?
+    /// 流式增量先攒在这里，按 80ms 发布一次；模型每个 token 不直接改界面状态。
+    private var streamBuffer = StreamTextBuffer()
+    private var flushTask: _Concurrency.Task<Void, Never>?
     private static let maxTurns = 6
 
     init(
@@ -145,8 +148,7 @@ final class ChatStore {
             pages: searchBundle.pages
         )
         let images = attachments.compactMap(\.llmImage)
-        streamingText = ""
-        streamingReasoning = ""
+        beginStreaming()
 
         let task = _Concurrency.Task {
             await receive(
@@ -213,22 +215,68 @@ final class ChatStore {
     private func ingest(_ event: LlmStreamEvent) {
         switch event {
         case .textDelta(let delta):
-            streamingText += delta
+            streamBuffer.append(text: delta)
         case .reasoningDelta(let delta):
-            streamingReasoning += delta
+            streamBuffer.append(reasoning: delta)
         case .done:
-            break
+            return
+        }
+        publishStreamingIfDue()
+    }
+
+    /// 到点才把缓冲里的最新全文写给界面；没到点就挂一个一次性的唤醒任务。
+    private func publishStreamingIfDue() {
+        let now = Date.timeIntervalSinceReferenceDate
+        if streamBuffer.publishIfDue(at: now) {
+            writePublishedStreaming()
+        }
+        scheduleFlush(after: streamBuffer.publishDelay(at: now))
+    }
+
+    private func scheduleFlush(after delay: TimeInterval?) {
+        guard flushTask == nil, let delay else { return }
+        flushTask = _Concurrency.Task { [weak self] in
+            let milliseconds = Int((delay * 1000).rounded())
+            try? await _Concurrency.Task.sleep(for: .milliseconds(milliseconds))
+            guard !_Concurrency.Task.isCancelled, let self else { return }
+            self.flushTask = nil
+            let now = Date.timeIntervalSinceReferenceDate
+            if self.streamBuffer.flush(at: now) {
+                self.writePublishedStreaming()
+            }
         }
     }
 
-    private func clearStreamingState() {
-        isSending = false
+    private func writePublishedStreaming() {
+        streamingText = streamBuffer.publishedText
+        streamingReasoning = streamBuffer.publishedReasoning
+    }
+
+    /// 收尾前把缓冲里最后一个还没到发布时间的增量也写出去，落库内容才完整。
+    private func flushStreaming() {
+        let now = Date.timeIntervalSinceReferenceDate
+        if streamBuffer.flush(at: now) {
+            writePublishedStreaming()
+        }
+    }
+
+    /// 开始新一轮：清掉上一轮可能还在排队的发布任务和残留文本。
+    private func beginStreaming() {
+        flushTask?.cancel()
+        flushTask = nil
+        streamBuffer.reset()
         streamingText = ""
         streamingReasoning = ""
     }
 
+    private func clearStreamingState() {
+        isSending = false
+        beginStreaming()
+    }
+
     /// 流正常收完：落一条助手消息。空回复也如实说，不留一条看不出所以然的气泡。
     private func commitAnswer() {
+        flushStreaming()
         let answer = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
         record(
             role: .assistant,
@@ -239,6 +287,7 @@ final class ChatStore {
 
     /// 被中止：收到多少留多少。
     private func finishPartial() {
+        flushStreaming()
         let partial = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !partial.isEmpty else { return }
         record(
