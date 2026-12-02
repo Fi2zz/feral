@@ -74,13 +74,11 @@ struct ChatView: View {
 
                 // 滚动视图会把内容画进 Home Indicator 安全区，这里用实底把那一截盖住，
                 // 否则免责声明下面会漏出消息。
-                GeometryReader { proxy in
-                    Color(uiColor: .systemBackground)
-                        .frame(height: proxy.safeAreaInsets.bottom)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+                Color(uiColor: .systemBackground)
+                    .frame(height: bottomSafeInset)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .offset(y: bottomSafeInset)
+                    .allowsHitTesting(false)
 
                 if voice.phase != .idle {
                     VoiceRecordingPanel(
@@ -312,6 +310,12 @@ struct ChatView: View {
     var currentTitle: String {
         guard let store else { return "对话" }
         return store.conversations.first { $0.id == store.conversationID }?.title ?? "对话"
+    }
+
+    /// 窗口底部的 Home Indicator 高度；滚动内容会画进这一截，需要盖住。
+    private var bottomSafeInset: CGFloat {
+        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+            .keyWindow?.safeAreaInsets.bottom ?? 0
     }
 
     private var deepThinkingAvailable: Bool {
