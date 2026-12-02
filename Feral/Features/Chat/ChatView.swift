@@ -60,8 +60,7 @@ struct ChatView: View {
                         onPickPhotos: { isPickingPhotos = true },
                         onPickFiles: { isPickingFiles = true },
                         onSend: send,
-                        onStop: { store?.stop() },
-                        bottomSafeInset: bottomSafeInset
+                        onStop: { store?.stop() }
                     )
                 }
                 .background {
@@ -86,6 +85,7 @@ struct ChatView: View {
                 }
             }
             .ignoresSafeArea(.container, edges: .bottom)
+            .persistentSystemOverlays(.hidden)
             .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
             .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
             .navigationTitle(currentTitle)
@@ -306,11 +306,6 @@ struct ChatView: View {
         return store.conversations.first { $0.id == store.conversationID }?.title ?? "对话"
     }
 
-    /// Home Indicator 的高度：底部条背景铺到屏幕边，文字要让开这一截。
-    private var bottomSafeInset: CGFloat {
-        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
-            .keyWindow?.safeAreaInsets.bottom ?? 0
-    }
 
     private var deepThinkingAvailable: Bool {
         CoachLlmConfig.selectedModel.acceptsReasoningEffort

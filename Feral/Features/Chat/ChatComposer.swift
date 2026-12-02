@@ -18,8 +18,6 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onSend: () -> Void
     let onStop: () -> Void
-    /// 文字要抬到 Home Indicator 上面，条的背景仍然铺到屏幕边。
-    let bottomSafeInset: CGFloat
 
     private static let controlSize: CGFloat = 34
     private static let cornerRadius: CGFloat = 30
@@ -40,20 +38,27 @@ struct ChatComposer: View {
         .animation(.snappy(duration: 0.18), value: attachments.count)
     }
 
-    /// 底部免责声明条：浅灰底 + 顶部分割线，铺到屏幕最底，消息不会从这里漏出来。
+    /// 底部免责声明条：白底、顶部用渐变软化边缘，铺到屏幕最底。
     private var disclaimerBar: some View {
-        Text("回答由 AI 生成，仅供参考")
+        let background = Color(uiColor: .systemBackground)
+
+        return Text("回答由 AI 生成，仅供参考")
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity)
-            .padding(.top, 10)
-            // 背景铺到屏幕边，但文字让开 Home Indicator；键盘弹起时系统已顶上来，不用再让。
-            .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
-            .background(Color(uiColor: .secondarySystemBackground))
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color(uiColor: .separator).opacity(0.5))
-                    .frame(height: 0.5)
+            .padding(.top, 16)
+            .padding(.bottom, 8)
+            .background {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [background.opacity(0), background],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 14)
+
+                    background
+                }
             }
     }
 
@@ -67,6 +72,7 @@ struct ChatComposer: View {
         }
         .padding(16)
         .modifier(ComposerGlass(cornerRadius: Self.cornerRadius))
+        .shadow(color: .black.opacity(0.07), radius: 18, y: 6)
     }
 
     // MARK: - 文本
