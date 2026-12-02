@@ -30,7 +30,7 @@ struct ChatTranscript: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(messages) { message in
-                            messageRow(message, maxBubbleWidth: outer.size.width * 0.78)
+                            messageRow(message, maxBubbleWidth: outer.size.width * 0.8)
                         }
                         if showsStreamingRow {
                             streamingRow
@@ -44,7 +44,7 @@ struct ChatTranscript: View {
                             .background(bottomDistance(viewportHeight: outer.size.height))
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 14)
                 }
                 .coordinateSpace(name: "transcriptScroll")
                 .scrollDismissesKeyboard(.interactively)
@@ -129,11 +129,13 @@ struct ChatTranscript: View {
     private func messageRow(_ message: KimiChatMessage, maxBubbleWidth: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if message.role == .assistant {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     if !message.reasoning.isEmpty {
-                        CollapsibleNote(title: "思考过程", systemImage: "brain.head.profile") {
-                            Text(message.reasoning)
-                        }
+                        ReasoningNote(
+                            text: message.reasoning,
+                            seconds: message.reasoningSeconds,
+                            isStreaming: false
+                        )
                     }
                     if !message.attachments.isEmpty {
                         attachmentsView(message)
@@ -149,10 +151,12 @@ struct ChatTranscript: View {
                     }
                     if !message.content.isEmpty {
                         Text(message.content)
-                            .padding(10)
+                            .font(.body)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                             .background(
-                                Color.accentColor.opacity(0.16),
-                                in: .rect(cornerRadius: 12)
+                                Color.accentColor.opacity(0.14),
+                                in: .rect(cornerRadius: 20)
                             )
                             .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
                     }
@@ -189,15 +193,13 @@ struct ChatTranscript: View {
     }
 
     private var streamingRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if !streamingReasoning.isEmpty {
-                CollapsibleNote(
-                    title: "思考中…",
-                    systemImage: "brain.head.profile",
-                    initiallyExpanded: true
-                ) {
-                    Text(streamingReasoning)
-                }
+                ReasoningNote(
+                    text: streamingReasoning,
+                    seconds: 0,
+                    isStreaming: true
+                )
             }
             if TranscriptPresentation.showsLoadingIndicator(
                 isSending: isSending,
@@ -269,14 +271,18 @@ struct ChatTranscript: View {
                 follow.reset()
                 scrollToBottom(proxy, animated: true)
             } label: {
-                Label("回到底部", systemImage: "arrow.down")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial, in: .capsule)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40, height: 40)
+                    .background(.regularMaterial, in: .circle)
+                    .overlay {
+                        Circle().strokeBorder(Color.secondary.opacity(0.15))
+                    }
+                    .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 12)
+            .padding(.trailing, 16)
             .padding(.bottom, bottomInset + 12)
             .accessibilityLabel("回到底部")
             .transition(.opacity)
@@ -372,6 +378,61 @@ private struct SearchNote: View {
                     .lineLimit(3)
             }
         }
+    }
+}
+
+/// 思考过程：一行「已思考（用时 N 秒）」，点开是浅灰面板。
+private struct ReasoningNote: View {
+    let text: String
+    let seconds: Int
+    let isStreaming: Bool
+
+    @State private var isExpanded: Bool
+
+    init(text: String, seconds: Int, isStreaming: Bool) {
+        self.text = text
+        self.seconds = seconds
+        self.isStreaming = isStreaming
+        _isExpanded = State(initialValue: isStreaming)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(isExpanded ? "收起" : "展开")
+
+            if isExpanded {
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(
+                        Color.secondary.opacity(0.07),
+                        in: .rect(cornerRadius: 12)
+                    )
+            }
+        }
+    }
+
+    private var title: String {
+        if isStreaming { return "思考中…" }
+        guard seconds > 0 else { return "已思考" }
+        return "已思考（用时 \(seconds) 秒）"
     }
 }
 

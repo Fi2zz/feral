@@ -86,12 +86,11 @@ struct ChatView: View {
             }
             .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
             .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
-            .navigationTitle("对话")
+            .navigationTitle(currentTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { historyButton }
-                ToolbarItem(placement: .topBarTrailing) { newConversationButton }
-                ToolbarItem(placement: .topBarTrailing) { keyButton }
+                ToolbarItem(placement: .topBarTrailing) { trailingActions }
             }
             .task { prepare() }
             .onChange(of: deepThinking) { _, on in
@@ -298,6 +297,11 @@ struct ChatView: View {
         let created = ChatStore(modelContext: modelContext, runtime: runtime)
         created.reload()
         store = created
+    }
+
+    private var currentTitle: String {
+        guard let store else { return "对话" }
+        return store.conversations.first { $0.id == store.conversationID }?.title ?? "对话"
     }
 
     private var deepThinkingAvailable: Bool {

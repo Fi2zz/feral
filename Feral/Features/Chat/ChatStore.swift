@@ -46,6 +46,8 @@ final class ChatStore {
     /// 被后台打断、回到前台要自动重发的那一轮。
     private var pendingTurn: PendingTurn?
     private var isAppActive = true
+    private var streamStartedAt: Date?
+    private var firstTextAt: Date?
     private static let maxTurns = 6
 
     private struct PendingTurn {
@@ -294,6 +296,7 @@ final class ChatStore {
     private func ingest(_ event: LlmStreamEvent) {
         switch event {
         case .textDelta(let delta):
+            if firstTextAt == nil { firstTextAt = Date() }
             streamBuffer.append(text: delta)
         case .reasoningDelta(let delta):
             streamBuffer.append(reasoning: delta)
@@ -346,6 +349,17 @@ final class ChatStore {
         streamBuffer.reset()
         streamingText = ""
         streamingReasoning = ""
+        streamStartedAt = Date()
+        firstTextAt = nil
+    }
+
+    private func measuredReasoningSeconds() -> Int {
+        guard let streamStartedAt else { return 0 }
+        return ReasoningDuration.seconds(
+            start: streamStartedAt,
+            firstText: firstTextAt,
+            end: Date()
+        )
     }
 
     private func clearStreamingState() {
@@ -368,7 +382,8 @@ final class ChatStore {
         record(
             role: .assistant,
             content: answer.isEmpty ? "（模型没返回内容）" : answer,
-            reasoning: streamingReasoning
+            reasoning: streamingReasoning,
+            reasoningSeconds: measuredReasoningSeconds()
         )
     }
 
@@ -381,7 +396,8 @@ final class ChatStore {
         record(
             role: .assistant,
             content: partial + "\n\n（已停止）",
-            reasoning: streamingReasoning
+            reasoning: streamingReasoning,
+            reasoningSeconds: measuredReasoningSeconds()
         )
     }
 
@@ -400,6 +416,7 @@ final class ChatStore {
         role: ChatRole,
         content: String,
         reasoning: String = "",
+        reasoningSeconds: Int = 0,
         attachments: [PendingAttachment] = [],
         searchHits: [SearchHit] = []
     ) -> KimiChatMessage {
@@ -407,6 +424,7 @@ final class ChatStore {
             role: role,
             content: content,
             reasoning: reasoning,
+            reasoningSeconds: reasoningSeconds,
             searchSnapshot: SearchSnapshotCodec.encode(searchHits),
             conversationID: conversationID
         )

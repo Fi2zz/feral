@@ -16,11 +16,14 @@ enum FeralMarkdownTheme {
         }
 
     private static let base: Theme = Theme.basic
+        .text {
+            FontSize(.em(1.03))
+        }
         .paragraph { configuration in
             configuration.label
                 .fixedSize(horizontal: false, vertical: true)
-                .relativeLineSpacing(.em(0.15))
-                .markdownMargin(top: 0, bottom: 12)
+                .relativeLineSpacing(.em(0.22))
+                .markdownMargin(top: 0, bottom: 14)
         }
         .heading1 { configuration in
             configuration.label
@@ -61,7 +64,8 @@ enum FeralMarkdownTheme {
         }
         .listItem { configuration in
             configuration.label
-                .markdownMargin(top: 4)
+                .relativeLineSpacing(.em(0.18))
+                .markdownMargin(top: 6)
         }
         .table { configuration in
             configuration.label

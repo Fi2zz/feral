@@ -80,6 +80,7 @@ struct ChatStoreIntegrationTests {
         let reply = try #require(store.messages.last)
         #expect(reply.role == .assistant)
         #expect(reply.reasoning.contains("先理一下思路"), "思考增量要留在这条助手消息上，翻历史看得到")
+        #expect(reply.reasoningSeconds >= 1, "思考用时至少记 1 秒")
         #expect(store.streamingReasoning.isEmpty, "落库后草稿要清掉")
     }
 

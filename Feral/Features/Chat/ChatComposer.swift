@@ -20,8 +20,7 @@ struct ChatComposer: View {
     let onStop: () -> Void
 
     private static let controlSize: CGFloat = 34
-    private static let cornerRadius: CGFloat = 26
-    private let accentBlue = Color(red: 0.16, green: 0.42, blue: 0.98)
+    private static let cornerRadius: CGFloat = 30
 
     @FocusState private var focused: Bool
 
@@ -29,6 +28,19 @@ struct ChatComposer: View {
     @State private var isEditingText = false
 
     var body: some View {
+        VStack(spacing: 5) {
+            composerCard
+            Text("回答由 AI 生成，仅供参考")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .animation(.snappy(duration: 0.18), value: canSend)
+        .animation(.snappy(duration: 0.18), value: attachments.count)
+    }
+
+    private var composerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !attachments.isEmpty {
                 attachmentStrip
@@ -36,16 +48,12 @@ struct ChatComposer: View {
             textField
             bottomRow
         }
-        .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
         .overlay {
             RoundedRectangle(cornerRadius: Self.cornerRadius)
-                .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5)
+                .strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
-        .animation(.snappy(duration: 0.18), value: canSend)
-        .animation(.snappy(duration: 0.18), value: attachments.count)
     }
 
     // MARK: - 文本
@@ -159,9 +167,9 @@ struct ChatComposer: View {
                 .font(.subheadline)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .foregroundStyle(active ? accentBlue : accentBlue.opacity(0.55))
+                .foregroundStyle(active ? Color.accentColor : Color.accentColor.opacity(0.6))
                 .background(
-                    active ? accentBlue.opacity(0.16) : accentBlue.opacity(0.08),
+                    active ? Color.accentColor.opacity(0.14) : Color.accentColor.opacity(0.07),
                     in: .capsule
                 )
         }

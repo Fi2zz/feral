@@ -14,6 +14,8 @@ final class KimiChatMessage {
     var content: String = ""
     /// 助手消息的思考过程；空字符串表示模型没返回思考（或这是用户消息）。
     var reasoning: String = ""
+    /// 这次思考花了多少秒；0 表示旧消息或没测到。
+    var reasoningSeconds: Int = 0
     /// 用户消息对应的搜索结果快照（JSON）。空字符串表示没搜或没搜到。
     var searchSnapshot: String = ""
     var createdAt: Date = Date()
@@ -36,6 +38,7 @@ final class KimiChatMessage {
         role: ChatRole,
         content: String,
         reasoning: String = "",
+        reasoningSeconds: Int = 0,
         searchSnapshot: String = "",
         createdAt: Date = Date(),
         conversationID: UUID = KimiChatMessage.legacyConversation
@@ -44,6 +47,7 @@ final class KimiChatMessage {
         self.role = role
         self.content = content
         self.reasoning = reasoning
+        self.reasoningSeconds = reasoningSeconds
         self.searchSnapshot = searchSnapshot
         self.createdAt = createdAt
         self.conversationID = conversationID
