@@ -60,7 +60,8 @@ struct ChatView: View {
                         onPickPhotos: { isPickingPhotos = true },
                         onPickFiles: { isPickingFiles = true },
                         onSend: send,
-                        onStop: { store?.stop() }
+                        onStop: { store?.stop() },
+                        bottomSafeInset: bottomSafeInset
                     )
                 }
                 .background {
@@ -71,14 +72,6 @@ struct ChatView: View {
                         )
                     }
                 }
-
-                // 滚动视图会把内容画进 Home Indicator 安全区，这里用实底把那一截盖住，
-                // 否则免责声明下面会漏出消息。
-                Color(uiColor: .systemBackground)
-                    .frame(height: bottomSafeInset)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .offset(y: bottomSafeInset)
-                    .allowsHitTesting(false)
 
                 if voice.phase != .idle {
                     VoiceRecordingPanel(
@@ -92,6 +85,7 @@ struct ChatView: View {
                     .zIndex(1)
                 }
             }
+            .ignoresSafeArea(.container, edges: .bottom)
             .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
             .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
             .navigationTitle(currentTitle)
