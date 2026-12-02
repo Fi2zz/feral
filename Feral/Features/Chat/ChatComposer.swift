@@ -30,30 +30,31 @@ struct ChatComposer: View {
     @State private var isEditingText = false
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 0) {
             composerCard
-            Text("回答由 AI 生成，仅供参考")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 16)
-        // 键盘弹起时系统会顶上来，这时不需要再补 Home Indicator。
-        .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
-        // 整块底部渐变浮在消息列表上：卡片顶部还能透出内容，声明那一端已经收成实底，
-        // 这样既不是一条独立白带，也不会让文字压在消息上糊掉。
-        .background(alignment: .bottom) {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: Color(uiColor: .systemBackground), location: 0.55),
-                    .init(color: Color(uiColor: .systemBackground), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+                .padding(.horizontal, 16)
+
+            disclaimerBar
         }
         .animation(.snappy(duration: 0.18), value: canSend)
         .animation(.snappy(duration: 0.18), value: attachments.count)
+    }
+
+    /// 底部免责声明条：浅灰底 + 顶部分割线，铺到屏幕最底，消息不会从这里漏出来。
+    private var disclaimerBar: some View {
+        Text("回答由 AI 生成，仅供参考")
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10)
+            // 键盘弹起时系统会顶上来，这时不需要再补 Home Indicator。
+            .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
+            .background(Color(uiColor: .secondarySystemBackground))
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color(uiColor: .separator).opacity(0.5))
+                    .frame(height: 0.5)
+            }
     }
 
     private var composerCard: some View {
