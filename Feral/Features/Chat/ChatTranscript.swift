@@ -168,10 +168,12 @@ struct ChatTranscript: View {
                     Text(streamingReasoning)
                 }
             }
-            if TranscriptPresentation.showsTypingIndicator(
+            if TranscriptPresentation.showsLoadingIndicator(
                 isSending: isSending,
                 isSearching: isSearching,
-                hasStreamingText: !streamingText.isEmpty
+                hasStreamingText: !streamingText.isEmpty,
+                hasStreamingReasoning: !streamingReasoning.isEmpty,
+                hasSearchResults: messages.last(where: { $0.role == .user })?.searchHits.isEmpty == false
             ) {
                 TypingIndicator()
             } else if !streamingText.isEmpty {
