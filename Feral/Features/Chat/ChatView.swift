@@ -72,6 +72,16 @@ struct ChatView: View {
                     }
                 }
 
+                // 滚动视图会把内容画进 Home Indicator 安全区，这里用实底把那一截盖住，
+                // 否则免责声明下面会漏出消息。
+                GeometryReader { proxy in
+                    Color(uiColor: .systemBackground)
+                        .frame(height: proxy.safeAreaInsets.bottom)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
                 if voice.phase != .idle {
                     VoiceRecordingPanel(
                         phase: voice.phase,

@@ -42,7 +42,7 @@ struct ChatComposer: View {
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0),
-                    .init(color: Color(uiColor: .systemBackground), location: 0.68),
+                    .init(color: Color(uiColor: .systemBackground), location: 0.55),
                     .init(color: Color(uiColor: .systemBackground), location: 1),
                 ],
                 startPoint: .top,
