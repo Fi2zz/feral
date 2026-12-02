@@ -26,6 +26,14 @@ packages:
     # https 被墙时走 SSH：SPM 底层是 git，靠全局 `insteadOf` 把 https 重写成 ssh。
     url: ssh://git@github.com/Fi2zz/swiftus.git
     exactVersion: "0.1.7"
+  MarkdownUI:
+    # GFM 渲染：表格、引用、任务列表、代码块结构都由它解析。
+    url: ssh://git@github.com/gonzalezreal/swift-markdown-ui.git
+    exactVersion: "2.4.1"
+  Highlightr:
+    # 代码块高亮；highlight.js 跑在 JavaScriptCore 里。
+    url: ssh://git@github.com/raspu/Highlightr.git
+    exactVersion: "2.3.0"
 
 targets:
   Feral:
@@ -48,6 +56,10 @@ targets:
         product: SwiftusCredentials
       - package: Swiftus
         product: SwiftusLLM
+      - package: MarkdownUI
+        product: MarkdownUI
+      - package: Highlightr
+        product: Highlightr
     info:
       path: Feral/Resources/Info.plist
       properties:
