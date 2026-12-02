@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 
 /// 对话页：先选提供商、填 API Key 与模型，再聊天。
 struct ChatView: View {
+    /// store 还没装配好时用的稳定占位 id；不能在 body 里现造 UUID，
+    /// 否则每次刷新都会触发「切会话」重置与滚动。
+    private static let placeholderConversationID = UUID()
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Environment(RuntimeStore.self) private var runtime
@@ -29,7 +33,7 @@ struct ChatView: View {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     ChatTranscript(
-                        conversationID: store?.conversationID ?? UUID(),
+                        conversationID: store?.conversationID ?? Self.placeholderConversationID,
                         messages: store?.messages ?? [],
                         streamingText: store?.streamingText ?? "",
                         streamingReasoning: store?.streamingReasoning ?? "",

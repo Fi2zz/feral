@@ -58,4 +58,18 @@ struct CodeHighlightCacheTests {
 
         #expect(result == nil)
     }
+
+    @Test("缓存超过上限后淘汰最旧的条目")
+    func evictsOldestEntries() async {
+        let cache = CodeHighlightCache { code, _, _ in AttributedString(code) }
+
+        for index in 0...70 {
+            _ = await cache.highlighted(
+                code: "code\(index)", language: "swift", isDark: false
+            )
+        }
+
+        #expect(cache.cached(code: "code0", language: "swift", isDark: false) == nil)
+        #expect(cache.cached(code: "code70", language: "swift", isDark: false) != nil)
+    }
 }

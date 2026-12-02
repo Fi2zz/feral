@@ -69,6 +69,12 @@ struct RemoteImageCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .markdownMargin(top: 0, bottom: 12)
+        .task {
+            // LazyVStack 回收后重建时，已经加载过的图直接从缓存恢复。
+            guard case .idle = state, let url,
+                  let image = RemoteImageStore.image(for: url) else { return }
+            state = .loaded(image)
+        }
     }
 
     private func placeholder(for url: URL) -> some View {
@@ -116,22 +122,27 @@ struct RemoteImageCard: View {
     }
 
     private func failure(for url: URL) -> some View {
-        Button {
-            load(url)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle")
-                Text("加载失败 · 重试")
-                    .font(.caption)
-                Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                load(url)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text("加载失败 · 重试")
+                        .font(.caption)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .contentShape(.rect)
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .contentShape(.rect)
+            .buttonStyle(.plain)
+            .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
+
+            Link("打开原链接", destination: url)
+                .font(.caption2)
         }
-        .buttonStyle(.plain)
-        .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
     }
 
     private var unsupported: some View {

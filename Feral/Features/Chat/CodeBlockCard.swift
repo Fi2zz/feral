@@ -12,7 +12,7 @@ struct CodeBlockCard: View {
     private let highlighting: Bool
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var highlighted: AttributedString?
+    @State private var highlightVersion = 0
     @State private var didCopy = false
 
     init(configuration: CodeBlockConfiguration, highlighting: Bool = true) {
@@ -25,7 +25,7 @@ struct CodeBlockCard: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(highlighted ?? AttributedString(code))
+                Text(displayCode)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
@@ -41,16 +41,42 @@ struct CodeBlockCard: View {
         .markdownMargin(top: 0, bottom: 12)
         .task(id: highlightTaskID) {
             guard highlighting else { return }
-            highlighted = await CodeHighlightCache.shared.highlighted(
+            let isDark = colorScheme == .dark
+            guard CodeHighlightCache.shared.cached(
                 code: code,
                 language: language,
-                isDark: colorScheme == .dark
+                isDark: isDark
+            ) == nil else { return }
+            _ = await CodeHighlightCache.shared.highlighted(
+                code: code,
+                language: language,
+                isDark: isDark
             )
+            highlightVersion += 1
         }
     }
 
-    private var highlightTaskID: String {
-        "\(language ?? "")|\(colorScheme == .dark)|\(code)"
+    /// 先读缓存再等高亮：滚动回来或切回本页时不会先闪一下纯文本。
+    private var displayCode: AttributedString {
+        _ = highlightVersion
+        guard highlighting,
+              let cached = CodeHighlightCache.shared.cached(
+                  code: code,
+                  language: language,
+                  isDark: colorScheme == .dark
+              )
+        else {
+            return AttributedString(code)
+        }
+        return cached
+    }
+
+    private var highlightTaskID: Int {
+        var hasher = Hasher()
+        hasher.combine(language)
+        hasher.combine(code)
+        hasher.combine(colorScheme == .dark)
+        return hasher.finalize()
     }
 
     private var header: some View {

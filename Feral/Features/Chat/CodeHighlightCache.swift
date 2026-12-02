@@ -18,7 +18,11 @@ final class CodeHighlightCache {
 
     static let shared = CodeHighlightCache()
 
+    /// 一个长会话里代码块可能很多；只留最近用过的，避免缓存无限长。
+    private static let maxEntries = 64
+
     private var storage: [Key: AttributedString] = [:]
+    private var order: [Key] = []
     private let highlight: (String, String?, Bool) async -> AttributedString?
 
     init(
@@ -38,6 +42,11 @@ final class CodeHighlightCache {
         guard code.count <= Self.maxCodeLength else { return nil }
         guard let value = await highlight(code, language, isDark) else { return nil }
         storage[key] = value
+        order.append(key)
+        while order.count > Self.maxEntries {
+            let oldest = order.removeFirst()
+            storage[oldest] = nil
+        }
         return value
     }
 

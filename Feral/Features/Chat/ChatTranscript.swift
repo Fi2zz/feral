@@ -1,3 +1,4 @@
+import Combine
 import MarkdownUI
 import SwiftData
 import SwiftUI
@@ -17,6 +18,7 @@ struct ChatTranscript: View {
 
     @State private var follow = ScrollFollowController()
     @State private var cache = MarkdownContentCache()
+    @State private var userIsScrolling = false
 
     private let bottomAnchor = "chat-bottom"
 
@@ -28,7 +30,7 @@ struct ChatTranscript: View {
                         ForEach(messages) { message in
                             messageRow(message, maxBubbleWidth: outer.size.width * 0.78)
                         }
-                        if isSending {
+                        if showsStreamingRow {
                             streamingRow
                         }
                         Color.clear
@@ -40,13 +42,32 @@ struct ChatTranscript: View {
                     .padding(.vertical, 12)
                 }
                 .coordinateSpace(name: "transcriptScroll")
+                .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
+                .modifier(UserScrollPhaseObserver { scrolling in
+                    userIsScrolling = scrolling
+                })
                 .onPreferenceChange(BottomDistanceKey.self) { distance in
-                    follow.update(distanceToBottom: distance)
+                    follow.update(
+                        distanceToBottom: distance,
+                        trigger: userIsScrolling ? .userScroll : .layoutChange
+                    )
                 }
                 .modifier(ScrollDistanceObserver { distance in
-                    follow.update(distanceToBottom: distance)
+                    follow.update(
+                        distanceToBottom: distance,
+                        trigger: userIsScrolling ? .userScroll : .layoutChange
+                    )
                 })
+                .onReceive(NotificationCenter.default.publisher(
+                    for: UIResponder.keyboardWillShowNotification
+                )) { _ in
+                    guard follow.isFollowing else { return }
+                    // 等键盘把安全区撑开、布局完成后再贴底。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        scrollToBottom(proxy, animated: false)
+                    }
+                }
                 .markdownImageProvider(TapToLoadImageProvider())
                 .markdownInlineImageProvider(PlaceholderInlineImageProvider())
                 .markdownSoftBreakMode(.lineBreak)
@@ -69,7 +90,7 @@ struct ChatTranscript: View {
                     jumpToBottomButton(proxy)
                 }
                 .onAppear {
-                    scrollToBottom(proxy, animated: false)
+                    settleToBottom(proxy)
                 }
                 .onChange(of: messages.count) { _, _ in
                     if messages.last?.role == .user {
@@ -89,7 +110,7 @@ struct ChatTranscript: View {
                 .onChange(of: conversationID) { _, _ in
                     follow.reset()
                     cache.retain(ids: Set(messages.map(\.id)))
-                    scrollToBottom(proxy, animated: false)
+                    settleToBottom(proxy)
                 }
             }
         }
@@ -122,7 +143,10 @@ struct ChatTranscript: View {
                     if !message.content.isEmpty {
                         Text(message.content)
                             .padding(10)
-                            .background(bubbleBackground(for: .user), in: .rect(cornerRadius: 12))
+                            .background(
+                                Color.accentColor.opacity(0.16),
+                                in: .rect(cornerRadius: 12)
+                            )
                             .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
                     }
                 }
@@ -177,11 +201,24 @@ struct ChatTranscript: View {
             ) {
                 TypingIndicator()
             } else if !streamingText.isEmpty {
-                Markdown(MarkdownContent(MarkdownImagePreprocessor.process(streamingText)))
+                Markdown(streamingMarkdown)
                     .markdownTheme(FeralMarkdownTheme.streamingTheme)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 搜索阶段还没有任何内容时不留空行；一旦有正文、思考或 spinner 就显示。
+    private var showsStreamingRow: Bool {
+        guard isSending else { return false }
+        return !streamingText.isEmpty || !streamingReasoning.isEmpty || !isSearching
+    }
+
+    private var streamingMarkdown: MarkdownContent {
+        let text = streamingText.contains("![")
+            ? MarkdownImagePreprocessor.process(streamingText)
+            : streamingText
+        return MarkdownContent(text)
     }
 
     // MARK: - 滚动
@@ -189,6 +226,15 @@ struct ChatTranscript: View {
     private func scrollIfFollowing(_ proxy: ScrollViewProxy) {
         guard follow.contentGrew() else { return }
         scrollToBottom(proxy, animated: false)
+    }
+
+    /// `LazyVStack` 里的底部锚点第一次可能还没布局，补一次异步滚动，
+    /// 打开长会话才不会停在顶上。
+    private func settleToBottom(_ proxy: ScrollViewProxy) {
+        scrollToBottom(proxy, animated: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            scrollToBottom(proxy, animated: false)
+        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -247,6 +293,26 @@ private struct BottomDistanceKey: PreferenceKey {
     }
 }
 
+/// 区分「用户滚动」和「布局变化」：只有前者能关闭贴底。
+private struct UserScrollPhaseObserver: ViewModifier {
+    let onChange: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                let active = phase == .tracking || phase == .interacting || phase == .decelerating
+                onChange(active)
+            }
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { _ in onChange(true) }
+                    .onEnded { _ in onChange(false) }
+            )
+        }
+    }
+}
+
 private struct ScrollDistanceObserver: ViewModifier {
     let onChange: (CGFloat) -> Void
 
@@ -297,11 +363,6 @@ private struct SearchNote: View {
             }
         }
     }
-}
-
-/// 气泡底色。用户淡强调色；助手全宽无气泡，这里只保留用户侧的取色。
-func bubbleBackground(for role: ChatRole) -> Color {
-    role == .user ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12)
 }
 
 /// 正文还没来时的占位：只转圈，不写「正在生成」。

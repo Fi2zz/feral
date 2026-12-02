@@ -19,6 +19,7 @@ enum FeralMarkdownTheme {
         .paragraph { configuration in
             configuration.label
                 .fixedSize(horizontal: false, vertical: true)
+                .relativeLineSpacing(.em(0.15))
                 .markdownMargin(top: 0, bottom: 12)
         }
         .heading1 { configuration in
@@ -68,17 +69,31 @@ enum FeralMarkdownTheme {
                     TableBorderStyle(color: Color.secondary.opacity(0.25), width: 0.5)
                 )
                 .markdownTableBackgroundStyle(
-                    .alternatingRows(Color.clear, Color.secondary.opacity(0.06))
+                    .alternatingRows(
+                        Color.clear,
+                        Color.secondary.opacity(0.06),
+                        header: Color.secondary.opacity(0.1)
+                    )
                 )
                 .markdownMargin(top: 0, bottom: 12)
         }
         .tableCell { configuration in
-            configuration.label
-                .markdownTextStyle {
-                    FontSize(.em(0.92))
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 10)
+            if configuration.row == 0 {
+                configuration.label
+                    .markdownTextStyle {
+                        FontSize(.em(0.92))
+                        FontWeight(.semibold)
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+            } else {
+                configuration.label
+                    .markdownTextStyle {
+                        FontSize(.em(0.92))
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+            }
         }
         .thematicBreak {
             Divider()

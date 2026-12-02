@@ -357,7 +357,8 @@ struct ChatStoreIntegrationTests {
 
         let reply = try #require(store.messages.last)
         #expect(reply.role == .assistant)
-        #expect(reply.content.contains("（mock）收到了"))
+        // 最后一段只有最终 flush 才会出现；只断言开头的话，漏掉 flush 也能过。
+        #expect(reply.content.contains("历史消息 0 条。这句是：在吗"))
         #expect(store.streamingText.isEmpty)
         #expect(store.isSending == false)
     }
