@@ -18,8 +18,6 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onSend: () -> Void
     let onStop: () -> Void
-    /// 聊天流铺到屏幕底后，输入区自己补 Home Indicator 的间距。
-    let bottomSafeInset: CGFloat
 
     private static let controlSize: CGFloat = 34
     private static let cornerRadius: CGFloat = 30
@@ -47,8 +45,8 @@ struct ChatComposer: View {
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity)
             .padding(.top, 10)
-            // 键盘弹起时系统会顶上来，这时不需要再补 Home Indicator。
-            .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
+            // 和 DeepSeek 一致：底部条一直铺到屏幕边，不再额外留 Home Indicator 的安全区。
+            .padding(.bottom, 8)
             .background(Color(uiColor: .secondarySystemBackground))
             .overlay(alignment: .top) {
                 Rectangle()

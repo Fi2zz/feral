@@ -60,8 +60,7 @@ struct ChatView: View {
                         onPickPhotos: { isPickingPhotos = true },
                         onPickFiles: { isPickingFiles = true },
                         onSend: send,
-                        onStop: { store?.stop() },
-                        bottomSafeInset: bottomSafeInset
+                        onStop: { store?.stop() }
                     )
                 }
                 .background {
@@ -304,12 +303,6 @@ struct ChatView: View {
     var currentTitle: String {
         guard let store else { return "对话" }
         return store.conversations.first { $0.id == store.conversationID }?.title ?? "对话"
-    }
-
-    /// 窗口底部的 Home Indicator 高度；滚动内容会画进这一截，需要盖住。
-    private var bottomSafeInset: CGFloat {
-        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
-            .keyWindow?.safeAreaInsets.bottom ?? 0
     }
 
     private var deepThinkingAvailable: Bool {
