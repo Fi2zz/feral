@@ -42,7 +42,6 @@ struct ChatTranscript: View {
                     .padding(.vertical, 12)
                 }
                 .coordinateSpace(name: "transcriptScroll")
-                .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
                 .modifier(UserScrollPhaseObserver { scrolling in
                     userIsScrolling = scrolling
@@ -228,12 +227,14 @@ struct ChatTranscript: View {
         scrollToBottom(proxy, animated: false)
     }
 
-    /// `LazyVStack` 里的底部锚点第一次可能还没布局，补一次异步滚动，
-    /// 打开长会话才不会停在顶上。
+    /// 打开长会话时滚到底部。`LazyVStack` 里的底部锚点要等布局才存在，
+    /// 所以补两次延迟滚动；短会话内容不够一屏时 `scrollTo` 是空操作，保持顶对齐。
     private func settleToBottom(_ proxy: ScrollViewProxy) {
         scrollToBottom(proxy, animated: false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            scrollToBottom(proxy, animated: false)
+        for delay in [0.12, 0.35] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                scrollToBottom(proxy, animated: false)
+            }
         }
     }
 
