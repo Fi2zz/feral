@@ -28,18 +28,26 @@ struct ChatComposer: View {
     @State private var isEditingText = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 5) {
             composerCard
-                .padding(.horizontal, 16)
-                .padding(.bottom, 5)
-
             Text("回答由 AI 生成，仅供参考")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 2)
-                .padding(.bottom, 8)
-                .background(Color(uiColor: .systemBackground))
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        // 整块底部渐变浮在消息列表上：卡片顶部还能透出内容，声明那一端已经收成实底，
+        // 这样既不是一条独立白带，也不会让文字压在消息上糊掉。
+        .background(alignment: .bottom) {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: Color(uiColor: .systemBackground), location: 0.68),
+                    .init(color: Color(uiColor: .systemBackground), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
         .animation(.snappy(duration: 0.18), value: canSend)
         .animation(.snappy(duration: 0.18), value: attachments.count)
