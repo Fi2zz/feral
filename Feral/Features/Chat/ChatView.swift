@@ -299,7 +299,7 @@ struct ChatView: View {
         store = created
     }
 
-    private var currentTitle: String {
+    var currentTitle: String {
         guard let store else { return "对话" }
         return store.conversations.first { $0.id == store.conversationID }?.title ?? "对话"
     }
