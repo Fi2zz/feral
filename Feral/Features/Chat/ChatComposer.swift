@@ -18,6 +18,8 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onSend: () -> Void
     let onStop: () -> Void
+    /// 文字要抬到 Home Indicator 上面，条的背景仍然铺到屏幕边。
+    let bottomSafeInset: CGFloat
 
     private static let controlSize: CGFloat = 34
     private static let cornerRadius: CGFloat = 30
@@ -45,8 +47,8 @@ struct ChatComposer: View {
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity)
             .padding(.top, 10)
-            // 和 DeepSeek 一致：底部条一直铺到屏幕边，不再额外留 Home Indicator 的安全区。
-            .padding(.bottom, 8)
+            // 背景铺到屏幕边，但文字让开 Home Indicator；键盘弹起时系统已顶上来，不用再让。
+            .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
             .background(Color(uiColor: .secondarySystemBackground))
             .overlay(alignment: .top) {
                 Rectangle()
