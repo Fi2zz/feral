@@ -18,6 +18,8 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onSend: () -> Void
     let onStop: () -> Void
+    /// 免责声明要让开 Home Indicator；底部背景仍然铺到屏幕边。
+    let bottomSafeInset: CGFloat
 
     private static let controlSize: CGFloat = 34
     private static let cornerRadius: CGFloat = 30
@@ -47,7 +49,7 @@ struct ChatComposer: View {
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity)
             .padding(.top, 16)
-            .padding(.bottom, 8)
+            .padding(.bottom, focused ? 8 : 8 + bottomSafeInset)
             .background {
                 VStack(spacing: 0) {
                     LinearGradient(
@@ -329,7 +331,10 @@ private struct ComposerGlass: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+            content.glassEffect(
+                .regular.tint(Color(uiColor: .systemBackground).opacity(0.55)),
+                in: .rect(cornerRadius: cornerRadius)
+            )
         } else {
             content
                 .background(
