@@ -49,11 +49,7 @@ struct ChatComposer: View {
             bottomRow
         }
         .padding(16)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: Self.cornerRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: Self.cornerRadius)
-                .strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
-        }
+        .modifier(ComposerGlass(cornerRadius: Self.cornerRadius))
     }
 
     // MARK: - 文本
@@ -62,7 +58,7 @@ struct ChatComposer: View {
         Group {
             if isVoiceFieldEmpty && !isEditingText {
                 voicePlaceholder
-                    .padding(.bottom, 44)
+                    .padding(.bottom, 18)
                     .contentShape(Rectangle())
                     .modifier(
                         HoldToTalkModifier(
@@ -79,7 +75,7 @@ struct ChatComposer: View {
                     )
             } else {
                 editingField
-                    .padding(.bottom, 44)
+                    .padding(.bottom, 18)
                     .onAppear {
                         if isVoiceFieldEmpty { focused = true }
                     }
@@ -301,5 +297,26 @@ struct ChatComposer: View {
     private func send() {
         onSend()
         focused = true
+    }
+}
+
+/// iOS 26 用液态玻璃；更低系统退回毛玻璃材质。
+private struct ComposerGlass: ViewModifier {
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            content
+                .background(
+                    .thinMaterial,
+                    in: RoundedRectangle(cornerRadius: cornerRadius)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
+                }
+        }
     }
 }
