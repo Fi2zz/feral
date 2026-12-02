@@ -13,7 +13,9 @@ struct ScrollFollowController: Equatable {
     var showsJumpToBottom: Bool { !isFollowing }
 
     mutating func update(distanceToBottom: CGFloat) {
-        isFollowing = distanceToBottom <= Self.bottomThreshold
+        let next = distanceToBottom <= Self.bottomThreshold
+        guard next != isFollowing else { return }
+        isFollowing = next
     }
 
     /// 内容增长时要不要滚到底。

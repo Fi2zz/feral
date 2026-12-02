@@ -42,8 +42,6 @@ targets:
     sources:
       - path: Feral
         excludes:
-          - Features/Chat/ChatTranscript.swift
-          - Features/Chat/ChatFailureBanner.swift
           - Features/Chat/MarkdownText.swift
           - Core/Markdown/MarkdownParser.swift
     dependencies:

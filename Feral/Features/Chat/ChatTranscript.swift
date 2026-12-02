@@ -1,129 +1,143 @@
+import MarkdownUI
 import SwiftData
 import SwiftUI
+import UIKit
 
-/// 对话流：当前会话的消息 + 正在流式说的那句 + 思考中提示。
+/// 对话流：当前会话的消息 + 正在流式说的那句 + 思考与搜索记录。
 ///
-/// 只画当前这一段——要翻别的会话走历史列表，不在同一屏上叠着显示。
+/// 助手消息全宽铺开，用户消息右侧气泡。滚动只在用户停在底部附近时跟随；
+/// 上滑离开就脱离，不让流式内容把人拽回底部。
 struct ChatTranscript: View {
+    let conversationID: UUID
     let messages: [KimiChatMessage]
     let streamingText: String
     let streamingReasoning: String
     let isSending: Bool
+    let isSearching: Bool
+
+    @State private var follow = ScrollFollowController()
+    @State private var cache = MarkdownContentCache()
+
+    private let bottomAnchor = "chat-bottom"
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if messages.isEmpty && !isSending {
-                        emptyHint
+        GeometryReader { outer in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ForEach(messages) { message in
+                            messageRow(message, maxBubbleWidth: outer.size.width * 0.78)
+                        }
+                        if isSending {
+                            streamingRow
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(bottomAnchor)
+                            .background(bottomDistance(viewportHeight: outer.size.height))
                     }
-                    ForEach(messages) { message in
-                        messageRow(message)
-                    }
-                    if isSending {
-                        streamingBubble
-                    }
-                    // 滚动锚点：流式追加时把它滚进视野。
-                    Color.clear.frame(height: 1).id(anchor)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .padding()
+                .coordinateSpace(name: "transcriptScroll")
+                .scrollDismissesKeyboard(.interactively)
+                .onPreferenceChange(BottomDistanceKey.self) { distance in
+                    follow.update(distanceToBottom: distance)
+                }
+                .modifier(ScrollDistanceObserver { distance in
+                    follow.update(distanceToBottom: distance)
+                })
+                .markdownImageProvider(TapToLoadImageProvider())
+                .markdownInlineImageProvider(PlaceholderInlineImageProvider())
+                .markdownSoftBreakMode(.lineBreak)
+                .textSelection(.enabled)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard let scheme = url.scheme?.lowercased(),
+                          scheme == "http" || scheme == "https" else {
+                        return .discarded
+                    }
+                    return .systemAction
+                })
+                .overlay {
+                    if messages.isEmpty && !isSending {
+                        Text("尽管问")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    jumpToBottomButton(proxy)
+                }
+                .onAppear {
+                    scrollToBottom(proxy, animated: false)
+                }
+                .onChange(of: messages.count) { _, _ in
+                    if messages.last?.role == .user {
+                        follow.userDidSend()
+                    }
+                    scrollIfFollowing(proxy)
+                }
+                .onChange(of: streamingText) { _, _ in
+                    scrollIfFollowing(proxy)
+                }
+                .onChange(of: streamingReasoning) { _, _ in
+                    scrollIfFollowing(proxy)
+                }
+                .onChange(of: isSending) { _, _ in
+                    scrollIfFollowing(proxy)
+                }
+                .onChange(of: conversationID) { _, _ in
+                    follow.reset()
+                    cache.retain(ids: Set(messages.map(\.id)))
+                    scrollToBottom(proxy, animated: false)
+                }
             }
-            .onChange(of: messages.count) { _, _ in scrollToEnd(proxy) }
-            .onChange(of: streamingText) { _, _ in scrollToEnd(proxy) }
-            .onChange(of: streamingReasoning) { _, _ in scrollToEnd(proxy) }
-            .onChange(of: isSending) { _, _ in scrollToEnd(proxy) }
         }
     }
 
-    /// 一条消息占的行：气泡本身 + 联网搜索这类系统侧记录。搜索是 App 做的事，
-    /// 放左侧、不进用户气泡。
+    // MARK: - 消息
+
     @ViewBuilder
-    private func messageRow(_ message: KimiChatMessage) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Bubble(message: message)
+    private func messageRow(_ message: KimiChatMessage, maxBubbleWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if message.role == .assistant {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !message.reasoning.isEmpty {
+                        CollapsibleNote(title: "思考过程", systemImage: "brain.head.profile") {
+                            Text(message.reasoning)
+                        }
+                    }
+                    if !message.attachments.isEmpty {
+                        attachmentsView(message)
+                    }
+                    Markdown(cache.content(for: message))
+                        .markdownTheme(FeralMarkdownTheme.theme)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !message.attachments.isEmpty {
+                        attachmentsView(message)
+                    }
+                    if !message.content.isEmpty {
+                        Text(message.content)
+                            .padding(10)
+                            .background(bubbleBackground(for: .user), in: .rect(cornerRadius: 12))
+                            .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
             if message.role == .user, !message.searchHits.isEmpty {
                 SearchNote(hits: message.searchHits)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var anchor: String { "chat-bottom" }
-    private var emptyHint: some View {
-        Text("尽管问")
-            .font(.callout)
-            .foregroundStyle(.secondary)
     }
 
     @ViewBuilder
-    private var streamingBubble: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !streamingReasoning.isEmpty {
-                CollapsibleNote(
-                    title: "思考中…",
-                    systemImage: "brain.head.profile",
-                    initiallyExpanded: true
-                ) {
-                    Text(streamingReasoning)
-                }
-            }
-            if streamingText.isEmpty {
-                TypingIndicator()
-            } else {
-                MarkdownText(text: streamingText)
-                    .padding(10)
-                    .background(bubbleBackground(for: .assistant), in: .rect(cornerRadius: 12))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func scrollToEnd(_ proxy: ScrollViewProxy) {
-        withAnimation(.easeOut(duration: 0.15)) {
-            proxy.scrollTo(anchor, anchor: .bottom)
-        }
-    }
-}
-
-/// 一个气泡。助手消息走 markdown，用户消息是纯文本；附件显示在气泡上方。
-struct Bubble: View {
-    let message: KimiChatMessage
-
-    var body: some View {
-        HStack(alignment: .bottom) {
-            if message.role == .user { Spacer(minLength: 40) }
-            VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 6) {
-                if message.role == .assistant, !message.reasoning.isEmpty {
-                    CollapsibleNote(title: "思考过程", systemImage: "brain.head.profile") {
-                        Text(message.reasoning)
-                    }
-                }
-                if !message.attachments.isEmpty {
-                    attachmentsView
-                }
-                content
-            }
-            if message.role == .assistant { Spacer(minLength: 40) }
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if !message.content.isEmpty {
-            if message.role == .assistant {
-                MarkdownText(text: message.content)
-                    .padding(10)
-                    .background(bubbleBackground(for: .assistant), in: .rect(cornerRadius: 12))
-            } else {
-                Text(message.content)
-                    .padding(10)
-                    .background(bubbleBackground(for: .user), in: .rect(cornerRadius: 12))
-            }
-        }
-    }
-
-    private var attachmentsView: some View {
+    private func attachmentsView(_ message: KimiChatMessage) -> some View {
         VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 6) {
             ForEach(message.attachments.sorted { $0.createdAt < $1.createdAt }, id: \.id) { attachment in
                 if attachment.kind == .image, let image = attachment.image {
@@ -140,6 +154,109 @@ struct Bubble: View {
                         .background(.secondary.opacity(0.1), in: .capsule)
                 }
             }
+        }
+    }
+
+    private var streamingRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !streamingReasoning.isEmpty {
+                CollapsibleNote(
+                    title: "思考中…",
+                    systemImage: "brain.head.profile",
+                    initiallyExpanded: true
+                ) {
+                    Text(streamingReasoning)
+                }
+            }
+            if TranscriptPresentation.showsTypingIndicator(
+                isSending: isSending,
+                isSearching: isSearching,
+                hasStreamingText: !streamingText.isEmpty
+            ) {
+                TypingIndicator()
+            } else if !streamingText.isEmpty {
+                Markdown(MarkdownContent(MarkdownImagePreprocessor.process(streamingText)))
+                    .markdownTheme(FeralMarkdownTheme.streamingTheme)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 滚动
+
+    private func scrollIfFollowing(_ proxy: ScrollViewProxy) {
+        guard follow.contentGrew() else { return }
+        scrollToBottom(proxy, animated: false)
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func jumpToBottomButton(_ proxy: ScrollViewProxy) -> some View {
+        if follow.showsJumpToBottom {
+            Button {
+                follow.reset()
+                scrollToBottom(proxy, animated: true)
+            } label: {
+                Label("回到底部", systemImage: "arrow.down")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .padding(12)
+            .accessibilityLabel("回到底部")
+            .transition(.opacity)
+        }
+    }
+
+    /// iOS 17 的兜底：用底部锚点相对视口的位置算距离。
+    /// iOS 18 走 `ScrollDistanceObserver`，两条路径都只驱动 `ScrollFollowController`。
+    private func bottomDistance(viewportHeight: CGFloat) -> some View {
+        GeometryReader { geometry in
+            Color.clear.preference(
+                key: BottomDistanceKey.self,
+                value: max(0, geometry.frame(in: .named("transcriptScroll")).maxY - viewportHeight)
+            )
+        }
+    }
+}
+
+private struct BottomDistanceKey: PreferenceKey {
+    static var defaultValue: CGFloat = .greatestFiniteMagnitude
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = min(value, nextValue())
+    }
+}
+
+private struct ScrollDistanceObserver: ViewModifier {
+    let onChange: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
+            } action: { _, distance in
+                onChange(distance)
+            }
+        } else {
+            content
         }
     }
 }
@@ -180,7 +297,7 @@ private struct SearchNote: View {
     }
 }
 
-/// 气泡底色。用户淡强调色，助手淡灰。
+/// 气泡底色。用户淡强调色；助手全宽无气泡，这里只保留用户侧的取色。
 func bubbleBackground(for role: ChatRole) -> Color {
     role == .user ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12)
 }

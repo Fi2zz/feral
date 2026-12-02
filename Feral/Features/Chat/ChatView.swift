@@ -28,15 +28,28 @@ struct ChatView: View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
-                    ChatWebTranscript(
+                    ChatTranscript(
+                        conversationID: store?.conversationID ?? UUID(),
                         messages: store?.messages ?? [],
                         streamingText: store?.streamingText ?? "",
                         streamingReasoning: store?.streamingReasoning ?? "",
                         isSending: store?.isSending ?? false,
-                        isSearching: store?.isSearching ?? false,
-                        failure: store?.failure,
-                        onDismissFailure: { store?.dismissFailure() }
+                        isSearching: store?.isSearching ?? false
                     )
+                    if store?.isSearching == true {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("正在联网搜索…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 6)
+                    }
+                    ChatFailureBanner(failure: store?.failure) {
+                        store?.dismissFailure()
+                    }
                     ChatComposer(
                         text: $draft,
                         isSending: store?.isSending ?? false,
