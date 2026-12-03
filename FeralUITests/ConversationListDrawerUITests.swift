@@ -48,6 +48,6 @@ final class ConversationListDrawerUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 2), .completed)
         guard visible else { return }
         let drawer = app.navigationBars["历史会话"]
-        XCTAssertEqual(drawer.frame.width, app.frame.width * 0.75, accuracy: 1)
+        XCTAssertEqual(drawer.frame.width, app.frame.width * 0.95, accuracy: 1)
     }
 }
