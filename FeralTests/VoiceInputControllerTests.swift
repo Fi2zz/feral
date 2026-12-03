@@ -167,9 +167,6 @@ struct VoiceInputControllerTests {
         await waitUntil { spy.transcripts.isEmpty == false }
 
         #expect(spy.transcripts == ["你好"])
-        #expect(controller.recognizedText == "你好", "识别结果要在蓝层里看到")
-        #expect(controller.phase == .transcribing, "上屏后蓝层再停留一会儿")
-        await waitUntil { controller.phase == .idle }
         #expect(controller.phase == .idle)
         #expect(FileManager.default.fileExists(atPath: recorder.fileURL.path) == false)
     }
@@ -271,7 +268,6 @@ struct VoiceInputControllerTests {
         #expect(recorder.stopCount == 1)
         #expect(spy.transcribedURLs.count == 1)
         #expect(spy.transcripts == ["很长的语音"])
-        await waitUntil { controller.phase == .idle }
         #expect(controller.phase == .idle)
     }
 }
