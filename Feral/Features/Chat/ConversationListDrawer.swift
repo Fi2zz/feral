@@ -17,7 +17,7 @@ struct ConversationListDrawer<Content: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let width = proxy.size.width * 0.95
+            let width = proxy.size.width * 0.90
             let offset = ConversationDrawerGesture.panelOffset(
                 presented: presented,
                 translation: dragTranslation ?? 0,
