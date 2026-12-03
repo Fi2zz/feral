@@ -93,9 +93,6 @@ struct ConversationListDrawer: View {
                 .font(.body)
                 .foregroundStyle(conversation.id == currentID ? Color.accentColor : .primary)
                 .lineLimit(1)
-            Text("\(conversation.messageCount) 条")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
