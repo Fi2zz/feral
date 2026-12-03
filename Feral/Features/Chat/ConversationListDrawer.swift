@@ -9,9 +9,7 @@ struct ConversationListDrawer<Content: View>: View {
     let onDelete: (UUID) -> Void
     let onStartNew: () -> Void
     @ViewBuilder let content: () -> Content
-
     @State private var dragTranslation: CGFloat?
-
     private static var edgeWidth: CGFloat { 24 }
     private static var drawerAnimation: Animation { .easeInOut(duration: 0.25) }
 
@@ -27,14 +25,18 @@ struct ConversationListDrawer<Content: View>: View {
                 panelOffset: offset,
                 width: width
             )
+            let cornerRadius = contentOffset > 0 ? CGFloat(28) : 0
             ZStack(alignment: .leading) {
-                panel(width: width, offset: offset)
+                panel(width: width)
                 content()
                     .offset(x: contentOffset)
+                    .clipShape(makeWindowCorners(radius: cornerRadius))
+                    .shadow(color: .black.opacity(cornerRadius > 0 ? 0.12 : 0), radius: 16, x: -4)
                     .disabled(presented)
                     .accessibilityHidden(presented)
                 scrim(offset: offset, width: width)
                     .offset(x: contentOffset)
+                    .clipShape(makeWindowCorners(radius: cornerRadius))
                 if presented {
                     closingEdge(width: width)
                         .offset(x: width - Self.edgeWidth + offset)
@@ -58,25 +60,25 @@ struct ConversationListDrawer<Content: View>: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHidden(!presented)
     }
-    private func panel(width: CGFloat, offset: CGFloat) -> some View {
+    private func panel(width: CGFloat) -> some View {
         NavigationStack {
             conversationList
         }
         .frame(width: width)
         .frame(maxHeight: .infinity)
         .background(Color(uiColor: .systemBackground))
-        .clipShape(UnevenRoundedRectangle(
-            topLeadingRadius: 0,
-            bottomLeadingRadius: 0,
-            bottomTrailingRadius: 28,
-            topTrailingRadius: 28,
-            style: .continuous
-        ))
-        .offset(x: offset)
         .allowsHitTesting(presented)
         .accessibilityHidden(!presented)
     }
-
+    private func makeWindowCorners(radius: CGFloat) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: radius,
+            bottomLeadingRadius: radius,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+    }
     private var conversationList: some View {
         List {
             if conversations.isEmpty {
