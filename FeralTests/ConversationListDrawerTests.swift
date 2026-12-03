@@ -47,6 +47,22 @@ struct ConversationListDrawerTests {
         ) == 0)
     }
 
+    @Test("聊天页与抽屉同步移动相同距离")
+    func contentTracksPanel() {
+        #expect(ConversationDrawerGesture.contentOffset(
+            panelOffset: -320,
+            width: 320
+        ) == 0)
+        #expect(ConversationDrawerGesture.contentOffset(
+            panelOffset: -240,
+            width: 320
+        ) == 80)
+        #expect(ConversationDrawerGesture.contentOffset(
+            panelOffset: 0,
+            width: 320
+        ) == 320)
+    }
+
     @Test("打开使用预测位置的百分之三十五阈值")
     func openingCompletionThreshold() {
         #expect(!ConversationDrawerGesture.presentedAfterDrag(

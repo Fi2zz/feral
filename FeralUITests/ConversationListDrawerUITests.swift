@@ -46,5 +46,8 @@ final class ConversationListDrawerUITests: XCTestCase {
         let predicate = NSPredicate(format: "hittable == \(visible ? "true" : "false")")
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: closeButton)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 2), .completed)
+        guard visible else { return }
+        let drawer = app.navigationBars["历史会话"]
+        XCTAssertEqual(drawer.frame.width, app.frame.width * 0.75, accuracy: 1)
     }
 }

@@ -31,6 +31,19 @@ struct ChatView: View {
     @State var isShowingHistory = false
 
     var body: some View {
+        ConversationListDrawer(
+            presented: $isShowingHistory,
+            conversations: store?.conversations ?? [],
+            currentID: store?.conversationID ?? Self.placeholderConversationID,
+            onSelect: { store?.switchTo($0) },
+            onDelete: { store?.deleteConversation($0) },
+            onStartNew: { startNewConversation() }
+        ) {
+            chatContent
+        }
+    }
+
+    private var chatContent: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 ChatTranscript(
@@ -174,16 +187,6 @@ struct ChatView: View {
                     onReboot: { runtime.restart() }
                 )
             }
-        }
-        .overlay {
-            ConversationListDrawer(
-                presented: $isShowingHistory,
-                conversations: store?.conversations ?? [],
-                currentID: store?.conversationID ?? Self.placeholderConversationID,
-                onSelect: { store?.switchTo($0) },
-                onDelete: { store?.deleteConversation($0) },
-                onStartNew: { startNewConversation() }
-            )
         }
     }
 

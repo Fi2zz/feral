@@ -1,28 +1,36 @@
 import SwiftUI
 
 /// 历史会话：按最近活动倒序，点一条接着聊。空会话（开了还没说话）不会出现在这里。
-struct ConversationListDrawer: View {
+struct ConversationListDrawer<Content: View>: View {
     @Binding var presented: Bool
     let conversations: [ConversationSummary]
     let currentID: UUID
     let onSelect: (UUID) -> Void
     let onDelete: (UUID) -> Void
     let onStartNew: () -> Void
+    @ViewBuilder let content: () -> Content
 
     @State private var dragTranslation: CGFloat?
 
-    private static let edgeWidth = 24.0
-    private static let drawerAnimation = Animation.easeInOut(duration: 0.25)
+    private static var edgeWidth: CGFloat { 24 }
+    private static var drawerAnimation: Animation { .easeInOut(duration: 0.25) }
 
     var body: some View {
         GeometryReader { proxy in
-            let width = min(proxy.size.width * 0.84, 360)
+            let width = proxy.size.width * 0.75
             let offset = ConversationDrawerGesture.panelOffset(
                 presented: presented,
                 translation: dragTranslation ?? 0,
                 width: width
             )
             ZStack(alignment: .leading) {
+                content()
+                    .offset(x: ConversationDrawerGesture.contentOffset(
+                        panelOffset: offset,
+                        width: width
+                    ))
+                    .disabled(presented)
+                    .accessibilityHidden(presented)
                 scrim(offset: offset, width: width)
                 panel(width: width, offset: offset)
                 if presented {
@@ -37,7 +45,6 @@ struct ConversationListDrawer: View {
             .animation(Self.drawerAnimation, value: presented)
         }
     }
-
     private func scrim(offset: CGFloat, width: CGFloat) -> some View {
         Color.black
             .opacity(scrimOpacity(offset: offset, width: width))
@@ -49,7 +56,6 @@ struct ConversationListDrawer: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHidden(!presented)
     }
-
     private func panel(width: CGFloat, offset: CGFloat) -> some View {
         NavigationStack {
             conversationList
@@ -99,7 +105,6 @@ struct ConversationListDrawer: View {
             }
         }
     }
-
     private func openingEdge(width: CGFloat) -> some View {
         Color.clear
             .frame(width: Self.edgeWidth)
@@ -107,7 +112,6 @@ struct ConversationListDrawer: View {
             .contentShape(Rectangle())
             .gesture(dragGesture(width: width))
     }
-
     private func closingEdge(width: CGFloat) -> some View {
         openingEdge(width: width)
             .accessibilityElement()
@@ -116,18 +120,15 @@ struct ConversationListDrawer: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { closeDrawer() }
     }
-
     private func dragGesture(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged(updateDrag)
             .onEnded { value in finishDrag(value, width: width) }
     }
-
     private func updateDrag(_ value: DragGesture.Value) {
         guard ConversationDrawerGesture.horizontalIntent(value.translation) else { return }
         dragTranslation = value.translation.width
     }
-
     private func finishDrag(_ value: DragGesture.Value, width: CGFloat) {
         let target = ConversationDrawerGesture.presentedAfterDrag(
             presented: presented,
@@ -140,20 +141,17 @@ struct ConversationListDrawer: View {
             dragTranslation = nil
         }
     }
-
     private func closeDrawer() {
         withAnimation(Self.drawerAnimation) {
             presented = false
             dragTranslation = nil
         }
     }
-
     private func scrimOpacity(offset: CGFloat, width: CGFloat) -> Double {
         guard width > 0 else { return 0 }
         let progress = 1 - abs(offset) / width
         return 0.16 * min(1, max(0, progress))
     }
-
     private func row(_ conversation: ConversationSummary) -> some View {
         Button {
             onSelect(conversation.id)
@@ -172,7 +170,6 @@ struct ConversationListDrawer: View {
             }
         }
     }
-
     private func titleColumn(_ conversation: ConversationSummary) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(conversation.title)
@@ -184,7 +181,6 @@ struct ConversationListDrawer: View {
                 .foregroundStyle(.secondary)
         }
     }
-
     private func trailingInfo(_ conversation: ConversationSummary) -> some View {
         HStack(spacing: 6) {
             Text(conversation.timeText)

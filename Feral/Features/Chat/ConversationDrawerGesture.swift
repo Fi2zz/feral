@@ -8,6 +8,10 @@ enum ConversationDrawerGesture {
         return min(0, max(-width, restingOffset + translation))
     }
 
+    static func contentOffset(panelOffset: CGFloat, width: CGFloat) -> CGFloat {
+        width + panelOffset
+    }
+
     static func presentedAfterDrag(
         presented: Bool,
         translation: CGSize,
