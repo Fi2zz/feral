@@ -164,15 +164,6 @@ struct ChatView: View {
             } message: { alert in
                 Text(alert.message)
             }
-            .sheet(isPresented: $isShowingHistory) {
-                ConversationListSheet(
-                    conversations: store?.conversations ?? [],
-                    currentID: store?.conversationID ?? UUID(),
-                    onSelect: { store?.switchTo($0) },
-                    onDelete: { store?.deleteConversation($0) },
-                    onStartNew: { startNewConversation() }
-                )
-            }
             .sheet(isPresented: $isShowingSettings) {
                 CoachSettingsSheet(
                     state: runtime.state.label,
@@ -183,6 +174,16 @@ struct ChatView: View {
                     onReboot: { runtime.restart() }
                 )
             }
+        }
+        .overlay {
+            ConversationListDrawer(
+                presented: $isShowingHistory,
+                conversations: store?.conversations ?? [],
+                currentID: store?.conversationID ?? Self.placeholderConversationID,
+                onSelect: { store?.switchTo($0) },
+                onDelete: { store?.deleteConversation($0) },
+                onStartNew: { startNewConversation() }
+            )
         }
     }
 

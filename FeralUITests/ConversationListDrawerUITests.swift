@@ -1,0 +1,50 @@
+import XCTest
+
+final class ConversationListDrawerUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launch()
+    }
+
+    func testDrawerOpensAndClosesWithButtonsAndScrim() {
+        openDrawerWithButton()
+        closeDrawerWithButton()
+        openDrawerWithButton()
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+
+        assertDrawerVisible(false)
+    }
+
+    func testDrawerOpensAndClosesWithEdgeDrags() {
+        let leftEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let openingDestination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        leftEdge.press(forDuration: 0.1, thenDragTo: openingDestination)
+
+        assertDrawerVisible(true)
+        let closeEdge = app.buttons["conversationDrawer.closeEdge"]
+        closeEdge.swipeLeft()
+
+        assertDrawerVisible(false)
+    }
+
+    private func openDrawerWithButton() {
+        app.buttons["历史会话"].tap()
+        assertDrawerVisible(true)
+    }
+
+    private func closeDrawerWithButton() {
+        app.navigationBars["历史会话"].buttons["关闭历史会话"].tap()
+        assertDrawerVisible(false)
+    }
+
+    private func assertDrawerVisible(_ visible: Bool) {
+        let closeButton = app.navigationBars["历史会话"].buttons["关闭历史会话"]
+        let predicate = NSPredicate(format: "hittable == \(visible ? "true" : "false")")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: closeButton)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 2), .completed)
+    }
+}

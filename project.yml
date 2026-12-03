@@ -94,12 +94,25 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.fi2zz.feral.tests
         GENERATE_INFOPLIST_FILE: YES
 
+  FeralUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: FeralUITests
+    dependencies:
+      - target: Feral
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fi2zz.feral.uitests
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   Feral:
     build:
       targets:
         Feral: all
         FeralTests: [test]
+        FeralUITests: [test]
     run:
       config: Debug
     test:
@@ -107,3 +120,4 @@ schemes:
       gatherCoverageData: true
       targets:
         - FeralTests
+        - FeralUITests

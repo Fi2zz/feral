@@ -1,0 +1,200 @@
+import SwiftUI
+
+/// 历史会话：按最近活动倒序，点一条接着聊。空会话（开了还没说话）不会出现在这里。
+struct ConversationListDrawer: View {
+    @Binding var presented: Bool
+    let conversations: [ConversationSummary]
+    let currentID: UUID
+    let onSelect: (UUID) -> Void
+    let onDelete: (UUID) -> Void
+    let onStartNew: () -> Void
+
+    @State private var dragTranslation: CGFloat?
+
+    private static let edgeWidth = 24.0
+    private static let drawerAnimation = Animation.easeInOut(duration: 0.25)
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = min(proxy.size.width * 0.84, 360)
+            let offset = ConversationDrawerGesture.panelOffset(
+                presented: presented,
+                translation: dragTranslation ?? 0,
+                width: width
+            )
+            ZStack(alignment: .leading) {
+                scrim(offset: offset, width: width)
+                panel(width: width, offset: offset)
+                if presented {
+                    closingEdge(width: width)
+                        .offset(x: width - Self.edgeWidth + offset)
+                }
+                if !presented {
+                    openingEdge(width: width)
+                }
+            }
+            .ignoresSafeArea()
+            .animation(Self.drawerAnimation, value: presented)
+        }
+    }
+
+    private func scrim(offset: CGFloat, width: CGFloat) -> some View {
+        Color.black
+            .opacity(scrimOpacity(offset: offset, width: width))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: closeDrawer)
+            .allowsHitTesting(presented)
+            .accessibilityElement()
+            .accessibilityLabel("关闭历史会话")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHidden(!presented)
+    }
+
+    private func panel(width: CGFloat, offset: CGFloat) -> some View {
+        NavigationStack {
+            conversationList
+        }
+        .frame(width: width)
+        .frame(maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
+        .clipShape(UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 28,
+            topTrailingRadius: 28,
+            style: .continuous
+        ))
+        .offset(x: offset)
+        .allowsHitTesting(presented)
+        .accessibilityHidden(!presented)
+    }
+
+    private var conversationList: some View {
+        List {
+            if conversations.isEmpty {
+                Text("还没有会话。问一句就有了。")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(conversations) { conversation in
+                row(conversation)
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("历史会话")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: closeDrawer) {
+                    Image(systemName: "line.3.horizontal")
+                }
+                .accessibilityLabel("关闭历史会话")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    onStartNew()
+                    closeDrawer()
+                } label: {
+                    Label("新会话", systemImage: "square.and.pencil")
+                }
+            }
+        }
+    }
+
+    private func openingEdge(width: CGFloat) -> some View {
+        Color.clear
+            .frame(width: Self.edgeWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(dragGesture(width: width))
+    }
+
+    private func closingEdge(width: CGFloat) -> some View {
+        openingEdge(width: width)
+            .accessibilityElement()
+            .accessibilityIdentifier("conversationDrawer.closeEdge")
+            .accessibilityLabel("关闭历史会话")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { closeDrawer() }
+    }
+
+    private func dragGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged(updateDrag)
+            .onEnded { value in finishDrag(value, width: width) }
+    }
+
+    private func updateDrag(_ value: DragGesture.Value) {
+        guard ConversationDrawerGesture.horizontalIntent(value.translation) else { return }
+        dragTranslation = value.translation.width
+    }
+
+    private func finishDrag(_ value: DragGesture.Value, width: CGFloat) {
+        let target = ConversationDrawerGesture.presentedAfterDrag(
+            presented: presented,
+            translation: value.translation,
+            predictedTranslation: value.predictedEndTranslation,
+            width: width
+        )
+        withAnimation(Self.drawerAnimation) {
+            presented = target
+            dragTranslation = nil
+        }
+    }
+
+    private func closeDrawer() {
+        withAnimation(Self.drawerAnimation) {
+            presented = false
+            dragTranslation = nil
+        }
+    }
+
+    private func scrimOpacity(offset: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        let progress = 1 - abs(offset) / width
+        return 0.16 * min(1, max(0, progress))
+    }
+
+    private func row(_ conversation: ConversationSummary) -> some View {
+        Button {
+            onSelect(conversation.id)
+            closeDrawer()
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                titleColumn(conversation)
+                Spacer(minLength: 8)
+                trailingInfo(conversation)
+            }
+        }
+        .buttonStyle(.plain)
+        .swipeActions {
+            Button("删除", role: .destructive) {
+                onDelete(conversation.id)
+            }
+        }
+    }
+
+    private func titleColumn(_ conversation: ConversationSummary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(conversation.title)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text("\(conversation.messageCount) 条")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func trailingInfo(_ conversation: ConversationSummary) -> some View {
+        HStack(spacing: 6) {
+            Text(conversation.timeText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            if conversation.id == currentID {
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+    }
+}
