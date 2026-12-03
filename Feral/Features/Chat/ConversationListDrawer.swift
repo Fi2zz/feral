@@ -64,8 +64,14 @@ struct ConversationListDrawer: View {
                 Spacer(minLength: 8)
                 trailingInfo(conversation)
             }
+            .padding(.vertical, 10)
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+        .listRowSeparator(.hidden)
+        .listRowBackground(rowBackground(for: conversation))
         .contextMenu {
             Button(role: .destructive) {
                 onDelete(conversation.id)
@@ -75,11 +81,17 @@ struct ConversationListDrawer: View {
         }
     }
 
+    private func rowBackground(for conversation: ConversationSummary) -> some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(conversation.id == currentID ? Color.accentColor.opacity(0.12) : .clear)
+            .padding(.horizontal, 4)
+    }
+
     private func titleColumn(_ conversation: ConversationSummary) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(conversation.title)
                 .font(.body)
-                .foregroundStyle(.primary)
+                .foregroundStyle(conversation.id == currentID ? Color.accentColor : .primary)
                 .lineLimit(1)
             Text("\(conversation.messageCount) 条")
                 .font(.caption)
@@ -93,9 +105,9 @@ struct ConversationListDrawer: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
             if conversation.id == currentID {
-                Image(systemName: "checkmark")
+                Image(systemName: "ellipsis")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.secondary)
             }
         }
     }
