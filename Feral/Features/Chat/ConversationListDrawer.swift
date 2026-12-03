@@ -28,7 +28,8 @@ struct ConversationListDrawer: View {
                         Text(section.title)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .padding(.top, 8)
+                            .padding(.top, 24)
+                            .padding(.bottom, 16)
                     }
                 }
             }
@@ -74,12 +75,12 @@ struct ConversationListDrawer: View {
                 Spacer(minLength: 8)
                 trailingInfo(conversation)
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 16)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
         .listRowSeparator(.hidden)
         .listRowBackground(rowBackground(for: conversation))
         .contextMenu {
