@@ -10,6 +10,7 @@ struct ConversationListDrawer: View {
     let onStartNew: () -> Void
 
     @Environment(\.slideMenuToggle) private var slideMenuToggle
+    @State private var menuConversation: ConversationSummary?
 
     var body: some View {
         NavigationStack {
@@ -82,11 +83,7 @@ struct ConversationListDrawer: View {
         .listRowSeparator(.hidden)
         .listRowBackground(rowBackground(for: conversation))
         .contextMenu {
-            Button(role: .destructive) {
-                onDelete(conversation.id)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
+            deleteButton(for: conversation)
         }
     }
 
@@ -108,10 +105,30 @@ struct ConversationListDrawer: View {
     private func trailingInfo(_ conversation: ConversationSummary) -> some View {
         HStack(spacing: 6) {
             if conversation.id == currentID {
-                Image(systemName: "ellipsis")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                Button {
+                    menuConversation = conversation
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("会话操作")
             }
+        }
+        .popover(item: $menuConversation) { conversation in
+            deleteButton(for: conversation)
+                .padding()
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private func deleteButton(for conversation: ConversationSummary) -> some View {
+        Button(role: .destructive) {
+            onDelete(conversation.id)
+            menuConversation = nil
+        } label: {
+            Label("删除", systemImage: "trash")
         }
     }
 }

@@ -65,6 +65,16 @@ final class ConversationListDrawerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["删除"].waitForExistence(timeout: 1))
     }
 
+    func testConversationEllipsisShowsDeleteAction() throws {
+        openDrawerWithButton()
+        let actionButton = app.collectionViews.buttons["会话操作"].firstMatch
+        XCTAssertTrue(actionButton.waitForExistence(timeout: 1))
+
+        actionButton.tap()
+
+        XCTAssertTrue(app.buttons["删除"].waitForExistence(timeout: 1))
+    }
+
     private func openDrawerWithButton() {
         app.buttons["历史会话"].tap()
         assertDrawerVisible(true)
