@@ -136,7 +136,7 @@ public struct SlideMenu<Main: View, Menu: View>: View {
                     .simultaneousGesture(dragGesture(geo: geo))
             }
         }
-        .background(Color(uiColor: .systemGray5))
+        .background(Color(uiColor: .systemBackground))
         .ignoresSafeArea()
     }
 
