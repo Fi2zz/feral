@@ -15,11 +15,11 @@ struct ChatTranscript: View {
     let streamingReasoning: String
     let isSending: Bool
     let isSearching: Bool
+    let keyboardVisible: Bool
 
     @State private var follow = ScrollFollowController()
     @State private var cache = MarkdownContentCache()
     @State private var userIsScrolling = false
-    @State private var keyboardVisible = false
 
     private let bottomAnchor = "chat-bottom"
 
@@ -62,17 +62,11 @@ struct ChatTranscript: View {
                 .onReceive(NotificationCenter.default.publisher(
                     for: UIResponder.keyboardWillShowNotification
                 )) { _ in
-                    keyboardVisible = true
                     guard follow.isFollowing else { return }
                     // 等键盘把安全区撑开、布局完成后再贴底。
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         scrollToBottom(proxy, animated: false)
                     }
-                }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardWillHideNotification
-                )) { _ in
-                    keyboardVisible = false
                 }
                 .markdownImageProvider(TapToLoadImageProvider())
                 .markdownInlineImageProvider(PlaceholderInlineImageProvider())

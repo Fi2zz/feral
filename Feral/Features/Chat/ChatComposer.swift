@@ -7,6 +7,7 @@ struct ChatComposer: View {
     @Binding var text: String
     let isSending: Bool
     let isSearching: Bool
+    let keyboardVisible: Bool
     let attachments: [PendingAttachment]
     let imagesAllowed: Bool
     @Binding var deepThinking: Bool
@@ -28,10 +29,18 @@ struct ChatComposer: View {
     @State private var isEditingText = false
 
     var body: some View {
-        composerCard
-            .padding(.horizontal, 16)
-            .animation(.snappy(duration: 0.18), value: canSend)
-            .animation(.snappy(duration: 0.18), value: attachments.count)
+        VStack(spacing: 0) {
+            composerCard
+                .padding(.horizontal, 16)
+
+            if keyboardVisible {
+                Color(uiColor: .systemBackground)
+                    .frame(height: 24)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .animation(.snappy(duration: 0.18), value: canSend)
+        .animation(.snappy(duration: 0.18), value: attachments.count)
     }
 
     private var composerCard: some View {
@@ -296,22 +305,30 @@ struct ChatComposer: View {
     }
 }
 
-/// 毛玻璃加系统底色覆盖层，让后方正文只能透出模糊色块。
+/// iOS 26 使用液态玻璃；低版本用毛玻璃和系统底色覆盖层。
 private struct ComposerGlass: ViewModifier {
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius)
-
-        content
-            .background {
-                shape.fill(.regularMaterial)
-                    .overlay {
-                        shape.fill(Color(uiColor: .systemBackground).opacity(0.55))
-                    }
-            }
-            .overlay {
-                shape.strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
-            }
+        if #available(iOS 26.0, *) {
+            content.glassEffect(
+                .regular.tint(Color(uiColor: .systemBackground).opacity(0.25)),
+                in: .rect(cornerRadius: cornerRadius)
+            )
+        } else {
+            content
+                .background {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(.regularMaterial)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: cornerRadius)
+                                .fill(Color(uiColor: .systemBackground).opacity(0.55))
+                        }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(.separator.opacity(0.35), lineWidth: 0.5)
+                }
+        }
     }
 }

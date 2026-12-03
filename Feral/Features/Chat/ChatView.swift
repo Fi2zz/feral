@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftData
 import SwiftUI
@@ -25,6 +26,7 @@ struct ChatView: View {
     @State private var isPickingFiles = false
     @State private var deepThinking = ReasoningEffortStore.selected() == .max
     @State private var smartSearch = SearchSettings.enabled()
+    @State private var keyboardVisible = false
     @State var isShowingSettings = false
     @State var isShowingHistory = false
 
@@ -37,7 +39,8 @@ struct ChatView: View {
                     streamingText: store?.streamingText ?? "",
                     streamingReasoning: store?.streamingReasoning ?? "",
                     isSending: store?.isSending ?? false,
-                    isSearching: store?.isSearching ?? false
+                    isSearching: store?.isSearching ?? false,
+                    keyboardVisible: keyboardVisible
                 )
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
@@ -48,6 +51,7 @@ struct ChatView: View {
                             text: $draft,
                             isSending: store?.isSending ?? false,
                             isSearching: store?.isSearching ?? false,
+                            keyboardVisible: keyboardVisible,
                             attachments: attachments,
                             imagesAllowed: imagesAllowed,
                             deepThinking: $deepThinking,
@@ -76,6 +80,16 @@ struct ChatView: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification
+            )) { _ in
+                keyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillHideNotification
+            )) { _ in
+                keyboardVisible = false
+            }
             .navigationTitle(currentTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

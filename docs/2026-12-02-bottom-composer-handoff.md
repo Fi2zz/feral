@@ -10,7 +10,8 @@
 - `ChatView` 通过 `ChatTranscript.safeAreaInset(edge: .bottom)` 装配失败横幅与输入区，由 SwiftUI 管理滚动 inset 和键盘；输入卡片不再持有声明。
 - `ChatTranscript` 在消息列表底部覆盖 `ChatDisclaimerBar`，根据内容/生成状态与键盘通知控制显示：空会话和键盘弹起时隐藏，有历史内容且键盘收起时显示。
 - 声明使用 85% `systemBackground` 半透明背景与 14pt 顶部软边，正文可以穿入声明底部；卡片通过层级保护保持完整下缘与阴影。
-- 输入卡片统一为 `.regularMaterial` 加 55% `systemBackground` 覆盖层，保留 16pt 左右边距、30pt 圆角和柔和阴影；后方正文不可读。
+- iOS 26+ 输入卡片使用 25% 系统色 tint 的真实 `glassEffect`，低版本使用 `.regularMaterial` 加 55% 系统色覆盖；保留 16pt 左右边距、30pt 圆角和柔和阴影，后方正文以模糊色块透出。
+- 键盘可见状态由 `ChatView` 共享给消息列表和 composer；24pt 不透明底部空间只在键盘弹起时出现，收起时不占高度。
 - 最终在 42（iPhone 16）真机确认半透明透出效果；临时演示启动参数均已移除。
 
 ## 原交接记录
@@ -131,6 +132,7 @@ ChatTranscript(...)
 ## 相关文件
 
 - `Feral/Features/Chat/ChatView.swift`：ZStack、安全区、composer 高度测量
-- `Feral/Features/Chat/ChatComposer.swift`：卡片、glassEffect、声明条
+- `Feral/Features/Chat/ChatComposer.swift`：卡片、glassEffect、键盘底部空间
+- `Feral/Features/Chat/ChatDisclaimerBar.swift`：消息列表底部声明与半透明背景
 - `Feral/Features/Chat/ChatTranscript.swift`：滚动区、bottomInset、回到底部按钮
 - `docs/superpowers/specs/2026-12-02-native-chat-transcript-design.md`：整体设计（底部这段需要按本文件更新）
