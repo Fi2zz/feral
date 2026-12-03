@@ -25,10 +25,10 @@ struct ConversationListDrawer: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(.clear)
-            .listRowBackground(Color(uiColor: .systemGray5))
+            .listRowBackground(Color(uiColor: .systemBackground))
             .navigationTitle("历史会话")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color(uiColor: .systemGray5), for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -47,7 +47,7 @@ struct ConversationListDrawer: View {
                 }
             }
         }
-        .background(Color(uiColor: .systemGray5))
+        .background(Color(uiColor: .systemBackground))
     }
 
     private func closeDrawer() {
