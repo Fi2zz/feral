@@ -23,16 +23,18 @@ struct ConversationListDrawer<Content: View>: View {
                 translation: dragTranslation ?? 0,
                 width: width
             )
+            let contentOffset = ConversationDrawerGesture.contentOffset(
+                panelOffset: offset,
+                width: width
+            )
             ZStack(alignment: .leading) {
+                panel(width: width, offset: offset)
                 content()
-                    .offset(x: ConversationDrawerGesture.contentOffset(
-                        panelOffset: offset,
-                        width: width
-                    ))
+                    .offset(x: contentOffset)
                     .disabled(presented)
                     .accessibilityHidden(presented)
                 scrim(offset: offset, width: width)
-                panel(width: width, offset: offset)
+                    .offset(x: contentOffset)
                 if presented {
                     closingEdge(width: width)
                         .offset(x: width - Self.edgeWidth + offset)
