@@ -112,14 +112,13 @@ public struct SlideMenu<Main: View, Menu: View>: View {
 
                 main
                     .environment(\.slideMenuToggle, toggle)
-                    .scaleEffect(1 - progress * 0.04, anchor: .leading)
                     .background(background)
+                    .scaleEffect(1 - progress * 0.04, anchor: .leading)
                     .clipShape(shape)
                     .shadow(color: .black.opacity(progress * 0.15), radius: 12, x: -4 * sign)
                     .overlay(
                         shape
                             .stroke(borderColor.opacity((isDragging || isOpen) ? 0.2 : 0), lineWidth: borderWidth)
-                            .ignoresSafeArea()
                     )
                     .overlay(
                         resolvedOverlayColor
@@ -128,16 +127,16 @@ public struct SlideMenu<Main: View, Menu: View>: View {
                             .accessibilityIdentifier("conversationDrawer.dismissalArea")
                             .accessibilityLabel("关闭历史会话")
                             .accessibilityAddTraits(.isButton)
-                            .ignoresSafeArea()
                             .allowsHitTesting(isOpen)
                             .onTapGesture { toggle() }
                             .simultaneousGesture(dragGesture(geo: geo))
                     )
+                    .padding(.vertical, progress * 16)
                     .offset(x: clamped * sign)
                     .simultaneousGesture(dragGesture(geo: geo))
             }
         }
-        .background(background)
+        .background(Color(uiColor: .systemGray5))
         .ignoresSafeArea()
     }
 
