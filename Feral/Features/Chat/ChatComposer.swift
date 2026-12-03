@@ -7,7 +7,6 @@ struct ChatComposer: View {
     @Binding var text: String
     let isSending: Bool
     let isSearching: Bool
-    let conversationEmpty: Bool
     let attachments: [PendingAttachment]
     let imagesAllowed: Bool
     @Binding var deepThinking: Bool
@@ -29,51 +28,10 @@ struct ChatComposer: View {
     @State private var isEditingText = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            composerCard
-                .padding(.horizontal, 16)
-
-            if disclaimerVisible {
-                disclaimerBar
-            }
-        }
-        .ignoresSafeArea(.container, edges: disclaimerVisible ? .bottom : [])
-        .animation(.snappy(duration: 0.18), value: canSend)
-        .animation(.snappy(duration: 0.18), value: attachments.count)
-    }
-
-    private var disclaimerVisible: Bool {
-        !conversationEmpty && !focused
-    }
-
-    /// 底部免责声明条：白底、顶部用渐变软化边缘，铺到屏幕最底。
-    private var disclaimerBar: some View {
-        let background = Color(uiColor: .systemBackground)
-
-        return Text("回答由 AI 生成，仅供参考")
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 6)
-            .padding(.bottom, 18)
-            .background {
-                Rectangle()
-                    .fill(.regularMaterial)
-                    .overlay { background.opacity(0.55) }
-            }
-            .overlay(alignment: .top) {
-                LinearGradient(
-                    stops: [
-                        .init(color: background.opacity(0), location: 0),
-                        .init(color: background, location: 0.35),
-                        .init(color: background, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 14)
-                .offset(y: -14)
-            }
+        composerCard
+            .padding(.horizontal, 16)
+            .animation(.snappy(duration: 0.18), value: canSend)
+            .animation(.snappy(duration: 0.18), value: attachments.count)
     }
 
     private var composerCard: some View {

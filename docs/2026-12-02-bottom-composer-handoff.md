@@ -7,11 +7,11 @@
 
 ## 修复结果
 
-- `ChatView` 改用 `ChatTranscript.safeAreaInset(edge: .bottom)` 装配失败横幅与输入区；inset 根容器只忽略 `.container` 底部安全区，由 SwiftUI 管理滚动 inset 和键盘。
-- 删除 `ComposerHeightKey`、手工 `bottomInset`、窗口 `safeAreaInsets` 读取及声明的 focus 条件间距；声明使用 6pt 顶部、18pt 底部间距，实底与 14pt 快速软边覆盖到屏幕底。
+- `ChatView` 通过 `ChatTranscript.safeAreaInset(edge: .bottom)` 装配失败横幅与输入区，由 SwiftUI 管理滚动 inset 和键盘；输入卡片不再持有声明。
+- `ChatTranscript` 在消息列表底部覆盖 `ChatDisclaimerBar`，根据内容/生成状态与键盘通知控制显示：空会话和键盘弹起时隐藏，有历史内容且键盘收起时显示。
+- 声明使用 85% `systemBackground` 半透明背景与 14pt 顶部软边，正文可以穿入声明底部；卡片通过层级保护保持完整下缘与阴影。
 - 输入卡片统一为 `.regularMaterial` 加 55% `systemBackground` 覆盖层，保留 16pt 左右边距、30pt 圆角和柔和阴影；后方正文不可读。
-- 真实模拟器截图覆盖：长消息穿过卡片与底部、滚到底、浅色/深色、键盘弹起、回到底部按钮、Safari 后台切换后恢复。
-- 最终代码移除所有临时演示启动参数；`make test` 与 `make test-llm` 均为 151 个用例、27 个套件全绿。
+- 最终在 42（iPhone 16）真机确认半透明透出效果；临时演示启动参数均已移除。
 
 ## 原交接记录
 

@@ -48,7 +48,6 @@ struct ChatView: View {
                             text: $draft,
                             isSending: store?.isSending ?? false,
                             isSearching: store?.isSearching ?? false,
-                            conversationEmpty: store?.conversationIsEmpty ?? true,
                             attachments: attachments,
                             imagesAllowed: imagesAllowed,
                             deepThinking: $deepThinking,

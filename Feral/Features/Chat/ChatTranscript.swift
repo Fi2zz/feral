@@ -19,6 +19,7 @@ struct ChatTranscript: View {
     @State private var follow = ScrollFollowController()
     @State private var cache = MarkdownContentCache()
     @State private var userIsScrolling = false
+    @State private var keyboardVisible = false
 
     private let bottomAnchor = "chat-bottom"
 
@@ -61,11 +62,17 @@ struct ChatTranscript: View {
                 .onReceive(NotificationCenter.default.publisher(
                     for: UIResponder.keyboardWillShowNotification
                 )) { _ in
+                    keyboardVisible = true
                     guard follow.isFollowing else { return }
                     // 等键盘把安全区撑开、布局完成后再贴底。
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         scrollToBottom(proxy, animated: false)
                     }
+                }
+                .onReceive(NotificationCenter.default.publisher(
+                    for: UIResponder.keyboardWillHideNotification
+                )) { _ in
+                    keyboardVisible = false
                 }
                 .markdownImageProvider(TapToLoadImageProvider())
                 .markdownInlineImageProvider(PlaceholderInlineImageProvider())
@@ -87,6 +94,11 @@ struct ChatTranscript: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     jumpToBottomButton(proxy)
+                }
+                .overlay(alignment: .bottom) {
+                    if disclaimerVisible {
+                        ChatDisclaimerBar()
+                    }
                 }
                 .onAppear {
                     settleToBottom(proxy)
@@ -113,6 +125,14 @@ struct ChatTranscript: View {
                 }
             }
         }
+    }
+
+    private var disclaimerVisible: Bool {
+        contentPresent && !keyboardVisible
+    }
+
+    private var contentPresent: Bool {
+        !messages.isEmpty || isSending
     }
 
     // MARK: - 消息
