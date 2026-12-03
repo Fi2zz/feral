@@ -22,6 +22,12 @@ struct ConversationSummary: Identifiable, Equatable {
     }()
 }
 
+struct ConversationSection: Identifiable, Equatable {
+    let title: String
+    let conversations: [ConversationSummary]
+    var id: String { title }
+}
+
 /// 会话从消息里推导，不另建一张表——省掉「会话表与消息不同步」这类问题。
 ///
 /// 空会话（开了还没说话）不会出现在列表里：它没有消息，也就没什么可显示的。
@@ -40,6 +46,38 @@ enum ConversationLog {
             )
         }
         return Array(summaries.sorted { $0.lastActiveAt > $1.lastActiveAt }.prefix(limit))
+    }
+
+    static func sections(
+        from summaries: [ConversationSummary],
+        now: Date = .init(),
+        calendar: Calendar = .current
+    ) -> [ConversationSection] {
+        let todayStart = calendar.startOfDay(for: now)
+        let yesterdayStart = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+        let recentStart = calendar.date(byAdding: .day, value: -7, to: todayStart) ?? todayStart
+        let today = summaries.filter { calendar.isDate($0.lastActiveAt, inSameDayAs: now) }
+        let yesterday = summaries.filter { $0.lastActiveAt >= yesterdayStart && $0.lastActiveAt < todayStart }
+        let recent = summaries.filter { $0.lastActiveAt >= recentStart && $0.lastActiveAt < yesterdayStart }
+        let older = summaries.filter { $0.lastActiveAt < recentStart }
+        let monthGroups = Dictionary(grouping: older) { monthStart(for: $0.lastActiveAt, calendar: calendar) }
+        let monthSections = monthGroups.keys.sorted(by: >).map {
+            makeSection(DateFormat.monthTitleText($0), monthGroups[$0] ?? [])
+        }
+        return ([
+            makeSection("今天", today),
+            makeSection("昨天", yesterday),
+            makeSection("7 天内", recent),
+        ] + monthSections).filter { !$0.conversations.isEmpty }
+    }
+
+    private static func makeSection(_ title: String, _ conversations: [ConversationSummary]) -> ConversationSection {
+        ConversationSection(title: title, conversations: conversations)
+    }
+
+    private static func monthStart(for date: Date, calendar: Calendar) -> Date {
+        let components = calendar.dateComponents([.year, .month], from: date)
+        return calendar.date(from: components) ?? date
     }
 
     static func messages(_ all: [KimiChatMessage], in conversationID: UUID) -> [KimiChatMessage] {

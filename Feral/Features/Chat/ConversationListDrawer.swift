@@ -18,8 +18,17 @@ struct ConversationListDrawer: View {
                     Text("还没有会话。问一句就有了。")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(conversations) { conversation in
-                    row(conversation)
+                ForEach(ConversationLog.sections(from: conversations)) { section in
+                    Section {
+                        ForEach(section.conversations) { conversation in
+                            row(conversation)
+                        }
+                    } header: {
+                        Text(section.title)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 8)
+                    }
                 }
             }
             .listStyle(.plain)

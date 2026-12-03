@@ -251,6 +251,45 @@ struct ConversationLogTests {
     @Test("空输入不出列表")
     func emptyInput() {
         #expect(ConversationLog.summaries(from: []).isEmpty)
+        #expect(ConversationLog.sections(from: []).isEmpty)
+    }
+
+    @Test("按今天昨天近七天和月份分组")
+    func groupsByRelativeDayAndMonth() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+        let now = try #require(calendar.date(from: DateComponents(
+            timeZone: calendar.timeZone,
+            year: 2026,
+            month: 12,
+            day: 3,
+            hour: 12
+        )))
+        let today = UUID()
+        let yesterday = UUID()
+        let recent = UUID()
+        let november = UUID()
+        let lastYear = UUID()
+        let messages = [
+            message(.user, "今天", today, at: now.timeIntervalSince1970),
+            message(.user, "昨天", yesterday, at: now.addingTimeInterval(-86_400).timeIntervalSince1970),
+            message(.user, "近七天", recent, at: now.addingTimeInterval(-3 * 86_400).timeIntervalSince1970),
+            message(.user, "十一月", november, at: now.addingTimeInterval(-20 * 86_400).timeIntervalSince1970),
+            message(.user, "去年", lastYear, at: now.addingTimeInterval(-350 * 86_400).timeIntervalSince1970),
+        ]
+
+        let sections = ConversationLog.sections(
+            from: ConversationLog.summaries(from: messages),
+            now: now,
+            calendar: calendar
+        )
+
+        #expect(sections.map(\.title) == ["今天", "昨天", "7 天内", "2026年11月", "2025年12月"])
+        #expect(sections[0].conversations.map(\.id) == [today])
+        #expect(sections[1].conversations.map(\.id) == [yesterday])
+        #expect(sections[2].conversations.map(\.id) == [recent])
+        #expect(sections[3].conversations.map(\.id) == [november])
+        #expect(sections[4].conversations.map(\.id) == [lastYear])
     }
 
     private func message(
