@@ -36,7 +36,7 @@ struct ConversationListDrawer<Content: View>: View {
                     .shadow(color: .black.opacity(cornerRadius > 0 ? 0.12 : 0), radius: 16, x: -4)
                     .allowsHitTesting(!presented)
                     .accessibilityHidden(presented)
-                dismissalArea()
+                dismissalArea(width: width)
                     .scaleEffect(scale, anchor: .leading)
                     .offset(x: contentOffset)
                     .clipShape(makeWindowCorners(radius: cornerRadius))
@@ -52,12 +52,14 @@ struct ConversationListDrawer<Content: View>: View {
             .animation(Self.drawerAnimation, value: presented)
         }
     }
-    private func dismissalArea() -> some View {
+    private func dismissalArea(width: CGFloat) -> some View {
         Color.clear
             .contentShape(Rectangle())
             .onTapGesture(perform: closeDrawer)
+            .gesture(dragGesture(width: width))
             .allowsHitTesting(presented)
             .accessibilityElement()
+            .accessibilityIdentifier("conversationDrawer.dismissalArea")
             .accessibilityLabel("关闭历史会话")
             .accessibilityAddTraits(.isButton)
             .accessibilityHidden(!presented)

@@ -31,6 +31,14 @@ final class ConversationListDrawerUITests: XCTestCase {
         assertDrawerVisible(false)
     }
 
+    func testDrawerClosesWhenChatContentSwipedLeft() {
+        openDrawerWithButton()
+
+        app.buttons["conversationDrawer.dismissalArea"].swipeLeft()
+
+        assertDrawerVisible(false)
+    }
+
     private func openDrawerWithButton() {
         app.buttons["历史会话"].tap()
         assertDrawerVisible(true)
