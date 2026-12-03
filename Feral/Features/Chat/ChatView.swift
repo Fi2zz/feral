@@ -1,5 +1,6 @@
 import Combine
 import PhotosUI
+import SlideMenu
 import SwiftData
 import SwiftUI
 import UIKit
@@ -28,18 +29,24 @@ struct ChatView: View {
     @State private var smartSearch = SearchSettings.enabled()
     @State private var keyboardVisible = false
     @State var isShowingSettings = false
-    @State var isShowingHistory = false
 
     var body: some View {
-        ConversationListDrawer(
-            presented: $isShowingHistory,
-            conversations: store?.conversations ?? [],
-            currentID: store?.conversationID ?? Self.placeholderConversationID,
-            onSelect: { store?.switchTo($0) },
-            onDelete: { store?.deleteConversation($0) },
-            onStartNew: { startNewConversation() }
-        ) {
-            chatContent
+        GeometryReader { proxy in
+            SlideMenu(direction: .left, edgeZoneWidth: 24) {
+                chatContent
+            } menu: {
+                ConversationListDrawer(
+                    conversations: store?.conversations ?? [],
+                    currentID: store?.conversationID ?? Self.placeholderConversationID,
+                    onSelect: { store?.switchTo($0) },
+                    onDelete: { store?.deleteConversation($0) },
+                    onStartNew: { startNewConversation() }
+                )
+            }
+            .slideMenuWidth(proxy.size.width * 0.85)
+            .slideMenuBackground(Color(uiColor: .systemBackground))
+            .slideMenuOverlayOpacity(0.6)
+            .slideMenuBorderWidth(0)
         }
     }
 

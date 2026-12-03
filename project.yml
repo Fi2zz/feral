@@ -34,6 +34,8 @@ packages:
     # 代码块高亮；highlight.js 跑在 JavaScriptCore 里。
     url: ssh://git@github.com/raspu/Highlightr.git
     exactVersion: "2.3.0"
+  SlideMenu:
+    path: third_party/SlideMenu
 
 targets:
   Feral:
@@ -55,6 +57,8 @@ targets:
         product: MarkdownUI
       - package: Highlightr
         product: Highlightr
+      - package: SlideMenu
+        product: SlideMenu
     info:
       path: Feral/Resources/Info.plist
       properties:

@@ -1,13 +1,12 @@
+import SlideMenu
 import SwiftUI
 
 /// 对话页工具栏：历史会话 / 新会话 / API Key 设置。Swift 的 private 只到文件边界，
-/// 移到扩展文件后被访问的成员（store、isShowingHistory、isShowingSettings、startNewConversation）降为 internal。
+/// 移到扩展文件后被访问的成员（store、isShowingSettings、startNewConversation）降为 internal。
 extension ChatView {
     /// 左侧菜单按钮。外框交给系统工具栏，自己不再描边，避免叠成双框。
     var historyButton: some View {
-        Button {
-            isShowingHistory = true
-        } label: {
+        SlideMenuButton {
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 17, weight: .medium))
         }

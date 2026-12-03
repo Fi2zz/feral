@@ -25,8 +25,11 @@ final class ConversationListDrawerUITests: XCTestCase {
         leftEdge.press(forDuration: 0.1, thenDragTo: openingDestination)
 
         assertDrawerVisible(true)
-        let closeEdge = app.buttons["conversationDrawer.closeEdge"]
-        closeEdge.swipeLeft()
+        let dismissalArea = app.buttons["conversationDrawer.dismissalArea"]
+        dismissalArea.press(
+            forDuration: 0.1,
+            thenDragTo: app
+        )
 
         assertDrawerVisible(false)
     }
@@ -34,7 +37,10 @@ final class ConversationListDrawerUITests: XCTestCase {
     func testDrawerClosesWhenChatContentSwipedLeft() {
         openDrawerWithButton()
 
-        app.buttons["conversationDrawer.dismissalArea"].swipeLeft()
+        app.buttons["conversationDrawer.dismissalArea"].press(
+            forDuration: 0.1,
+            thenDragTo: app
+        )
 
         assertDrawerVisible(false)
     }
