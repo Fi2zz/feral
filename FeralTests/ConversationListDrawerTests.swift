@@ -63,6 +63,22 @@ struct ConversationListDrawerTests {
         ) == 320)
     }
 
+    @Test("聊天页打开时同步缩小到百分之九十六")
+    func contentScalesWithDrawerProgress() {
+        #expect(ConversationDrawerGesture.contentScale(
+            contentOffset: 0,
+            width: 320
+        ) == 1)
+        #expect(ConversationDrawerGesture.contentScale(
+            contentOffset: 160,
+            width: 320
+        ) == 0.98)
+        #expect(ConversationDrawerGesture.contentScale(
+            contentOffset: 320,
+            width: 320
+        ) == 0.96)
+    }
+
     @Test("打开使用预测位置的百分之三十五阈值")
     func openingCompletionThreshold() {
         #expect(!ConversationDrawerGesture.presentedAfterDrag(

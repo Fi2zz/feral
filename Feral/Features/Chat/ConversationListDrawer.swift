@@ -26,15 +26,18 @@ struct ConversationListDrawer<Content: View>: View {
                 width: width
             )
             let cornerRadius = contentOffset > 0 ? CGFloat(28) : 0
+            let scale = ConversationDrawerGesture.contentScale(contentOffset: contentOffset, width: width)
             ZStack(alignment: .leading) {
                 panel(width: width)
                 content()
+                    .scaleEffect(scale, anchor: .leading)
                     .offset(x: contentOffset)
                     .clipShape(makeWindowCorners(radius: cornerRadius))
                     .shadow(color: .black.opacity(cornerRadius > 0 ? 0.12 : 0), radius: 16, x: -4)
-                    .disabled(presented)
+                    .allowsHitTesting(!presented)
                     .accessibilityHidden(presented)
-                scrim(offset: offset, width: width)
+                dismissalArea()
+                    .scaleEffect(scale, anchor: .leading)
                     .offset(x: contentOffset)
                     .clipShape(makeWindowCorners(radius: cornerRadius))
                 if presented {
@@ -49,9 +52,8 @@ struct ConversationListDrawer<Content: View>: View {
             .animation(Self.drawerAnimation, value: presented)
         }
     }
-    private func scrim(offset: CGFloat, width: CGFloat) -> some View {
-        Color.black
-            .opacity(scrimOpacity(offset: offset, width: width))
+    private func dismissalArea() -> some View {
+        Color.clear
             .contentShape(Rectangle())
             .onTapGesture(perform: closeDrawer)
             .allowsHitTesting(presented)
@@ -66,7 +68,7 @@ struct ConversationListDrawer<Content: View>: View {
         }
         .frame(width: width)
         .frame(maxHeight: .infinity)
-        .background(Color(uiColor: .systemBackground))
+        .background(Color(uiColor: .secondarySystemBackground))
         .allowsHitTesting(presented)
         .accessibilityHidden(!presented)
     }
@@ -150,11 +152,6 @@ struct ConversationListDrawer<Content: View>: View {
             presented = false
             dragTranslation = nil
         }
-    }
-    private func scrimOpacity(offset: CGFloat, width: CGFloat) -> Double {
-        guard width > 0 else { return 0 }
-        let progress = 1 - abs(offset) / width
-        return 0.16 * min(1, max(0, progress))
     }
     private func row(_ conversation: ConversationSummary) -> some View {
         Button {

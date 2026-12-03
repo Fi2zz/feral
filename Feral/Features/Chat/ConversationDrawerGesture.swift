@@ -12,6 +12,12 @@ enum ConversationDrawerGesture {
         width + panelOffset
     }
 
+    static func contentScale(contentOffset: CGFloat, width: CGFloat) -> CGFloat {
+        guard width > 0 else { return 1 }
+        let progress = min(1, max(0, contentOffset / width))
+        return 1 - progress * 0.04
+    }
+
     static func presentedAfterDrag(
         presented: Bool,
         translation: CGSize,
