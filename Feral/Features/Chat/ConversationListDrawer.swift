@@ -66,9 +66,11 @@ struct ConversationListDrawer: View {
             }
         }
         .buttonStyle(.plain)
-        .swipeActions {
-            Button("删除", role: .destructive) {
+        .contextMenu {
+            Button(role: .destructive) {
                 onDelete(conversation.id)
+            } label: {
+                Label("删除", systemImage: "trash")
             }
         }
     }

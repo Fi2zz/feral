@@ -45,6 +45,26 @@ final class ConversationListDrawerUITests: XCTestCase {
         assertDrawerVisible(false)
     }
 
+    func testDrawerClosesWhenMenuSwipedLeft() {
+        openDrawerWithButton()
+
+        app.collectionViews.firstMatch.swipeLeft()
+
+        assertDrawerVisible(false)
+    }
+
+    func testConversationLongPressShowsDeleteAction() throws {
+        openDrawerWithButton()
+        let emptyState = app.staticTexts["还没有会话。问一句就有了。"]
+        guard !emptyState.exists else { throw XCTSkip("需要至少一条历史会话") }
+        let firstRow = app.collectionViews.buttons.firstMatch
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 1))
+
+        firstRow.press(forDuration: 1)
+
+        XCTAssertTrue(app.buttons["删除"].waitForExistence(timeout: 1))
+    }
+
     private func openDrawerWithButton() {
         app.buttons["历史会话"].tap()
         assertDrawerVisible(true)

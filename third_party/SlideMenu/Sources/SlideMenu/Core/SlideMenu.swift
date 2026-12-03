@@ -109,6 +109,7 @@ public struct SlideMenu<Main: View, Menu: View>: View {
                     .environment(\.slideMenuToggle, toggle)
                     .opacity(progress)
                     .frame(width: menuWidth)
+                    .simultaneousGesture(dragGesture(geo: geo))
 
                 main
                     .environment(\.slideMenuToggle, toggle)
