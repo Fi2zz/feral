@@ -7,6 +7,7 @@ struct ChatComposer: View {
     @Binding var text: String
     let isSending: Bool
     let isSearching: Bool
+    let conversationEmpty: Bool
     let attachments: [PendingAttachment]
     let imagesAllowed: Bool
     @Binding var deepThinking: Bool
@@ -32,10 +33,17 @@ struct ChatComposer: View {
             composerCard
                 .padding(.horizontal, 16)
 
-            disclaimerBar
+            if disclaimerVisible {
+                disclaimerBar
+            }
         }
+        .ignoresSafeArea(.container, edges: disclaimerVisible ? .bottom : [])
         .animation(.snappy(duration: 0.18), value: canSend)
         .animation(.snappy(duration: 0.18), value: attachments.count)
+    }
+
+    private var disclaimerVisible: Bool {
+        !conversationEmpty && !focused
     }
 
     /// 底部免责声明条：白底、顶部用渐变软化边缘，铺到屏幕最底。
@@ -48,7 +56,11 @@ struct ChatComposer: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 6)
             .padding(.bottom, 18)
-            .background(background)
+            .background {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .overlay { background.opacity(0.55) }
+            }
             .overlay(alignment: .top) {
                 LinearGradient(
                     stops: [
@@ -75,6 +87,7 @@ struct ChatComposer: View {
         .padding(16)
         .modifier(ComposerGlass(cornerRadius: Self.cornerRadius))
         .shadow(color: .black.opacity(0.07), radius: 18, y: 6)
+        .zIndex(1)
     }
 
     // MARK: - 文本
