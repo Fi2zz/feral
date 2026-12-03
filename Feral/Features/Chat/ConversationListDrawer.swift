@@ -107,9 +107,6 @@ struct ConversationListDrawer: View {
 
     private func trailingInfo(_ conversation: ConversationSummary) -> some View {
         HStack(spacing: 6) {
-            Text(conversation.timeText)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
             if conversation.id == currentID {
                 Image(systemName: "ellipsis")
                     .font(.caption.weight(.semibold))
