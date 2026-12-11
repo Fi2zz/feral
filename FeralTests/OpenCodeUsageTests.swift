@@ -505,4 +505,38 @@ struct OpenCodeUsageTests {
         #expect(state.phase == .loading)
         #expect(state.refreshError == nil)
     }
+
+    @Test("OpenCode 订阅额度映射成通用窗口")
+    func subscriptionSourceMapsWindows() async throws {
+        MockUsageURLProtocol.respond(status: 200, body: fullUsageBody)
+        let source = OpenCodeSubscriptionSource(
+            client: OpenCodeUsageClient(
+                session: mockUsageSession(),
+                credential: { "sk-test" }
+            )
+        )
+
+        let availability = try await source.loadSubscriptionUsage()
+
+        guard case .available(let snapshot) = availability else {
+            Issue.record("应当有额度")
+            return
+        }
+        #expect(snapshot.windows.map(\.title) == ["5 小时", "本周", "本月"])
+        #expect(snapshot.windows[0].usedFraction == 0.05)
+        #expect(snapshot.windows[0].status == "ok")
+        #expect(snapshot.windows[0].resetsAt != nil)
+    }
+
+    @Test("OpenCode 未登录映射为 unavailable")
+    func subscriptionSourceUnavailable() async throws {
+        let source = OpenCodeSubscriptionSource(
+            client: OpenCodeUsageClient(
+                session: mockUsageSession(),
+                credential: { nil }
+            )
+        )
+
+        #expect(try await source.loadSubscriptionUsage() == .unavailable)
+    }
 }

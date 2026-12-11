@@ -1,66 +1,7 @@
 import SwiftUI
 
-/// 设置页「用量」区的加载状态。抽出来是为了让失败保留旧数据、未登录清空等行为可单测。
-struct OpenCodeLoadState<Value: Equatable>: Equatable {
-    enum Phase: Equatable {
-        case loading
-        case loaded(Value)
-        case unavailable
-        case failed(String)
-    }
-
-    private(set) var phase: Phase = .loading
-    private(set) var isRefreshing = false
-    private(set) var refreshError: String?
-    private var refreshID: UUID?
-
-    mutating func reset() {
-        phase = .loading
-        refreshError = nil
-        isRefreshing = false
-        refreshID = nil
-    }
-
-    mutating func beginRefresh(replacing: Bool = false) -> UUID? {
-        guard replacing || !isRefreshing else { return nil }
-        let id = UUID()
-        refreshID = id
-        isRefreshing = true
-        return id
-    }
-
-    func isCurrent(_ id: UUID) -> Bool {
-        refreshID == id
-    }
-
-    mutating func endRefresh(_ id: UUID) {
-        guard refreshID == id else { return }
-        refreshID = nil
-        isRefreshing = false
-    }
-
-    mutating func succeed(_ value: Value) {
-        phase = .loaded(value)
-        refreshError = nil
-    }
-
-    mutating func fail(_ message: String) {
-        switch phase {
-        case .loaded:
-            refreshError = message
-        default:
-            phase = .failed(message)
-        }
-    }
-
-    mutating func markUnavailable() {
-        phase = .unavailable
-        refreshError = nil
-    }
-}
-
-typealias OpenCodeUsageLoadState = OpenCodeLoadState<OpenCodeUsage>
-typealias OpenCodeModelUsageLoadState = OpenCodeLoadState<[OpenCodeModelUsage]>
+typealias OpenCodeUsageLoadState = UsageLoadState<OpenCodeUsage>
+typealias OpenCodeModelUsageLoadState = UsageLoadState<[OpenCodeModelUsage]>
 
 /// OpenCode Go 用量。上下两个可折叠区：订阅额度和按模型用量。
 struct OpenCodeUsageSection: View {
@@ -69,7 +10,6 @@ struct OpenCodeUsageSection: View {
 
     private let client = OpenCodeUsageClient()
 
-    @State private var subscription = OpenCodeUsageLoadState()
     @State private var models = OpenCodeModelUsageLoadState()
 
     @State private var modelRangeMode: ModelRangeMode = .today
@@ -85,25 +25,17 @@ struct OpenCodeUsageSection: View {
 
     var body: some View {
         Group {
-            subscriptionSection
+            SubscriptionUsageSection(
+                title: "订阅用量",
+                footer: "OpenCode Go 订阅额度，数据来自服务端。",
+                reloadToken: reloadToken,
+                source: OpenCodeSubscriptionSource()
+            )
             modelsSection
         }
         .task(id: reloadToken) {
-            subscription.reset()
             models.reset()
-            await refreshAll()
-        }
-    }
-
-    private var subscriptionSection: some View {
-        Section {
-            subscriptionContent
-        } header: {
-            sectionLabel("订阅用量", state: subscription) {
-                await loadSubscription()
-            }
-        } footer: {
-            Text("OpenCode Go 订阅额度，数据来自服务端。")
+            await loadModels()
         }
     }
 
@@ -121,104 +53,15 @@ struct OpenCodeUsageSection: View {
 
     private func sectionLabel<Value: Equatable>(
         _ title: String,
-        state: OpenCodeLoadState<Value>,
+        state: UsageLoadState<Value>,
         refresh: @escaping () async -> Void
     ) -> some View {
         HStack {
             Text(title)
             Spacer()
             if case .loaded = state.phase {
-                refreshButton(isRefreshing: state.isRefreshing, action: refresh)
+                UsageRefreshButton(isRefreshing: state.isRefreshing, action: refresh)
             }
-        }
-    }
-
-    // MARK: - 订阅额度
-
-    @ViewBuilder
-    private var subscriptionContent: some View {
-        switch subscription.phase {
-        case .loading:
-            loadingRow("正在读取用量…")
-        case .unavailable:
-            VStack(alignment: .leading, spacing: 8) {
-                Text(OpenCodeUsageError.notSignedIn.localizedDescription)
-                    .foregroundStyle(.secondary)
-                retryButton(isRefreshing: subscription.isRefreshing) {
-                    await loadSubscription()
-                }
-            }
-        case .failed(let message):
-            errorRow(message, isRefreshing: subscription.isRefreshing) {
-                await loadSubscription()
-            }
-        case .loaded(let usage):
-            let rows = rows(for: usage)
-            if rows.isEmpty {
-                Text("服务端没有返回可显示的额度。")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(rows) { row in
-                    usageRow(title: row.title, window: row.window)
-                }
-            }
-            if let refreshError = subscription.refreshError {
-                errorRow(refreshError, isRefreshing: subscription.isRefreshing) {
-                    await loadSubscription()
-                }
-            }
-        }
-    }
-
-    private struct Row: Identifiable {
-        let title: String
-        let window: OpenCodeUsage.Window
-        var id: String { title }
-    }
-
-    private func rows(for usage: OpenCodeUsage) -> [Row] {
-        let candidates: [(String, OpenCodeUsage.Window?)] = [
-            ("5 小时", usage.rolling),
-            ("本周", usage.weekly),
-            ("本月", usage.monthly),
-        ]
-        return candidates.compactMap { title, window in
-            window.map { Row(title: title, window: $0) }
-        }
-    }
-
-    private func usageRow(title: String, window: OpenCodeUsage.Window) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text("\(Int(window.clampedPercent.rounded()))%")
-                    .monospacedDigit()
-                    .foregroundStyle(tint(for: window))
-            }
-            ProgressView(value: window.fraction)
-                .tint(tint(for: window))
-            HStack(spacing: 6) {
-                if let resetsAt = window.resetsAt {
-                    Text("\(DateFormat.shortDateTimeText(resetsAt)) 重置")
-                }
-                if window.status != "ok" {
-                    Text(window.status)
-                        .foregroundStyle(.orange)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func tint(for window: OpenCodeUsage.Window) -> Color {
-        if window.status != "ok" { return .orange }
-        switch window.clampedPercent {
-        case ..<70: return .green
-        case ..<90: return .orange
-        default: return .red
         }
     }
 
@@ -278,17 +121,17 @@ struct OpenCodeUsageSection: View {
 
         switch models.phase {
         case .loading:
-            loadingRow("正在读取模型用量…")
+            UsageLoadingRow(title: "正在读取模型用量…")
         case .unavailable:
             VStack(alignment: .leading, spacing: 8) {
                 Text(OpenCodeUsageError.notSignedIn.localizedDescription)
                     .foregroundStyle(.secondary)
-                retryButton(isRefreshing: models.isRefreshing) {
+                UsageRetryButton(isRefreshing: models.isRefreshing) {
                     await loadModels()
                 }
             }
         case .failed(let message):
-            errorRow(message, isRefreshing: models.isRefreshing) {
+            UsageErrorRow(message: message, isRefreshing: models.isRefreshing) {
                 await loadModels()
             }
         case .loaded(let usages):
@@ -301,7 +144,7 @@ struct OpenCodeUsageSection: View {
                 }
             }
             if let refreshError = models.refreshError {
-                errorRow(refreshError, isRefreshing: models.isRefreshing) {
+                UsageErrorRow(message: refreshError, isRefreshing: models.isRefreshing) {
                     await loadModels()
                 }
             }
@@ -479,69 +322,7 @@ struct OpenCodeUsageSection: View {
         count.formatted()
     }
 
-    // MARK: - 通用
-
-    private func loadingRow(_ title: String) -> some View {
-        HStack(spacing: 8) {
-            ProgressView()
-            Text(title)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func errorRow(
-        _ message: String,
-        isRefreshing: Bool,
-        retry: @escaping () async -> Void
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.red)
-            retryButton(isRefreshing: isRefreshing, action: retry)
-        }
-    }
-
-    private func refreshButton(
-        isRefreshing: Bool,
-        action: @escaping () async -> Void
-    ) -> some View {
-        Button(isRefreshing ? "刷新中…" : "刷新") {
-            Task { await action() }
-        }
-        .font(.caption)
-        .buttonStyle(.borderless)
-        .disabled(isRefreshing)
-    }
-
-    private func retryButton(
-        isRefreshing: Bool,
-        action: @escaping () async -> Void
-    ) -> some View {
-        Button(isRefreshing ? "重试中…" : "重试") {
-            Task { await action() }
-        }
-        .disabled(isRefreshing)
-    }
-
-    private func refreshAll() async {
-        async let subscriptionLoad: Void = loadSubscription()
-        async let modelsLoad: Void = loadModels()
-        _ = await (subscriptionLoad, modelsLoad)
-    }
-
-    private func loadSubscription() async {
-        guard let refreshID = subscription.beginRefresh() else { return }
-        defer { subscription.endRefresh(refreshID) }
-
-        do {
-            subscription.succeed(try await client.fetch())
-        } catch OpenCodeUsageError.notSignedIn {
-            subscription.markUnavailable()
-        } catch {
-            subscription.fail(error.localizedDescription)
-        }
-    }
+    // MARK: - 模型用量加载
 
     private func loadModels() async {
         guard let refreshID = models.beginRefresh(replacing: true) else { return }
