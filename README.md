@@ -219,12 +219,16 @@ Feral/
 ├── Core/
 │   ├── Models/     SwiftData 模型与容器工厂（KimiChatMessage / ChatAttachment）
 │   ├── Attachments/ 文本文件读取、图片压缩、附件落库
-│   ├── Chat/       system prompt、会话分组与当前会话记录
+│   ├── Chat/       system prompt、会话记录与聊天共用展示组件
+│   ├── Composer/   输入条、编辑器与模型选择
 │   ├── Search/     Exa / Parallel MCP 客户端、搜索 Key、开关与结果格式化
-│   ├── Voice/      DeepSeek ASR/TTS 共用 Key、录音、播报状态机与播放适配（Tts/）
+│   ├── Voice/      DeepSeek ASR/TTS 共用 Key、录音、播报状态机、播放适配与语音面板
 │   ├── Runtime/    Swiftus 上下文树 + 钥匙串凭据：FeralRuntime / RuntimeStore
-│   └── Support/    日期格式化
-├── Features/Chat/  对话界面：聊天流、输入条、设置、历史会话、搜索 Key
+│   └── Support/    日期格式化与跨页面共享 UI 基础件
+├── Features/
+│   ├── Chat/       对话界面：聊天流、输入框、历史会话
+│   ├── Setting/    设置页：账号、密钥、用量与存储清理
+│   └── Remote/     远程电脑会话与控制
 └── Resources/      Assets.xcassets、Info.plist（由 xcodegen 生成）
 FeralTests/         swift-testing 用例
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）

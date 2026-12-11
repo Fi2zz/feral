@@ -39,10 +39,9 @@ struct KimiSubscriptionSource: SubscriptionUsageSource {
 
 struct KimiUsageSection: View {
     var reloadToken: Int = 0
-
     var body: some View {
         SubscriptionUsageSection(
-            title: "Kimi Code 用量",
+            title: "用量",
             footer: "Kimi Code 订阅额度，数据来自服务端。",
             reloadToken: reloadToken,
             source: KimiSubscriptionSource()

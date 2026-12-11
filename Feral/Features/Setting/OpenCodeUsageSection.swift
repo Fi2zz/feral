@@ -61,28 +61,8 @@ struct OpenCodeUsageSection: View {
     }
 
     private var modelsSection: some View {
-        Section {
+        SettingSection(title: "模型用量", footer: modelFooterText, state: models, refresh: loadModels) {
             modelsContent
-        } header: {
-            sectionLabel("模型用量", state: models) {
-                await loadModels()
-            }
-        } footer: {
-            Text(modelFooterText)
-        }
-    }
-
-    private func sectionLabel<Value: Equatable>(
-        _ title: String,
-        state: UsageLoadState<Value>,
-        refresh: @escaping () async -> Void
-    ) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            if case .loaded = state.phase {
-                UsageRefreshButton(isRefreshing: state.isRefreshing, action: refresh)
-            }
         }
     }
 

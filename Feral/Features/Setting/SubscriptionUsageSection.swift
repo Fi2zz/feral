@@ -10,20 +10,8 @@ struct SubscriptionUsageSection: View {
     @State private var state = UsageLoadState<SubscriptionUsageSnapshot>()
 
     var body: some View {
-        Section {
+        SettingSection(title: title, footer: footer, state: state, refresh: load) {
             content
-        } header: {
-            HStack {
-                Text(title)
-                Spacer()
-                if case .loaded = state.phase {
-                    UsageRefreshButton(isRefreshing: state.isRefreshing) {
-                        await load()
-                    }
-                }
-            }
-        } footer: {
-            Text(footer)
         }
         .task(id: reloadToken) {
             state.reset()
