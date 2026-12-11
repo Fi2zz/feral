@@ -1,4 +1,3 @@
-import PhotosUI
 import QuickLook
 import SwiftUI
 import UIKit
@@ -16,7 +15,6 @@ struct RemoteSessionView: View {
     @State private var attachments: [PendingAttachment] = []
     @State private var remoteFiles: [RemoteFileAttachment] = []
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
-    @State private var photoSelection: [PhotosPickerItem] = []
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
     @State private var isImportingRemoteFiles = false
@@ -94,19 +92,11 @@ struct RemoteSessionView: View {
             .padding(.bottom, 8)
         }
         .voiceModeOverlay(voice, title: session.model ?? "电脑")
-        .photosPicker(
+        .photoAttachmentPicker(
             isPresented: $isPickingPhotos,
-            selection: $photoSelection,
-            maxSelectionCount: ImageLoader.maxImages,
-            matching: .images
+            attachments: $attachments,
+            onError: showToast
         )
-        .onChange(of: photoSelection) { _, items in
-            guard !items.isEmpty else { return }
-            let remaining = max(0, ImageLoader.maxImages - imageCount)
-            let picked = Array(items.prefix(remaining))
-            photoSelection = []
-            _Concurrency.Task { await addImages(picked) }
-        }
         .sheet(isPresented: $isPickingRemoteFiles) {
             NavigationStack {
                 RemoteFileTreeView(
@@ -588,7 +578,7 @@ struct RemoteSessionView: View {
             onPickFiles: {},
             onSend: { send(nil) },
             onStop: { _Concurrency.Task { await store.stop() } },
-            onPasteImages: { addPastedImages($0) },
+            onPasteImages: { attachments.appendPastedImages($0, onError: showToast) },
             isRemote: true,
             commands: store.commands,
             mentionFiles: store.mentionFiles.filter { !$0.isDirectory },
@@ -763,10 +753,6 @@ struct RemoteSessionView: View {
         (error as? RemoteError)?.message ?? error.localizedDescription
     }
 
-    private var imageCount: Int {
-        attachments.filter(\.isImage).count
-    }
-
     private var pendingImages: [RemoteImage] {
         attachments.compactMap { attachment in
             guard case let .image(_, data, mimeType) = attachment else { return nil }
@@ -776,31 +762,4 @@ struct RemoteSessionView: View {
         }
     }
 
-    @MainActor
-    private func addImages(_ items: [PhotosPickerItem]) async {
-        for item in items {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            do {
-                attachments.append(try ImageLoader.load(data: data))
-            } catch {
-                showToast(error.localizedDescription)
-            }
-        }
-    }
-
-    /// 粘贴板里的图片；和相册选择共用数量上限与压缩链路。
-    private func addPastedImages(_ images: [UIImage]) {
-        let remaining = max(0, ImageLoader.maxImages - imageCount)
-        guard remaining > 0 else {
-            showToast("最多只能带 \(ImageLoader.maxImages) 张图片。")
-            return
-        }
-        for image in images.prefix(remaining) {
-            do {
-                attachments.append(try ImageLoader.load(image: image))
-            } catch {
-                showToast(error.localizedDescription)
-            }
-        }
-    }
 }

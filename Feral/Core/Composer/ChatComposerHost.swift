@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -23,7 +22,6 @@ struct ChatComposerHost: View {
 
     @State private var draft = ""
     @State private var attachments: [PendingAttachment] = []
-    @State private var photoSelection: [PhotosPickerItem] = []
     @State private var isPickingPhotos = false
     @State private var isPickingFiles = false
     @StateObject private var voice = VoiceInputController()
@@ -44,7 +42,7 @@ struct ChatComposerHost: View {
             onPickFiles: { isPickingFiles = true },
             onSend: { send() },
             onStop: { store?.stop() },
-            onPasteImages: { addPastedImages($0) },
+            onPasteImages: { attachments.appendPastedImages($0, onError: onError) },
             onWillStartRecording: onWillStartRecording
         )
         .voiceModeOverlay(voice, title: modelTitle)
@@ -57,18 +55,10 @@ struct ChatComposerHost: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { voice.cancel() }
         }
-        .onChange(of: photoSelection) { _, items in
-            guard !items.isEmpty else { return }
-            let remaining = max(0, ImageLoader.maxImages - imageCount)
-            let picked = Array(items.prefix(remaining))
-            photoSelection = []
-            _Concurrency.Task { await addImages(picked) }
-        }
-        .photosPicker(
+        .photoAttachmentPicker(
             isPresented: $isPickingPhotos,
-            selection: $photoSelection,
-            maxSelectionCount: ImageLoader.maxImages,
-            matching: .images
+            attachments: $attachments,
+            onError: onError
         )
         .fileImporter(
             isPresented: $isPickingFiles,
@@ -144,34 +134,6 @@ struct ChatComposerHost: View {
 
     // MARK: - 附件
 
-    @MainActor
-    private func addImages(_ items: [PhotosPickerItem]) async {
-        for item in items {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            do {
-                attachments.append(try ImageLoader.load(data: data))
-            } catch {
-                onError(error.localizedDescription)
-            }
-        }
-    }
-
-    /// 粘贴板里的图片；和相册选择共用数量上限与压缩链路。
-    private func addPastedImages(_ images: [UIImage]) {
-        let remaining = max(0, ImageLoader.maxImages - imageCount)
-        guard remaining > 0 else {
-            onError("最多只能带 \(ImageLoader.maxImages) 张图片。")
-            return
-        }
-        for image in images.prefix(remaining) {
-            do {
-                attachments.append(try ImageLoader.load(image: image))
-            } catch {
-                onError(error.localizedDescription)
-            }
-        }
-    }
-
     private func addTextFile(_ url: URL) {
         do {
             var attachment = try TextFileLoader.load(url: url)
@@ -188,10 +150,6 @@ struct ChatComposerHost: View {
         } catch {
             onError(error.localizedDescription)
         }
-    }
-
-    private var imageCount: Int {
-        attachments.filter(\.isImage).count
     }
 
     private var textCharCount: Int {
