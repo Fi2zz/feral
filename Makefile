@@ -102,8 +102,7 @@ test: test-package generate ## 模拟器上跑全部用例
 		-derivedDataPath $(DERIVED) \
 		| grep -E 'error:|✘|Test run with|Executed .* tests' || true
 
-test-package: ## 跑 DeepSeekTools 与 StreamTTSCore 包单测
-	@swift test --package-path Packages/DeepSeekTools
+test-package: ## 跑 StreamTTSCore 包单测
 	@swift test --package-path Packages/StreamTTSCore
 
 device-list: ## 列出 devicectl 能看到的设备

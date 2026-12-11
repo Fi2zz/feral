@@ -41,7 +41,8 @@ packages:
   SlideMenu:
     path: third_party/SlideMenu
   DeepSeekTools:
-    path: Packages/DeepSeekTools
+    url: ssh://git@github.com/Fi2zz/deepseek_tools.git
+    exactVersion: "1.0.0"
   StreamTTSCore:
     path: Packages/StreamTTSCore
 
