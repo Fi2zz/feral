@@ -1,6 +1,4 @@
-import Combine
 import SwiftUI
-import UIKit
 
 /// Chat 根页：本地会话列表，底部是本轮新会话的输入框。顶栏由 HomeView 统一绘制。
 struct ConversationListView: View {
@@ -59,16 +57,7 @@ struct ConversationListView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillShowNotification
-        )) { _ in
-            keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillHideNotification
-        )) { _ in
-            keyboardVisible = false
-        }
+        .observesKeyboardVisibility($keyboardVisible)
         .chatToast(toast)
     }
 

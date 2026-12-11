@@ -1,6 +1,4 @@
-import Combine
 import SwiftUI
-import UIKit
 
 /// 会话详情：消息流 + 输入框 + 顶部返回 / 模型 / 会话操作。由 HomeView 的导航栈推入。
 struct ChatView: View {
@@ -86,16 +84,6 @@ struct ChatView: View {
                 store.stop()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillShowNotification
-        )) { _ in
-            keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillHideNotification
-        )) { _ in
-            keyboardVisible = false
-        }
         .task { store.reload() }
         .onChange(of: store.streamingText) { _, text in
             speaker.feed(text)
@@ -123,6 +111,7 @@ struct ChatView: View {
             if phase != .active { speaker.stop() }
         }
         .onDisappear { speaker.stop() }
+        .observesKeyboardVisibility($keyboardVisible)
     }
 
     private var headerCenter: some View {

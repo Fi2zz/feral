@@ -158,16 +158,7 @@ struct RemoteSessionView: View {
         .onChange(of: session.id) { _, _ in
             speaker.stop()
         }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillShowNotification
-        )) { _ in
-            keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIResponder.keyboardWillHideNotification
-        )) { _ in
-            keyboardVisible = false
-        }
+        .observesKeyboardVisibility($keyboardVisible)
         .sheet(item: Binding(
             get: { previewFile.map(PreviewFile.init) },
             set: { if $0 == nil { previewFile = nil } }
