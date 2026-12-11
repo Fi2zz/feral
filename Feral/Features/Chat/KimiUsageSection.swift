@@ -40,21 +40,12 @@ struct KimiSubscriptionSource: SubscriptionUsageSource {
 struct KimiUsageSection: View {
     var reloadToken: Int = 0
 
-    @State private var isLoggedIn = false
-
     var body: some View {
-        Group {
-            if isLoggedIn {
-                SubscriptionUsageSection(
-                    title: "Kimi Code 用量",
-                    footer: "Kimi Code 订阅额度，数据来自服务端。",
-                    reloadToken: reloadToken,
-                    source: KimiSubscriptionSource()
-                )
-            }
-        }
-        .task(id: reloadToken) {
-            isLoggedIn = await KimiAuthStore.shared.isLoggedIn
-        }
+        SubscriptionUsageSection(
+            title: "Kimi Code 用量",
+            footer: "Kimi Code 订阅额度，数据来自服务端。",
+            reloadToken: reloadToken,
+            source: KimiSubscriptionSource()
+        )
     }
 }

@@ -14,7 +14,7 @@
 - 在「账号」页的 Kimi Code 登录区下面增加「Kimi Code 用量」区。
 - 复用 OpenCode 订阅用量的展示：百分比、进度条、重置时间、刷新按钮、加载/失败状态。
 - 显示接口实际返回的窗口：5 小时、每周（老套餐）、本月总额度；缺哪个就不显示哪行。
-- 未登录 Kimi 时整区隐藏；登录 / 退出后自动重新加载。
+- 未登录 Kimi 时显示登录提示；登录 / 退出后自动重新加载。
 - 网络与解码可脱离 SwiftUI 单测。
 
 ## 非目标
@@ -112,7 +112,7 @@ Accept: application/json
     `invalidResponse`、`transport`。
   - `fetch()` 先取 access token；401 时强制刷新一次再重试。
 - `Feral/Features/Chat/KimiUsageSection.swift`
-  - 用 `KimiAuthStore.isLoggedIn` 决定是否渲染。
+  - 始终渲染通用订阅区；未登录时由 source 返回 `.unavailable` 并显示登录提示。
   - 渲染 `SubscriptionUsageSection`，数据源为 `KimiSubscriptionSource`。
 - `OpenCodeSubscriptionSource`（放在 `OpenCodeUsageSection.swift` 或通用层旁边）
   - 把 `OpenCodeUsage.rolling/weekly/monthly` 映射成 `SubscriptionUsageSnapshot`。
@@ -137,7 +137,7 @@ Accept: application/json
 ## 凭据与错误
 
 1. `KimiUsageClient` 调 `KimiAuthStore.accessToken()`。
-2. 未登录：抛 `notLoggedIn`，`KimiSubscriptionSource` 返回 `.unavailable`，设置页整区隐藏。
+2. 未登录：抛 `notLoggedIn`，`KimiSubscriptionSource` 返回 `.unavailable`，区里显示「登录 Kimi 后可查看用量。」
 3. access token 过期：`accessToken()` 用现有 refresh token 刷新并写回钥匙串。
 4. 用量请求 401：强制刷新一次；仍失败则提示「Kimi 登录已失效，请重新登录。」
 5. 404 / 空窗口：提示「当前账号没有可显示的 Kimi Code 额度。」
@@ -162,7 +162,7 @@ Kimi Code 用量                      刷新
 OpenCode 的订阅用量外观不变，只是内部换成同一个 `SubscriptionUsageSection`。
 
 - 加载中：「正在读取 Kimi 用量…」
-- 未登录：不显示整个区。
+- 未登录：显示「登录 Kimi 后可查看用量。」
 - 失败：原因 + 「重试」；已有旧数据时保留旧数据并显示错误行。
 - 刷新按钮只刷新 Kimi 用量，不影响 OpenCode 的用量和模型区。
 
@@ -185,7 +185,7 @@ OpenCode 的订阅用量外观不变，只是内部换成同一个 `Subscription
 
 - `make build` 通过，现有测试通过。
 - 设置页已登录 Kimi 时出现「Kimi Code 用量」，OpenCode 用量保持原样。
-- 退出 Kimi 后整个 Kimi 用量区消失；重新登录后自动出现。
+- 退出 Kimi 后显示登录提示；重新登录后自动加载额度。
 - 断网 / 401 时显示可读错误和重试按钮。
 
 ## 已知限制

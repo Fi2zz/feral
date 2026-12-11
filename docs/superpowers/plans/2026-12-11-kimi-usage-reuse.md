@@ -28,7 +28,7 @@ adapter 把各自响应映射成 `SubscriptionUsageSnapshot`。Kimi 侧新增
 
 - Kimi 旧版响应里数字是字符串、`used` 可能缺失：每周比例仍能从 `limit - remaining` 算对。
 - 用量请求 401：只强制刷新一次 token，然后用新 token 重试；不能无限循环或双刷。
-- 设置页打开时 Kimi 登录/退出：用量区应立即隐藏/出现并重新加载，不能留着旧行。
+- 设置页打开时 Kimi 登录/退出：用量区应显示/收起登录提示并重新加载，不能留着旧行。
 - 单个窗口缺 `used_ratio` 或 `reset_time` 格式坏掉：其他窗口仍显示。
 - OpenCode 抽取后：三档百分比、`status` 橙色提示、重置时间、失败保留旧数据都不变。
 
@@ -765,3 +765,10 @@ Expected: `BUILD SUCCEEDED`。
 git add -A
 git commit -m "fix(kimi): polish usage section states"
 ```
+
+## 实施调整
+
+2026-12-11 实机反馈：Kimi 已登录但「Kimi Code 用量」没有出现。根因是
+`KimiUsageSection` 先用 `KimiAuthStore.isLoggedIn` 决定是否渲染，条件为 false 时
+整块不进入视图树。改为始终渲染 `SubscriptionUsageSection`；未登录时由
+`KimiSubscriptionSource` 返回 `.unavailable`，显示「登录 Kimi 后可查看用量。」
