@@ -37,7 +37,7 @@ struct RemoteFileTreeTests {
     @Test("文件夹大小只在全部子项已知时返回")
     func aggregatesSizes() {
         let tree = RemoteFileTree.build(entries: entries, directory: "/repo")
-        let sizes = ["/repo/src/a.swift": 100, "/repo/README.md": 50]
+        let sizes: [String: Int64] = ["/repo/src/a.swift": 100, "/repo/README.md": 50]
 
         #expect(RemoteFileTree.folderSize(tree[1], sizes: sizes) == 100)
         #expect(RemoteFileTree.folderSize(tree[0], sizes: sizes) == nil)
