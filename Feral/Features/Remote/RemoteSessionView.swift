@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 struct RemoteSessionView: View {
     let store: RemoteMonitorStore
     let session: RemoteSession
-    var onBack: (() -> Void)? = nil
     var onRepair: (() -> Void)? = nil
 
     @State private var draft = ""
@@ -31,27 +30,10 @@ struct RemoteSessionView: View {
     @State private var isRetrying = false
     @State private var isShowingModelPicker = false
     @StateObject private var voice = VoiceInputController()
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ChatSurface(toast: toast) {
-            ChatHeader(
-                onBack: {
-                    if let onBack {
-                        onBack()
-                    } else {
-                        dismiss()
-                    }
-                },
-                backAccessibilityID: "remote.back"
-            ) {
-                modelButton
-            } trailing: {
-                connectionStatusButton
-                sessionInfoMenu
-            }
-        } content: {
             ChatScrollSurface(
                 signal: scrollSignal,
                 resetID: session.id,
@@ -90,6 +72,23 @@ struct RemoteSessionView: View {
             }
             .padding(.top, 6)
             .padding(.bottom, 8)
+        }
+        // 远程会话使用系统导航栏：模型和右侧两个按钮放进 toolbar。
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                modelButton
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 0) {
+                    connectionStatusButton
+                    sessionInfoMenu
+                }
+                .padding(.horizontal, 4)
+                .glassSurface(in: Capsule(), interactive: true)
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
         .voiceModeOverlay(voice, title: session.model ?? "电脑")
         .photoAttachmentPicker(
@@ -196,7 +195,7 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private var earlierMessagesButton: some View {
-        if store.earlierMessagesCursor != nil {
+        if store.earlierMessagesCursor != nil, !store.messages.isEmpty {
             Button {
                 _Concurrency.Task { await store.loadEarlierMessages() }
             } label: {
@@ -215,7 +214,7 @@ struct RemoteSessionView: View {
         }
     }
 
-    /// 连接中显示菊花；失败/断开显示刷新；已连接不占位。
+    /// 连接中显示菊花；失败/断开显示刷新；已连接保留同尺寸占位，避免右侧胶囊宽度塌陷。
     @ViewBuilder
     private var connectionStatusButton: some View {
         if isRetrying || store.phase == .idle || store.phase == .connecting {
@@ -225,11 +224,21 @@ struct RemoteSessionView: View {
                 .accessibilityLabel("正在连接")
                 .accessibilityIdentifier("remote.connecting")
         } else if store.phase == .connected {
-            EmptyView()
+            Color.clear
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
         } else {
-            GlassCircleButton(systemImage: "arrow.clockwise", label: "刷新连接") {
+            Button {
                 retryConnection()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("刷新连接")
             .accessibilityIdentifier("remote.refreshConnection")
         }
     }
@@ -496,10 +505,8 @@ struct RemoteSessionView: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .glassSurface(in: Circle(), interactive: true)
+                .contentShape(Rectangle())
         }
-        .tint(.primary)
         .accessibilityLabel("会话信息")
     }
 

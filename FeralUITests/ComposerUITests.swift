@@ -38,7 +38,7 @@ final class ComposerUITests: XCTestCase {
         field.typeText("line-one\nline-two")
         // 回车没有发送：仍停在列表页，发送按钮还在。
         XCTAssertTrue(app.buttons["composer.send"].waitForExistence(timeout: 2))
-        XCTAssertFalse(app.buttons["chat.back"].exists)
+        XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists)
         XCTAssertEqual(field.value as? String, "line-one\nline-two")
     }
 
@@ -72,7 +72,7 @@ final class ComposerUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
 
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["expand-draft-more"].waitForExistence(timeout: 3))
     }
 

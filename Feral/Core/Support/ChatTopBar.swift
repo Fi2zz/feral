@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 本地聊天和远程会话共用的顶部栏容器：统一左右 16pt、上下 4pt。
+/// 根页顶部栏容器：统一左右 16pt、上下 4pt。
 struct ChatTopBar<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -40,45 +40,5 @@ struct GlassCircleButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-    }
-}
-
-/// 聊天页顶栏：返回、中间槽和尾部槽。本地聊天与远程会话共用同一套间距。
-struct ChatHeader<Center: View, Trailing: View>: View {
-    let onBack: () -> Void
-    var backAccessibilityID = "chat.back"
-
-    @ViewBuilder let center: () -> Center
-    @ViewBuilder let trailing: () -> Trailing
-
-    init(
-        onBack: @escaping () -> Void,
-        backAccessibilityID: String = "chat.back",
-        @ViewBuilder center: @escaping () -> Center,
-        @ViewBuilder trailing: @escaping () -> Trailing
-    ) {
-        self.onBack = onBack
-        self.backAccessibilityID = backAccessibilityID
-        self.center = center
-        self.trailing = trailing
-    }
-
-    var body: some View {
-        ChatTopBar {
-            ChatBackButton(action: onBack)
-                .accessibilityIdentifier(backAccessibilityID)
-            center()
-            Spacer(minLength: 8)
-            trailing()
-        }
-    }
-}
-
-/// 顶栏返回按钮：图标、点击区和无障碍标签只在这里定义一次。
-struct ChatBackButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        GlassCircleButton(systemImage: "chevron.left", label: "返回", action: action)
     }
 }

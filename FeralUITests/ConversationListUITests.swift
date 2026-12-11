@@ -24,7 +24,7 @@ final class ConversationListUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
 
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 3))
     }
 
@@ -39,8 +39,8 @@ final class ConversationListUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
 
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
-        app.buttons["chat.back"].tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
 
         let row = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "conversationList.row.")
@@ -59,14 +59,14 @@ final class ConversationListUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
 
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
 
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: end)
 
         XCTAssertTrue(app.buttons["home.search"].waitForExistence(timeout: 3), "侧滑应回到会话列表")
-        XCTAssertFalse(app.buttons["chat.back"].exists)
+        XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists)
     }
 
     func testSearchResultOpensConversation() {
@@ -80,8 +80,8 @@ final class ConversationListUITests: XCTestCase {
         let send = app.buttons["composer.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
-        app.buttons["chat.back"].tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
 
         app.buttons["home.search"].tap()
         let searchField = app.textFields["conversationSearch.field"]
@@ -94,7 +94,7 @@ final class ConversationListUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         result.tap()
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
     }
 
     func testHomeHasNoModelButton() {
@@ -114,14 +114,14 @@ final class ConversationListUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
 
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
 
         let newChat = app.buttons["chat.newConversation"]
         XCTAssertTrue(newChat.waitForExistence(timeout: 3))
         XCTAssertTrue(newChat.isEnabled, "新会话按钮任何时候都能点")
         newChat.tap()
 
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3), "开新会话不应离开详情页")
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3), "开新会话不应离开详情页")
         XCTAssertFalse(app.buttons["会话操作"].exists, "空白新会话没有会话操作")
         XCTAssertTrue(
             app.staticTexts[oldText].waitForNonExistence(timeout: 3),
@@ -147,7 +147,7 @@ final class ConversationListUITests: XCTestCase {
         app.alerts.buttons["删除"].tap()
 
         XCTAssertTrue(app.buttons["home.search"].waitForExistence(timeout: 3), "删除后应回到列表")
-        XCTAssertFalse(app.buttons["chat.back"].exists, "不应回到上一个会话详情")
+        XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists, "不应回到上一个会话详情")
         XCTAssertTrue(app.staticTexts[oldText].waitForExistence(timeout: 3), "旧会话还在列表里")
         XCTAssertTrue(
             app.staticTexts[newText].waitForNonExistence(timeout: 3),
@@ -165,8 +165,8 @@ final class ConversationListUITests: XCTestCase {
         let send = app.buttons["composer.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         send.tap()
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
-        app.buttons["chat.back"].tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
 
         let search = app.buttons["home.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 3))
@@ -195,6 +195,6 @@ final class ConversationListUITests: XCTestCase {
         app.alerts.buttons["删除"].tap()
 
         XCTAssertTrue(app.buttons["composer.input"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["chat.back"].exists)
+        XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists)
     }
 }

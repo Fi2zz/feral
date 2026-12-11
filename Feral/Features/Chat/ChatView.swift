@@ -5,7 +5,6 @@ struct ChatView: View {
     let store: ChatStore
     let selectedModel: ChatModel
     @Binding var speechEnabled: Bool
-    let onBack: () -> Void
     let onOpenSettings: () -> Void
     let onPickModel: (ChatModel) -> Void
     let onRenameCurrent: () -> Void
@@ -25,12 +24,6 @@ struct ChatView: View {
 
     var body: some View {
         ChatSurface(toast: toast) {
-            ChatHeader(onBack: onBack) {
-                headerCenter
-            } trailing: {
-                headerTrailing
-            }
-        } content: {
             ChatScrollSurface(
                 signal: scrollSignal,
                 resetID: store.conversationID,
@@ -78,6 +71,36 @@ struct ChatView: View {
                 composer
             }
             .animation(.easeOut(duration: 0.18), value: store.isSending)
+        }
+        // 聊天详情使用系统导航栏：模型和右侧两个按钮放进 toolbar。
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                headerCenter
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 0) {
+                    Button(action: onStartNewConversation) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新会话")
+                    .accessibilityIdentifier("chat.newConversation")
+
+                    // 完全空白的新会话没有可置顶 / 重命名 / 删除的内容。
+                    if !store.conversationIsEmpty {
+                        conversationMenuButton
+                    }
+                }
+                .padding(.horizontal, store.conversationIsEmpty ? 0 : 4)
+                .glassSurface(in: Capsule(), interactive: true)
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $isShowingAgentActivity) {
             AgentActivityPanel(model: agentActivityModel) {
@@ -128,21 +151,6 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private var headerTrailing: some View {
-        GlassCircleButton(
-            systemImage: "square.and.pencil",
-            label: "新会话",
-            action: onStartNewConversation
-        )
-        .accessibilityIdentifier("chat.newConversation")
-
-        // 完全空白的新会话没有可置顶 / 重命名 / 删除的内容。
-        if !store.conversationIsEmpty {
-            conversationMenuButton
-        }
-    }
-
-    @ViewBuilder
     private var bottomBanners: some View {
         if store.isSending,
            store.isAgentEnabled,
@@ -153,6 +161,34 @@ struct ChatView: View {
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+
+    /// 会话页顶部的「…」：置顶、重命名、删除当前会话，以及语音播报开关。
+    private var conversationMenuButton: some View {
+        ConversationActionMenu(
+            isPinned: store.isPinned(store.conversationID),
+            speechEnabled: speechEnabled,
+            canDelete: !store.conversationIsEmpty,
+            onTogglePin: {
+                store.togglePinned(store.conversationID)
+            },
+            onRename: onRenameCurrent,
+            onDelete: onDeleteCurrent,
+            onToggleSpeech: {
+                if !speechEnabled, !DeepSeekKeyStore.isSaved() {
+                    speaker.presentMissingKey()
+                } else {
+                    speechEnabled.toggle()
+                }
+            }
+        ) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("会话操作")
     }
 
     @ViewBuilder

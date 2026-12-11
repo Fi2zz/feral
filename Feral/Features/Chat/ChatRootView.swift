@@ -32,7 +32,6 @@ struct ChatRootView: View {
                         store: store,
                         selectedModel: pickedModel,
                         speechEnabled: $speechEnabled,
-                        onBack: pop,
                         onOpenSettings: onOpenSettings,
                         onPickModel: pickModel,
                         onRenameCurrent: { renameCurrent(id, in: store) },
@@ -73,10 +72,5 @@ struct ChatRootView: View {
         ChatModelStore.save(model, provider: ChatProviderStore.selected())
         pickedModel = model
         runtime.restart()
-    }
-
-    private func pop() {
-        guard !path.isEmpty else { return }
-        path.removeLast()
     }
 }

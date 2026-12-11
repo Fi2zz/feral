@@ -53,6 +53,6 @@ final class ModelPickerUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.typeText("model-picker-\(UUID().uuidString.prefix(4))")
         app.buttons["composer.send"].tap()
-        XCTAssertTrue(app.buttons["chat.back"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
     }
 }
