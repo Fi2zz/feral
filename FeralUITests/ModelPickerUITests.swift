@@ -11,8 +11,24 @@ final class ModelPickerUITests: XCTestCase {
         XCTAssertTrue(modelButton.waitForExistence(timeout: 5))
         modelButton.tap()
 
-        XCTAssertTrue(app.staticTexts["思考等级"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["思考强度"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.staticTexts["DeepSeek V4 Pro"].exists)
+    }
+
+    func testEnvOverrideShowsNoticeAndDisablesModelRows() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-feral.home.mode", "chat"]
+        app.launchEnvironment["OPENCODE_GO_MODEL"] = "deepseek-v4-pro"
+        app.launch()
+        openConversation(app)
+
+        app.buttons["选择模型"].tap()
+        XCTAssertTrue(
+            app.staticTexts["模型被环境变量顶掉，点选不生效"].waitForExistence(timeout: 2)
+        )
+        let row = app.buttons["DeepSeek V4 Pro"]
+        XCTAssertTrue(row.waitForExistence(timeout: 2))
+        XCTAssertFalse(row.isEnabled)
     }
 
     func testComposerHasNoThinkingOrSearchChips() {

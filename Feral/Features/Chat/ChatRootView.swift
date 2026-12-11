@@ -30,6 +30,7 @@ struct ChatRootView: View {
                 if case .conversation(let id) = route, let store {
                     ChatView(
                         store: store,
+                        models: ChatProviderStore.selected().models,
                         selectedModel: pickedModel,
                         speechEnabled: $speechEnabled,
                         onOpenSettings: onOpenSettings,

@@ -3,6 +3,7 @@ import SwiftUI
 /// 会话详情：消息流 + 输入框 + 顶部返回 / 模型 / 会话操作。由 HomeView 的导航栈推入。
 struct ChatView: View {
     let store: ChatStore
+    let models: [ChatModel]
     let selectedModel: ChatModel
     @Binding var speechEnabled: Bool
     let onOpenSettings: () -> Void
@@ -139,6 +140,7 @@ struct ChatView: View {
 
     private var headerCenter: some View {
         ChatModelButton(
+            models: models,
             model: selectedModel,
             isEnabled: true,
             agentEnabled: Binding(
