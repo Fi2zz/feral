@@ -76,19 +76,7 @@ struct RemoteSessionView: View {
         // 远程会话使用系统导航栏：模型和右侧两个按钮放进 toolbar。
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                modelButton
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 0) {
-                    connectionStatusButton
-                    sessionInfoMenu
-                }
-                .padding(.horizontal, 4)
-                .glassSurface(in: Capsule(), interactive: true)
-            }
-            .sharedBackgroundVisibility(.hidden)
+            remoteToolbar
         }
         .voiceModeOverlay(voice, title: session.model ?? "电脑")
         .photoAttachmentPicker(
@@ -193,6 +181,30 @@ struct RemoteSessionView: View {
         let path: String
     }
 
+    private var showsConnectionStatus: Bool {
+        isRetrying || store.phase != .connected
+    }
+
+    /// 模型按钮用 leading 固定在最左；右侧只剩一个图标时由系统画成圆形，
+    /// 连接状态按钮在场时两者自动合并成一个胶囊。
+    @ToolbarContentBuilder
+    private var remoteToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            modelButton.fixedSize()
+        }
+        .sharedBackgroundVisibility(.hidden)
+
+        if showsConnectionStatus {
+            ToolbarItem(placement: .topBarTrailing) {
+                connectionStatusButton
+            }
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            moreMenu
+        }
+    }
+
     @ViewBuilder
     private var earlierMessagesButton: some View {
         if store.earlierMessagesCursor != nil, !store.messages.isEmpty {
@@ -214,7 +226,7 @@ struct RemoteSessionView: View {
         }
     }
 
-    /// 连接中显示菊花；失败/断开显示刷新；已连接保留同尺寸占位，避免右侧胶囊宽度塌陷。
+    /// 连接中显示菊花；失败/断开显示刷新；已连接只剩三点按钮，尺寸和刷新按钮一致。
     @ViewBuilder
     private var connectionStatusButton: some View {
         if isRetrying || store.phase == .idle || store.phase == .connecting {
@@ -224,9 +236,7 @@ struct RemoteSessionView: View {
                 .accessibilityLabel("正在连接")
                 .accessibilityIdentifier("remote.connecting")
         } else if store.phase == .connected {
-            Color.clear
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
+            EmptyView()
         } else {
             Button {
                 retryConnection()
@@ -388,7 +398,7 @@ struct RemoteSessionView: View {
         return "\(value)"
     }
 
-    private var sessionInfoMenu: some View {
+    private var moreMenu: some View {
         Menu {
             Section("会话") {
                 if currentModelRef != nil {
@@ -425,9 +435,6 @@ struct RemoteSessionView: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
         }
         .accessibilityLabel("会话信息")
     }
