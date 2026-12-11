@@ -772,10 +772,3 @@ git commit -m "fix(kimi): polish usage section states"
 `KimiUsageSection` 先用 `KimiAuthStore.isLoggedIn` 决定是否渲染，条件为 false 时
 整块不进入视图树。改为始终渲染 `SubscriptionUsageSection`；未登录时由
 `KimiSubscriptionSource` 返回 `.unavailable`，显示「登录 Kimi 后可查看用量。」
-
-## 后续调整：月度额度
-
-2026-12-11 追加：Kimi Code `/usages` 没有月窗口。新增
-`KimiMembershipUsageClient` 调 Kimi 桌面端同源的
-`GetSubscriptionStats`，从 `subscriptionBalance.amountUsedRatio` 读本月；
-`KimiSubscriptionSource` 优先会员接口，失败回退 coding `/usages`。
