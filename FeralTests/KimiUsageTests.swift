@@ -300,4 +300,36 @@ struct KimiUsageTests {
             #expect(!message.isEmpty)
         }
     }
+
+    @Test("Kimi 订阅额度映射成通用窗口")
+    func kimiSourceMapsWindows() async throws {
+        MockKimiUsageURLProtocol.respond(sequence: [(200, newShapeBody)])
+        let source = KimiSubscriptionSource(
+            client: KimiUsageClient(
+                session: mockSession(),
+                credential: { _ in "token" }
+            )
+        )
+
+        let availability = try await source.loadSubscriptionUsage()
+
+        guard case .available(let snapshot) = availability else {
+            Issue.record("应当有额度")
+            return
+        }
+        #expect(snapshot.windows.map(\.title) == ["5 小时", "本周", "本月"])
+        #expect(snapshot.windows[0].usedFraction == 0.42)
+    }
+
+    @Test("Kimi 未登录映射为 unavailable")
+    func kimiSourceUnavailable() async throws {
+        let source = KimiSubscriptionSource(
+            client: KimiUsageClient(
+                session: mockSession(),
+                credential: { _ in throw KimiAuthError.notLoggedIn }
+            )
+        )
+
+        #expect(try await source.loadSubscriptionUsage() == .unavailable)
+    }
 }

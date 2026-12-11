@@ -21,6 +21,7 @@ struct SettingSheet: View {
     @State private var pane: Pane = .account
     /// 登录/退出后递增，让用量区重新读取凭据。
     @State private var authEpoch = 0
+    @State private var kimiAuthEpoch = 0
     @State private var isShowingPairing = false
     @State private var isShowingChatCleanup = false
     @State private var isShowingToast = false
@@ -76,8 +77,12 @@ struct SettingSheet: View {
                     OpenCodeAuthSection(onSignedIn: authChanged, onSignedOut: authChanged)
                     OpenCodeUsageSection(reloadToken: authEpoch)
                     Section("Kimi Code") {
-                        KimiLoginView(onChanged: onRefreshComputers)
+                        KimiLoginView(onChanged: {
+                            onRefreshComputers()
+                            kimiAuthEpoch += 1
+                        })
                     }
+                    KimiUsageSection(reloadToken: kimiAuthEpoch)
                 case .keys:
                     DeepSeekKeySection(onError: showToast)
                 case .computers:
