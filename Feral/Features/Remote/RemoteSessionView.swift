@@ -296,11 +296,6 @@ struct RemoteSessionView: View {
     private var modelButton: some View {
         ModelPillButton(title: currentModelTitle, isPresented: $isShowingModelPicker) {
             modelPickerPanel
-                .task {
-                    if store.models.isEmpty, store.phase == .connected {
-                        await store.loadControlCatalog()
-                    }
-                }
         }
         .accessibilityIdentifier("remote.model")
     }
@@ -336,13 +331,14 @@ struct RemoteSessionView: View {
         _Concurrency.Task { await store.switchModel(model, variant: variant) }
     }
 
-    private func selectVariant(_ variant: String?) {
-        guard let model = currentModelInfo else { return }
+    private func selectVariant(_ variant: String?) -> Bool {
+        guard let model = currentModelInfo else { return false }
         guard !store.activeSessionIDs.contains(session.id) else {
             blockModelSwitch()
-            return
+            return false
         }
         _Concurrency.Task { await store.switchModel(model, variant: variant) }
+        return true
     }
 
     private func blockModelSwitch() {

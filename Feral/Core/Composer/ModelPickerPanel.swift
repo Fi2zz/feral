@@ -55,13 +55,15 @@ extension ModelPickerEffort {
 struct ModelPickerPanel: View {
     let models: [ModelPickerOption]
     let selectedModelID: String?
+    let selectedEffortID: String?
     let emptyMessage: String
     let notice: String?
     let agentEnabled: Binding<Bool>?
     let allowsModelChange: Bool
     let allowsEffortChange: Bool
     let onSelectModel: (ModelPickerOption) -> Void
-    let onSelectEffort: (String?) -> Void
+    /// 返回 false 表示调用方拒绝了这次切换（例如会话正在运行），面板会收起。
+    let onSelectEffort: (String?) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var effortID: String?
@@ -76,10 +78,11 @@ struct ModelPickerPanel: View {
         allowsModelChange: Bool = true,
         allowsEffortChange: Bool = true,
         onSelectModel: @escaping (ModelPickerOption) -> Void,
-        onSelectEffort: @escaping (String?) -> Void
+        onSelectEffort: @escaping (String?) -> Bool
     ) {
         self.models = models
         self.selectedModelID = selectedModelID
+        self.selectedEffortID = selectedEffortID
         self.emptyMessage = emptyMessage
         self.notice = notice
         self.agentEnabled = agentEnabled
@@ -130,6 +133,7 @@ struct ModelPickerPanel: View {
         }
         .frame(width: 340)
         .padding(.vertical, 10)
+        .onAppear { effortID = selectedEffortID }
     }
 
     private var currentModel: ModelPickerOption? {
@@ -145,15 +149,22 @@ struct ModelPickerPanel: View {
     }
 
     private var effortTitle: String {
-        efforts.first { $0.id == displayedEffortID }?.title ?? "不适用"
+        guard !efforts.isEmpty else { return "不适用" }
+        if !allowsEffortChange, let effortID {
+            return ModelPickerEffort.label(effortID)
+        }
+        return efforts.first { $0.id == displayedEffortID }?.title ?? "不适用"
     }
 
     private var effortBinding: Binding<String?> {
         Binding(
             get: { displayedEffortID },
             set: { picked in
+                guard onSelectEffort(picked) else {
+                    dismiss()
+                    return
+                }
                 effortID = picked
-                onSelectEffort(picked)
             }
         )
     }

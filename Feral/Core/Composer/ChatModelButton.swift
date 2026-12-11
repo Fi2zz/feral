@@ -24,14 +24,16 @@ struct ChatModelButton: View {
                     : nil,
                 agentEnabled: agentEnabled,
                 allowsModelChange: !ChatLlmConfig.isModelOverridden,
-                allowsEffortChange: !ChatLlmConfig.isEffortOverridden,
+                allowsEffortChange: !ChatLlmConfig.isModelOverridden
+                    && !ChatLlmConfig.isEffortOverridden,
                 onSelectModel: { option in
                     guard let picked = models.first(where: { $0.id == option.id }) else { return }
                     onSelect(picked)
                 },
                 onSelectEffort: { id in
-                    guard let id, let effort = ReasoningEffort(rawValue: id) else { return }
+                    guard let id, let effort = ReasoningEffort(rawValue: id) else { return false }
                     ReasoningEffortStore.save(effort)
+                    return true
                 }
             )
         }
@@ -54,8 +56,9 @@ struct ChatModelButton: View {
     }
 
     /// 存下来的档位可能来自上一个模型；当前模型不认就显示它的默认档。
+    /// 环境变量改过模型或档位时，以实际请求会用的配置为准。
     private var effectiveEffort: ReasoningEffort {
-        if ChatLlmConfig.isEffortOverridden {
+        if ChatLlmConfig.isModelOverridden || ChatLlmConfig.isEffortOverridden {
             return ChatLlmConfig.reasoningEffort
         }
         let stored = ReasoningEffortStore.selected()

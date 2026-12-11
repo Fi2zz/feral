@@ -17,7 +17,10 @@ final class ModelPickerUITests: XCTestCase {
 
     func testEnvOverrideShowsNoticeAndDisablesModelRows() {
         let app = XCUIApplication()
-        app.launchArguments = ["-feral.home.mode", "chat"]
+        app.launchArguments = [
+            "-feral.home.mode", "chat",
+            "-feral.chat.reasoning.effort", "high",
+        ]
         app.launchEnvironment["OPENCODE_GO_MODEL"] = "deepseek-v4-pro"
         app.launch()
         openConversation(app)
@@ -29,6 +32,11 @@ final class ModelPickerUITests: XCTestCase {
         let row = app.buttons["DeepSeek V4 Pro"]
         XCTAssertTrue(row.waitForExistence(timeout: 2))
         XCTAssertFalse(row.isEnabled)
+        let effortPicker = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "思考强度")
+        ).firstMatch
+        XCTAssertFalse(effortPicker.exists)
+        XCTAssertTrue(app.staticTexts["高"].exists)
     }
 
     func testComposerHasNoThinkingOrSearchChips() {

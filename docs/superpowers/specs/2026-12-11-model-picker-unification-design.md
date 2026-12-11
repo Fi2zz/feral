@@ -60,12 +60,13 @@ struct ModelPickerPanel: View {
     var allowsModelChange = true
     var allowsEffortChange = true
     let onSelectModel: (ModelPickerOption) -> Void
-    let onSelectEffort: (String?) -> Void
+    /// 返回 false 表示调用方拒绝这次切换（例如远程会话正在运行），面板会收起。
+    let onSelectEffort: (String?) -> Bool
 }
 ```
 
-- 模型行：标题 + 副标题 + 勾选，点击后 `dismiss()` 再回调。
-- 思考行：标题「思考强度」，`Picker` 菜单；没有档位时显示「不适用」；`allowsEffortChange == false` 时只显示当前文案。
+- 模型行：标题 + 副标题 + 勾选，点击后回调再 `dismiss()`。
+- 思考行：标题「思考强度」，`Picker` 菜单；没有档位时显示「不适用」；`allowsEffortChange == false` 时只显示当前文案。回调返回 false 时面板收起并保留原值。
 - `notice` 显示在顶部橙色提示条；`agentEnabled` 非空时在底部追加子代理开关。
 - 面板固定宽度 340，列表最高 360。
 

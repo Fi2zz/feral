@@ -49,6 +49,7 @@
   - `static func ModelPickerEffort.label(_ id: String) -> String`
   - `static func ModelPickerEffort.resolvedID(_ id: String?, in efforts: [ModelPickerEffort]) -> String?`
   - `ModelPickerPanel.init(models:selectedModelID:selectedEffortID:emptyMessage:notice:agentEnabled:allowsModelChange:allowsEffortChange:onSelectModel:onSelectEffort:)`
+  - `onSelectEffort: (String?) -> Bool`；返回 false 表示调用方拒绝切换，面板收起并保留原值。
 - Consumes: 现有 `ModelPillButton`、`ChatModel`、`ReasoningEffortStore`、`ChatLlmConfig`。
 
 - [ ] **Step 1: 写失败的共享文案 / 排序测试**
@@ -152,7 +153,7 @@ private static let order = [
 - `agentEnabled` 原样传入。
 - `allowsModelChange = !ChatLlmConfig.isModelOverridden`，`allowsEffortChange = !ChatLlmConfig.isEffortOverridden`。
 - `onSelectModel` 用 id 找回 `ChatModel` 后调用现有 `onSelect`。
-- `onSelectEffort` 把非空 id 转成 `ReasoningEffort` 并 `ReasoningEffortStore.save`。
+- `onSelectEffort` 把非空 id 转成 `ReasoningEffort`、`ReasoningEffortStore.save`，返回 true；无效 id 返回 false。
 - `effectiveEffort` 保持原逻辑：覆盖时用 `ChatLlmConfig.reasoningEffort`；否则存下的档位不在 `model.reasoningEfforts` 里就退回 `model.defaultReasoningEffort`。
 
 `Feral/Features/Chat/ChatView.swift`：
