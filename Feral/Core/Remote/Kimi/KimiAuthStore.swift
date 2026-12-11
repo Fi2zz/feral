@@ -215,11 +215,20 @@ actor KimiAuthStore {
 
     /// relay 认的是 refresh token；access token 只用来决定什么时候刷新。
     func bearerToken(forceRefresh: Bool = false) async throws -> String {
+        try await credential(forceRefresh: forceRefresh).refreshToken
+    }
+
+    /// 用量接口认的是 access token。和 relay 共用同一次刷新，避免并发双刷。
+    func accessToken(forceRefresh: Bool = false) async throws -> String {
+        try await credential(forceRefresh: forceRefresh).accessToken
+    }
+
+    private func credential(forceRefresh: Bool) async throws -> KimiCredential {
         guard let current = try credentials.load() else {
             throw KimiAuthError.notLoggedIn
         }
         if !forceRefresh, current.expiresAt > now() {
-            return current.refreshToken
+            return current
         }
         // 并发 401 只允许一次刷新，否则会把 refresh token 连转两次。
         if let refreshTask {
@@ -231,9 +240,9 @@ actor KimiAuthStore {
         return try await task.value
     }
 
-    private var refreshTask: Task<String, any Error>?
+    private var refreshTask: Task<KimiCredential, any Error>?
 
-    private func refresh(_ current: KimiCredential) async throws -> String {
+    private func refresh(_ current: KimiCredential) async throws -> KimiCredential {
         let data = try await http.postForm(
             path: "/api/oauth/token",
             fields: [
@@ -260,7 +269,7 @@ actor KimiAuthStore {
             tokenType: response.tokenType ?? current.tokenType
         )
         try credentials.save(updated)
-        return updated.refreshToken
+        return updated
     }
 
     func logout() throws {

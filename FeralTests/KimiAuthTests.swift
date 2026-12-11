@@ -190,4 +190,46 @@ struct KimiAuthTests {
         try store.clear()
         #expect(try store.load() == nil)
     }
+
+    @Test("有效 access token 不触发刷新")
+    func accessTokenSkipsRefresh() async throws {
+        let http = FakeKimiAuthHTTP()
+        let store = InMemoryKimiCredentialStore(credential())
+        let auth = makeAuth(http: http, store: store)
+
+        #expect(try await auth.accessToken() == "a1")
+        #expect(http.calls.isEmpty)
+    }
+
+    @Test("强制刷新返回新 access token 并写回")
+    func accessTokenRefreshRotates() async throws {
+        let http = FakeKimiAuthHTTP()
+        http.responses["/api/oauth/token"] = Data(#"""
+        {"access_token":"a2","refresh_token":"r2","expires_in":3600,"token_type":"Bearer"}
+        """#.utf8)
+        let store = InMemoryKimiCredentialStore(credential(refresh: "r1", expiresAt: now))
+        let auth = makeAuth(http: http, store: store)
+
+        #expect(try await auth.accessToken(forceRefresh: true) == "a2")
+        #expect(store.credential?.accessToken == "a2")
+        #expect(store.credential?.refreshToken == "r2")
+    }
+
+    @Test("bearerToken 和 accessToken 共享一次刷新")
+    func accessAndRelayShareRefresh() async throws {
+        let http = FakeKimiAuthHTTP()
+        http.responses["/api/oauth/token"] = Data(#"""
+        {"access_token":"a2","refresh_token":"r2","expires_in":3600}
+        """#.utf8)
+        let store = InMemoryKimiCredentialStore(credential(refresh: "r1", expiresAt: now))
+        let auth = makeAuth(http: http, store: store)
+
+        async let relay = auth.bearerToken(forceRefresh: true)
+        async let usage = auth.accessToken(forceRefresh: true)
+        let values = try await (relay, usage)
+
+        #expect(values.0 == "r2")
+        #expect(values.1 == "a2")
+        #expect(http.calls.count == 1)
+    }
 }
