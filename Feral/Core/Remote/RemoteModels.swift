@@ -351,35 +351,6 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// 思考强度的排序和显示名。服务器只给 id，顺序和文案在这里统一。
-nonisolated enum RemoteModelVariant {
-    private static let order = [
-        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-    ]
-
-    static func sorted(_ ids: [String]) -> [String] {
-        ids.enumerated().sorted { lhs, rhs in
-            let left = order.firstIndex(of: lhs.element) ?? order.count + lhs.offset
-            let right = order.firstIndex(of: rhs.element) ?? order.count + rhs.offset
-            return left < right
-        }.map(\.element)
-    }
-
-    static func label(_ id: String) -> String {
-        switch id {
-        case "none": "关闭"
-        case "minimal": "最低"
-        case "low": "低"
-        case "medium": "中"
-        case "high": "高"
-        case "xhigh": "极高"
-        case "max": "最高"
-        case "ultra": "极限"
-        default: id
-        }
-    }
-}
-
 /// 最新一条 assistant 消息实际占用的上下文，以及产出它的模型。
 nonisolated struct RemoteContextUsage: Equatable, Sendable {
     var tokens: Int

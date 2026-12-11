@@ -306,97 +306,25 @@ struct RemoteSessionView: View {
     }
 
     private var modelPickerPanel: some View {
-        VStack(spacing: 0) {
-            if store.models.isEmpty {
-                Text("没有读到可选模型。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(store.models.enumerated()), id: \.element.id) { index, model in
-                            modelRow(model)
-                            if index < store.models.count - 1 {
-                                Divider()
-                                    .padding(.leading, 18)
-                            }
-                        }
-                    }
-                }
-                .frame(maxHeight: 360)
-                Divider()
-                thinkingRow
-            }
-        }
-        .frame(width: 320)
-        .padding(.vertical, 8)
-    }
-
-    /// 当前模型在这台电脑上支持的思考强度。
-    private var thinkingRow: some View {
-        HStack {
-            Text("思考强度")
-            Spacer(minLength: 8)
-            if let model = currentModelInfo, !model.variants.isEmpty {
-                Picker("思考强度", selection: thinkingBinding) {
-                    Text("默认").tag(String?.none)
-                    ForEach(RemoteModelVariant.sorted(model.variants), id: \.self) { variant in
-                        Text(RemoteModelVariant.label(variant))
-                            .tag(Optional(variant))
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(.secondary)
-            } else {
-                Text("不适用")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-    }
-
-    private var thinkingBinding: Binding<String?> {
-        Binding(
-            get: { currentModelVariant },
-            set: { selectVariant($0) }
+        ModelPickerPanel(
+            models: store.models.map(\.pickerOption),
+            selectedModelID: currentModelInfo?.id,
+            selectedEffortID: currentModelInfo == nil ? nil : currentModelVariant,
+            emptyMessage: "没有读到可选模型。",
+            onSelectModel: { option in
+                guard let model = store.models.first(where: { $0.id == option.id }) else { return }
+                selectModel(model)
+            },
+            onSelectEffort: selectVariant
         )
-    }
-
-    private func modelRow(_ model: RemoteModelInfo) -> some View {
-        Button {
-            selectModel(model)
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.name)
-                        .font(.subheadline.weight(.semibold))
-                    Text(model.id)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
-                if model.matches(currentModelRef) {
-                    Image(systemName: "checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.tint)
-                }
+        .task {
+            if store.models.isEmpty, store.phase == .connected {
+                await store.loadControlCatalog()
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(model.name)
     }
 
     private func selectModel(_ model: RemoteModelInfo) {
-        isShowingModelPicker = false
         guard !store.activeSessionIDs.contains(session.id) else {
             blockModelSwitch()
             return
@@ -411,7 +339,6 @@ struct RemoteSessionView: View {
     private func selectVariant(_ variant: String?) {
         guard let model = currentModelInfo else { return }
         guard !store.activeSessionIDs.contains(session.id) else {
-            isShowingModelPicker = false
             blockModelSwitch()
             return
         }
@@ -419,7 +346,6 @@ struct RemoteSessionView: View {
     }
 
     private func blockModelSwitch() {
-        isShowingModelPicker = false
         showToast("请先停止当前会话，再切换模型或思考强度。")
     }
 
@@ -760,4 +686,23 @@ struct RemoteSessionView: View {
         }
     }
 
+}
+
+extension RemoteModelInfo {
+    /// 远程模型 → 共享选择面板的展示条目。
+    var pickerOption: ModelPickerOption {
+        let variants = ModelPickerEffort.sorted(variants)
+        let efforts: [ModelPickerEffort] = variants.isEmpty ? [] : (
+            [ModelPickerEffort(id: nil, title: "默认")]
+                + variants.map {
+                    ModelPickerEffort(id: $0, title: ModelPickerEffort.label($0))
+                }
+        )
+        return ModelPickerOption(
+            id: id,
+            title: name,
+            subtitle: id,
+            efforts: efforts
+        )
+    }
 }
