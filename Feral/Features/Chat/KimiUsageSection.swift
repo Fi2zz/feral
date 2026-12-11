@@ -44,6 +44,9 @@ struct KimiSubscriptionSource: SubscriptionUsageSource {
         } catch KimiUsageError.notLoggedIn {
             throw KimiUsageError.notLoggedIn
         } catch {
+            #if DEBUG
+            print("[KimiUsage] membership API failed, falling back to coding: \(error.localizedDescription)")
+            #endif
             return nil
         }
     }
