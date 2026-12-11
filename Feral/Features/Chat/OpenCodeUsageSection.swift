@@ -3,7 +3,7 @@ import SwiftUI
 typealias OpenCodeUsageLoadState = UsageLoadState<OpenCodeUsage>
 typealias OpenCodeModelUsageLoadState = UsageLoadState<[OpenCodeModelUsage]>
 
-/// OpenCode Go 用量。上下两个可折叠区：订阅额度和按模型用量。
+/// OpenCode Go 用量。用分段控制切换订阅额度和按模型用量。
 struct OpenCodeUsageSection: View {
     /// 登录状态变化时由设置页递增，触发重新读取。
     var reloadToken: Int = 0
@@ -11,9 +11,15 @@ struct OpenCodeUsageSection: View {
     private let client = OpenCodeUsageClient()
 
     @State private var models = OpenCodeModelUsageLoadState()
+    @State private var mode: UsageMode = .subscription
 
     @State private var modelRangeMode: ModelRangeMode = .today
     @State private var customRange: ClosedRange<Date>?
+
+    private enum UsageMode: Hashable {
+        case subscription
+        case models
+    }
 
     private enum ModelRangeMode: Hashable {
         case today
@@ -25,13 +31,28 @@ struct OpenCodeUsageSection: View {
 
     var body: some View {
         Group {
-            SubscriptionUsageSection(
-                title: "订阅用量",
-                footer: "OpenCode Go 订阅额度，数据来自服务端。",
-                reloadToken: reloadToken,
-                source: OpenCodeSubscriptionSource()
-            )
-            modelsSection
+            Section {
+                Picker("用量类型", selection: $mode) {
+                    Text("订阅用量").tag(UsageMode.subscription)
+                    Text("模型用量").tag(UsageMode.models)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("opencode.usage.mode")
+            }
+            .listRowBackground(Color.clear)
+
+            switch mode {
+            case .subscription:
+                SubscriptionUsageSection(
+                    title: "订阅用量",
+                    footer: "OpenCode Go 订阅额度，数据来自服务端。",
+                    reloadToken: reloadToken,
+                    source: OpenCodeSubscriptionSource()
+                )
+            case .models:
+                modelsSection
+            }
         }
         .task(id: reloadToken) {
             models.reset()
