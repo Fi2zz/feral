@@ -1,0 +1,246 @@
+import Foundation
+
+/// 阶段 4：独立的远程展示缓存与 outbox。只写 Application Support，
+/// 不进 SwiftData、不进本地搜索；token 不在这里。
+nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var sessionID: String
+    var text: String
+    var delivery: RemoteDelivery
+    var images: [RemoteImage] = []
+    var files: [RemoteFileReference] = []
+    /// 发送时的项目目录；重试检查 tmp 文件是否过期要用。
+    var directory: String = ""
+
+    init(
+        id: String, sessionID: String, text: String,
+        delivery: RemoteDelivery, images: [RemoteImage] = [],
+        files: [RemoteFileReference] = [], directory: String = ""
+    ) {
+        self.id = id
+        self.sessionID = sessionID
+        self.text = text
+        self.delivery = delivery
+        self.images = images
+        self.files = files
+        self.directory = directory
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sessionID, text, delivery, images, files, directory
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        sessionID = try container.decode(String.self, forKey: .sessionID)
+        text = try container.decode(String.self, forKey: .text)
+        delivery = try container.decode(RemoteDelivery.self, forKey: .delivery)
+        images = try container.decodeIfPresent([RemoteImage].self, forKey: .images) ?? []
+        files = try container.decodeIfPresent([RemoteFileReference].self, forKey: .files) ?? []
+        directory = try container.decodeIfPresent(String.self, forKey: .directory) ?? ""
+    }
+}
+
+nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var status: String
+    var input: String?
+    var output: String?
+    var diff: String?
+    var files: [String]
+}
+
+nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
+    var id: String
+    var role: String
+    var text: String
+    var reasoning: String
+    var tools: [RemoteCachedTool]
+    var files: [RemoteFileReference]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, role, text, reasoning, tools, files
+    }
+
+    init(_ message: RemoteMessage) {
+        id = message.id
+        role = message.role.rawValue
+        text = message.text
+        reasoning = message.reasoning
+        tools = message.tools.map {
+            RemoteCachedTool(
+                id: $0.id, name: $0.name, status: $0.status.rawValue,
+                input: $0.input, output: $0.output, diff: $0.diff, files: $0.files
+            )
+        }
+        files = message.files
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        role = try container.decode(String.self, forKey: .role)
+        text = try container.decode(String.self, forKey: .text)
+        reasoning = try container.decode(String.self, forKey: .reasoning)
+        tools = try container.decode([RemoteCachedTool].self, forKey: .tools)
+        files = try container.decodeIfPresent([RemoteFileReference].self, forKey: .files) ?? []
+    }
+
+    var message: RemoteMessage {
+        RemoteMessage(
+            id: id,
+            role: RemoteRole(rawValue: role) ?? .assistant,
+            text: text,
+            reasoning: reasoning,
+            tools: tools.map {
+                RemoteTool(
+                    id: $0.id, name: $0.name,
+                    status: RemoteTool.Status(rawValue: $0.status) ?? .succeeded,
+                    input: $0.input, output: $0.output, diff: $0.diff, files: $0.files
+                )
+            },
+            files: files
+        )
+    }
+}
+
+nonisolated struct RemoteCache: Sendable {
+    /// 单台电脑缓存目录的默认上限：超出后按修改时间淘汰最旧的展示缓存。
+    static let defaultSizeLimit = 100 * 1024 * 1024
+
+    static var defaultRoot: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("RemoteCache", isDirectory: true)
+    }
+
+    let root: URL
+    let sizeLimit: Int
+
+    init(serverID: String, sizeLimit: Int = RemoteCache.defaultSizeLimit) {
+        self.init(root: Self.defaultRoot.appendingPathComponent(serverID, isDirectory: true), sizeLimit: sizeLimit)
+    }
+
+    init(root: URL, sizeLimit: Int = RemoteCache.defaultSizeLimit) {
+        self.root = root
+        self.sizeLimit = sizeLimit
+    }
+
+    func loadSessions() -> [RemoteSession]? { read("sessions.json") }
+    func saveSessions(_ sessions: [RemoteSession]) { write(sessions, "sessions.json") }
+
+    /// 模型目录按电脑缓存：会话页第一帧就能解析出显示名，不用等网络。
+    func loadModels() -> [RemoteModelInfo]? { read("models.json") }
+    func saveModels(_ models: [RemoteModelInfo]) { write(models, "models.json") }
+
+    func loadMessages(sessionID: String) -> [RemoteCachedMessage]? {
+        read("messages-\(safe(sessionID)).json")
+    }
+    func saveMessages(_ messages: [RemoteMessage], sessionID: String) {
+        let capped = Array(messages.suffix(100))
+        write(capped.map(RemoteCachedMessage.init), "messages-\(safe(sessionID)).json")
+        prune()
+    }
+
+    func loadInbox(sessionID: String) -> [RemoteInboxItem]? {
+        read("inbox-\(safe(sessionID)).json")
+    }
+    func saveInbox(_ items: [RemoteInboxItem], sessionID: String) {
+        write(items, "inbox-\(safe(sessionID)).json")
+    }
+
+    func loadOutbox() -> [RemoteOutboxItem] { read("outbox.json") ?? [] }
+    func saveOutbox(_ items: [RemoteOutboxItem]) {
+        write(Array(items.suffix(50)), "outbox.json")
+    }
+
+    func clear() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// 清掉展示缓存，保留 outbox：里面是还没发出去的消息。
+    func clearCache() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+            return
+        }
+        for file in files where file.lastPathComponent != "outbox.json" {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// 清掉每台电脑的展示缓存；根目录不存在时什么也不做。
+    static func clearAllCaches(root: URL = RemoteCache.defaultRoot) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey]
+        ) else { return }
+        for entry in entries where (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            RemoteCache(root: entry).clearCache()
+        }
+    }
+
+    private func safe(_ value: String) -> String {
+        value.replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+    }
+
+    /// 先按数量保留最近 20 个会话的消息缓存，再按总大小淘汰最旧的。
+    /// 只淘汰展示缓存（`messages-*.json`）；outbox 是待发送内容，inbox 可能有未读，都不动。
+    func prune(maxMessageFiles: Int = 20) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
+        ) else { return }
+        let messageFiles = files
+            .filter { $0.lastPathComponent.hasPrefix("messages-") }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+        for file in messageFiles.dropFirst(maxMessageFiles) {
+            try? FileManager.default.removeItem(at: file)
+        }
+
+        var total = Self.totalSize(root: root)
+        guard total > sizeLimit else { return }
+        // 保留的文件里从最旧的开始删，删到上限以内为止。
+        for file in messageFiles.prefix(maxMessageFiles).reversed() {
+            guard total > sizeLimit else { break }
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            try? FileManager.default.removeItem(at: file)
+            total -= size
+        }
+    }
+
+    /// 目录总字节数；不存在或不可读时记 0。
+    static func totalSize(root: URL = RemoteCache.defaultRoot) -> Int {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]
+        ) else { return 0 }
+        var total = 0
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            if values?.isRegularFile == true {
+                total += values?.fileSize ?? 0
+            }
+        }
+        return total
+    }
+
+    private func read<T: Decodable>(_ name: String) -> T? {
+        let url = root.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func write<T: Encodable>(_ value: T, _ name: String) {
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(value)
+            try data.write(to: root.appendingPathComponent(name), options: .atomic)
+        } catch {
+            // 缓存失败不影响远程功能。
+        }
+    }
+}

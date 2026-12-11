@@ -1,0 +1,155 @@
+name: Feral
+
+# 本机专属配置（签名团队等），不进仓库；缺失时 Makefile 的 generate 会先生成模板。
+include:
+  - path: project.local.yml
+
+options:
+  bundleIdPrefix: com.fi2zz
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "26.0"
+  groupSortPosition: top
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    # 只支持 iOS 26+：Liquid Glass 与 ScrollGeometry 直接使用，不再维护低版本分支。
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CLANG_ENABLE_MODULES: YES
+
+packages:
+  AlertToast:
+    url: ssh://git@github.com/elai950/AlertToast.git
+    exactVersion: "1.3.9"
+  Swiftus:
+    # https 被墙时走 SSH：SPM 底层是 git，靠全局 `insteadOf` 把 https 重写成 ssh。
+    url: ssh://git@github.com/Fi2zz/swiftus.git
+    # 0.1.8 尚未打 tag；先钉到修复 BUG-1~5 的提交，发版后改回 exactVersion。
+    revision: "0dbac48fae7b3f361cc5650a6a836dc7a45206b9"
+  MarkdownUI:
+    # GFM 渲染：表格、引用、任务列表、代码块结构都由它解析。
+    url: ssh://git@github.com/gonzalezreal/swift-markdown-ui.git
+    exactVersion: "2.4.1"
+  Highlightr:
+    # 代码块高亮；highlight.js 跑在 JavaScriptCore 里。
+    url: ssh://git@github.com/raspu/Highlightr.git
+    exactVersion: "2.3.0"
+  SlideMenu:
+    path: third_party/SlideMenu
+  DeepSeekTools:
+    path: Packages/DeepSeekTools
+  StreamTTSCore:
+    path: Packages/StreamTTSCore
+
+targets:
+  Feral:
+    type: application
+    platform: iOS
+    sources:
+      - path: Feral
+      # Mermaid 渲染器 Pele（MIT），作为资源打进 App，不进编译。
+      - path: third_party/Pele
+        buildPhase: resources
+        excludes:
+          - LICENSE-pele.txt
+          - README.md
+    dependencies:
+      - package: AlertToast
+        product: AlertToast
+      # 只取按需产品，跳过伞产品 Swiftus（它会把 Yams/CYaml 和 SwiftusTasks.Task 一起带进来）。
+      - package: Swiftus
+        product: SwiftusCore
+      - package: Swiftus
+        product: SwiftusFoundation
+      - package: Swiftus
+        product: SwiftusCredentials
+      - package: Swiftus
+        product: SwiftusLLM
+      - package: Swiftus
+        product: SwiftusAgent
+      - package: MarkdownUI
+        product: MarkdownUI
+      - package: Highlightr
+        product: Highlightr
+      - package: SlideMenu
+        product: SlideMenu
+      - package: DeepSeekTools
+        product: DeepSeekTools
+      - package: StreamTTSCore
+        product: StreamTTSCore
+    info:
+      path: Feral/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Feral
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        # 真机联调要打 http://<Mac 局域网地址>:8099，ATS 默认拦明文 HTTP。
+        # 这条只放开本地网络（私有网段与 .local），公网请求仍然强制 HTTPS。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        NSMicrophoneUsageDescription: 按住说话需要录音，音频会发送给 DeepSeek 转写成文字。
+        NSCameraUsageDescription: 扫描电脑上的 OpenCode 配对二维码需要相机。
+        NSLocalNetworkUsageDescription: 连接同一网络里的 OpenCode 电脑。
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fi2zz.feral
+        PRODUCT_NAME: Feral
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+
+  FeralTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FeralTests
+    dependencies:
+      - target: Feral
+      - package: DeepSeekTools
+        product: DeepSeekTools
+      - package: StreamTTSCore
+        product: StreamTTSCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fi2zz.feral.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  FeralUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: FeralUITests
+    dependencies:
+      - target: Feral
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.fi2zz.feral.uitests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Feral:
+    build:
+      targets:
+        Feral: all
+        FeralTests: [test]
+        FeralUITests: [test]
+    run:
+      config: Release
+    test:
+      config: Debug
+      gatherCoverageData: true
+      targets:
+        - FeralTests
+        - FeralUITests

@@ -1,0 +1,224 @@
+import Foundation
+
+/// Kimi relay 上的 KAP REST 客户端。本任务只实现 meta；其余方法在后续任务补齐。
+final class KimiClient: RemoteAPI, @unchecked Sendable {
+    let server: RemoteServer
+    private let auth: KimiAuthStore
+    private let session: URLSession
+    let live: KimiLive
+
+    init(
+        server: RemoteServer,
+        auth: KimiAuthStore = .shared,
+        session: URLSession = .kimi,
+        transport: (any KimiTransport)? = nil
+    ) {
+        self.server = server
+        self.auth = auth
+        self.session = session
+        self.live = KimiLive(
+            server: server,
+            auth: auth,
+            transport: transport ?? URLSessionWebSocketTransport()
+        )
+    }
+
+    var cursorIsNumericOrdinal: Bool { true }
+
+    func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo {
+        let meta: KimiMeta = try await envelope("/api/v1/meta", origin: url)
+        guard let product = meta.product,
+              ["kimi-code-cli", "kimi-code-desktop"].contains(product)
+        else {
+            throw RemoteError("这台设备不是受支持的 Kimi Code。")
+        }
+        guard let kap = meta.kimiAgentProtocolVersion,
+              kap.split(separator: ".").first == "1"
+        else {
+            throw RemoteError("这台设备不是受支持的 Kimi Code。")
+        }
+        guard let version = meta.serverVersion,
+              Self.supports(version)
+        else {
+            throw RemoteError("这台设备不是受支持的 Kimi Code，或电脑上的 Kimi Code 太旧。请升级到 2.7 或更高。")
+        }
+        return RemoteServerInfo(
+            version: version,
+            pid: nil,
+            urls: nil,
+            product: meta.product,
+            kapVersion: meta.kimiAgentProtocolVersion
+        )
+    }
+
+    // MARK: - HTTP
+
+    private func deviceBase(origin: String) throws -> URL {
+        guard let deviceID = server.deviceID, !deviceID.isEmpty else {
+            throw RemoteError("这台 Kimi 设备缺少 device id，请重新添加。")
+        }
+        guard let root = URL(string: origin) ?? URL(string: server.url),
+              KimiRelay.isOfficial(root)
+        else {
+            throw RemoteError("Kimi relay 地址无效。")
+        }
+        return root.appending(path: "devices").appending(path: deviceID)
+    }
+
+    func perform(
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        origin: String? = nil
+    ) async throws -> (Data, Int) {
+        let base = try deviceBase(origin: origin ?? server.url)
+        var components = URLComponents(
+            url: base.appending(path: path), resolvingAgainstBaseURL: false
+        )
+        if !query.isEmpty { components?.queryItems = query }
+        guard let url = components?.url else {
+            throw RemoteError("Kimi 请求地址无效。")
+        }
+
+        var token: String
+        do {
+            token = try await auth.bearerToken()
+        } catch {
+            throw Self.unauthorized(error)
+        }
+        var result = try await send(url: url, method: method, body: body, token: token)
+        if result.1 == 401 {
+            do {
+                token = try await auth.bearerToken(forceRefresh: true)
+            } catch {
+                throw Self.unauthorized(error)
+            }
+            result = try await send(url: url, method: method, body: body, token: token)
+        }
+        return result
+    }
+
+    func envelope<T: Decodable>(
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        origin: String? = nil
+    ) async throws -> T {
+        let (data, status) = try await perform(
+            path, method: method, query: query, body: body, origin: origin
+        )
+        guard status == 200,
+              let envelope = try? JSONDecoder().decode(KimiEnvelope<T>.self, from: data),
+              envelope.code == 0,
+              let payload = envelope.data
+        else {
+            throw KimiError.map(status: status, data: data)
+        }
+        return payload
+    }
+
+    func raw(
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        origin: String? = nil
+    ) async throws -> Data {
+        let (data, status) = try await perform(
+            path, method: method, query: query, body: body, origin: origin
+        )
+        guard status == 200 else {
+            throw KimiError.map(status: status, data: data)
+        }
+        return data
+    }
+
+    func send(
+        _ path: String,
+        method: String = "POST",
+        body: Data? = nil,
+        origin: String? = nil
+    ) async throws {
+        let (data, status) = try await perform(path, method: method, body: body, origin: origin)
+        guard status == 200 else {
+            throw KimiError.map(status: status, data: data)
+        }
+    }
+
+    private func send(
+        url: URL, method: String, body: Data?, token: String
+    ) async throws -> (Data, Int) {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        } catch let error as URLError where error.code == .timedOut {
+            throw RemoteError("Kimi 请求超时（relay 限制约 30 秒）。")
+        }
+    }
+
+    private static func unauthorized(_ error: any Error) -> RemoteError {
+        if let remote = error as? RemoteError { return remote }
+        return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
+    }
+
+    private static func supports(_ version: String) -> Bool {
+        let parts = version.split(separator: ".").prefix(2).compactMap { Int($0) }
+        guard parts.count == 2 else { return false }
+        return parts[0] > 2 || (parts[0] == 2 && parts[1] >= 7)
+    }
+
+    // MARK: - Not implemented yet
+
+    private func unsupported() -> RemoteError {
+        RemoteError("Kimi Code 暂不支持这个操作。")
+    }
+
+    func redeemPairing(_ link: OpenCodePairingLink) async throws -> RemoteServer {
+        throw unsupported()
+    }
+
+    func switchAgent(server: RemoteServer, sessionID: String, agent: String) async throws {
+        throw unsupported()
+    }
+
+    func setMCPConnected(server: RemoteServer, name: String, connected: Bool) async throws {
+        throw unsupported()
+    }
+
+    func markViewed(server: RemoteServer, sessionID: String, idle: Int64) async throws {}
+
+    func events(server: RemoteServer) -> AsyncThrowingStream<RemoteEvent, Error> {
+        live.events()
+    }
+
+    func focusSession(_ sessionID: String?) async {
+        await live.focus(sessionID: sessionID)
+    }
+}
+
+private nonisolated struct KimiEnvelope<T: Decodable>: Decodable {
+    var code: Int
+    var msg: String?
+    var data: T?
+}
+
+private nonisolated struct KimiMeta: Decodable {
+    var product: String?
+    var serverVersion: String?
+    var kimiAgentProtocolVersion: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case product
+        case serverVersion = "server_version"
+        case kimiAgentProtocolVersion = "kimi_agent_protocol_version"
+    }
+}

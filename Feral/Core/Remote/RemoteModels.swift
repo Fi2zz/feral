@@ -1,0 +1,883 @@
+import Foundation
+
+/// 远程电脑的协议类型。旧钥匙串数据没有这个字段，按 OpenCode 解码。
+nonisolated enum RemoteProvider: String, Codable, Sendable {
+    case opencode
+    case kimiCode = "kimi-code"
+}
+
+/// 只放会影响 UI 是否渲染的 provider 差异。
+nonisolated struct RemoteCapabilities: Equatable, Sendable {
+    var readReceipts: Bool
+    var agentSwitching: Bool
+    var mcpToggle: Bool
+    var globalTextSearch: Bool
+
+    static let openCode = Self(
+        readReceipts: true,
+        agentSwitching: true,
+        mcpToggle: true,
+        globalTextSearch: true
+    )
+
+    static let kimiCode = Self(
+        readReceipts: false,
+        agentSwitching: false,
+        mcpToggle: false,
+        globalTextSearch: false
+    )
+
+    static func forProvider(_ provider: RemoteProvider) -> Self {
+        switch provider {
+        case .opencode: .openCode
+        case .kimiCode: .kimiCode
+        }
+    }
+}
+
+/// 远程历史游标的合并规则。Kimi 的游标是轮次 ordinal（数字字符串），OpenCode 是不透明字符串。
+nonisolated enum RemoteCursor {
+    static func min(_ current: String?, _ next: String?, numeric: Bool) -> String? {
+        guard numeric else { return current ?? next }
+        guard let next else { return nil }
+        guard let current, let lhs = Int(current), let rhs = Int(next) else { return next }
+        return String(Swift.min(lhs, rhs))
+    }
+}
+
+/// 一台已配对的电脑。地址与 token 只在 Keychain 里，远程消息不落在本地数据库。
+nonisolated struct RemoteServer: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    /// 当前使用的地址；每次连接或重连都会重新探测候选地址。
+    var url: String
+    var token: String
+    /// 同一台电脑的其他可达地址（LAN、Tailscale、--remote 隧道）。
+    var alternateURLs: [String]
+    /// Kimi 走官方 relay；OpenCode 保持原有直连。
+    var provider: RemoteProvider
+    /// Kimi relay 上的设备 id；OpenCode 为 nil。
+    var deviceID: String?
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        url: String,
+        token: String,
+        alternateURLs: [String] = [],
+        provider: RemoteProvider = .opencode,
+        deviceID: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.token = token
+        self.alternateURLs = alternateURLs
+        self.provider = provider
+        self.deviceID = deviceID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, url, token, alternateURLs, provider, deviceID
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        url = try container.decode(String.self, forKey: .url)
+        token = try container.decode(String.self, forKey: .token)
+        alternateURLs = try container.decodeIfPresent([String].self, forKey: .alternateURLs) ?? []
+        provider = try container.decodeIfPresent(RemoteProvider.self, forKey: .provider) ?? .opencode
+        deviceID = try container.decodeIfPresent(String.self, forKey: .deviceID)
+    }
+
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return Self.normalizedOrigin(url).flatMap { URL(string: $0)?.host } ?? "电脑"
+    }
+
+    /// 去重后的候选地址，保留首选地址在前。
+    var candidateURLs: [String] {
+        var seen: Set<String> = []
+        return ([url] + alternateURLs).compactMap(Self.normalizedOrigin).filter {
+            seen.insert($0).inserted
+        }
+    }
+
+    func choosing(_ address: String) -> RemoteServer {
+        var copy = self
+        copy.url = Self.normalizedOrigin(address) ?? address
+        return copy
+    }
+
+    /// HTTP(S)、带 host、无凭据/查询/片段，路径只能是空或 `/`。
+    static func normalizedOrigin(_ raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: text),
+              let scheme = components.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              let host = components.host, !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              components.path.isEmpty || components.path == "/",
+              components.port.map({ (1...65535).contains($0) }) ?? true
+        else { return nil }
+        components.scheme = scheme
+        components.host = host.lowercased()
+        components.path = ""
+        if (scheme == "http" && components.port == 80) || (scheme == "https" && components.port == 443) {
+            components.port = nil
+        }
+        return components.url?.absoluteString
+    }
+}
+
+/// 已配对电脑的 Keychain 存储。一个 JSON blob，token 跟着 server 一起存。
+nonisolated struct RemoteServerStore: Sendable {
+    let service: String
+    let account: String
+
+    init(
+        service: String = "com.fi2zz.feral.remote-servers",
+        account: String = "servers"
+    ) {
+        self.service = service
+        self.account = account
+    }
+
+    func load() throws -> [RemoteServer] {
+        guard let raw = try KeychainStore.read(service: service, account: account),
+              let data = raw.data(using: .utf8)
+        else { return [] }
+        return try JSONDecoder().decode([RemoteServer].self, from: data)
+    }
+
+    func save(_ servers: [RemoteServer]) throws {
+        let data = try JSONEncoder().encode(servers)
+        try KeychainStore.write(
+            String(decoding: data, as: UTF8.self),
+            service: service,
+            account: account
+        )
+    }
+
+    @discardableResult
+    func upsert(_ server: RemoteServer) throws -> [RemoteServer] {
+        var servers = try load()
+        if let index = servers.firstIndex(where: { $0.id == server.id }) {
+            servers[index] = server
+        } else {
+            servers.append(server)
+        }
+        try save(servers)
+        return servers
+    }
+
+    @discardableResult
+    func remove(id: String) throws -> [RemoteServer] {
+        let servers = try load().filter { $0.id != id }
+        try save(servers)
+        return servers
+    }
+}
+
+nonisolated struct RemoteServerInfo: Decodable, Equatable, Sendable {
+    nonisolated struct Paths: Decodable, Equatable, Sendable {
+        var tmp: String
+    }
+
+    var version: String
+    var pid: Int?
+    var urls: [String]?
+    /// OpenCode 的临时目录；没有它就不支持上传。
+    var paths: Paths? = nil
+    /// Kimi 的 meta 字段；OpenCode 为 nil。
+    var product: String? = nil
+    var kapVersion: String? = nil
+
+    /// 带 token 的已配对 server 只可能是同一台；无 token 的手动地址要求地址列表有交集。
+    func identifies(_ server: RemoteServer) -> Bool {
+        if server.provider == .kimiCode { return true }
+        guard server.token.isEmpty else { return true }
+        guard let urls, !urls.isEmpty else { return false }
+        let ours = Set(server.candidateURLs)
+        return urls.contains { url in
+            RemoteServer.normalizedOrigin(url).map(ours.contains) ?? false
+        }
+    }
+}
+
+/// 发给 agent 的服务端文件引用；走 prompt 的 `metadata.attachments`。
+nonisolated struct RemoteFileReference: Codable, Equatable, Identifiable, Sendable {
+    var name: String
+    var mime: String
+    var path: String
+
+    var id: String { path }
+
+    /// 桌面端一致的模型可见引用行；展示时会被剥掉。
+    static func referenceLine(_ file: RemoteFileReference) -> String {
+        "Attached file: `\(file.path)`"
+    }
+
+    static func modelText(_ text: String, files: [RemoteFileReference]) -> String {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [text]
+        return (typed + files.map(referenceLine)).joined(separator: "\n")
+    }
+
+    static func strippingReferenceLines(
+        _ text: String, files: [RemoteFileReference]
+    ) -> String {
+        guard !files.isEmpty else { return text }
+        let references = Set(files.map(referenceLine))
+        return text
+            .components(separatedBy: "\n")
+            .filter { !references.contains($0) }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+nonisolated struct RemoteSession: Hashable, Identifiable, Sendable, Codable {
+    var id: String
+    var projectID: String
+    var title: String
+    var directory: String
+    var updatedAt: Date
+    var idleMilliseconds: Int64?
+    var viewedMilliseconds: Int64?
+    var model: String?
+    /// 当前会话的思考强度（模型 variant）；nil 是模型默认。
+    var modelVariant: String? = nil
+    var agent: String? = nil
+    var cost: Double? = nil
+    var parentID: String?
+
+    var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未命名会话" : trimmed
+    }
+
+    var isUnread: Bool {
+        guard let idleMilliseconds else { return false }
+        return idleMilliseconds > (viewedMilliseconds ?? 0)
+    }
+}
+
+nonisolated struct RemoteCommand: Equatable, Identifiable, Sendable {
+    var name: String
+    var description: String?
+    var id: String { name }
+}
+
+nonisolated struct RemoteJob: Equatable, Identifiable, Sendable {
+    var id: String
+    var kind: String
+    var sessionID: String
+    var status: String
+}
+
+nonisolated struct RemoteFileEntry: Equatable, Identifiable, Sendable, Decodable {
+    var path: String
+    var type: String
+    var id: String { path }
+    var isDirectory: Bool { type == "directory" }
+}
+
+nonisolated struct RemoteFileListing: Equatable, Sendable {
+    var directory: String
+    var entries: [RemoteFileEntry]
+}
+
+nonisolated struct RemoteShell: Equatable, Identifiable, Sendable {
+    var id: String
+    var command: String
+    var status: String
+    var output: String = ""
+}
+
+nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
+    var providerID: String
+    var modelID: String
+    var name: String
+    /// 目录键；消息里的 model ref 用的是它，可能和 modelID 不同。
+    var catalogID: String? = nil
+    var contextLimit: Int? = nil
+    /// 这台电脑给该模型提供的思考强度（OpenCode 的 reasoning variants）。
+    /// 空数组表示该模型不支持调节。
+    var variants: [String] = []
+
+    var id: String { "\(providerID)/\(modelID)" }
+
+    /// 会话里的 model ref 可能带 provider 前缀，和 `id` / `modelID` 不一致。
+    func matches(_ ref: String?) -> Bool {
+        guard let ref, !ref.isEmpty else { return false }
+        return ref == modelID || ref == id || ref == catalogID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case providerID, modelID, name, catalogID, contextLimit, variants
+    }
+
+    init(
+        providerID: String,
+        modelID: String,
+        name: String,
+        catalogID: String? = nil,
+        contextLimit: Int? = nil,
+        variants: [String] = []
+    ) {
+        self.providerID = providerID
+        self.modelID = modelID
+        self.name = name
+        self.catalogID = catalogID
+        self.contextLimit = contextLimit
+        self.variants = variants
+    }
+
+    /// 旧缓存没有 variants 字段，按空数组读，避免整份目录解码失败。
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        providerID = try container.decode(String.self, forKey: .providerID)
+        modelID = try container.decode(String.self, forKey: .modelID)
+        name = try container.decode(String.self, forKey: .name)
+        catalogID = try container.decodeIfPresent(String.self, forKey: .catalogID)
+        contextLimit = try container.decodeIfPresent(Int.self, forKey: .contextLimit)
+        variants = try container.decodeIfPresent([String].self, forKey: .variants) ?? []
+    }
+}
+
+/// 思考强度的排序和显示名。服务器只给 id，顺序和文案在这里统一。
+nonisolated enum RemoteModelVariant {
+    private static let order = [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    ]
+
+    static func sorted(_ ids: [String]) -> [String] {
+        ids.enumerated().sorted { lhs, rhs in
+            let left = order.firstIndex(of: lhs.element) ?? order.count + lhs.offset
+            let right = order.firstIndex(of: rhs.element) ?? order.count + rhs.offset
+            return left < right
+        }.map(\.element)
+    }
+
+    static func label(_ id: String) -> String {
+        switch id {
+        case "none": "关闭"
+        case "minimal": "最低"
+        case "low": "低"
+        case "medium": "中"
+        case "high": "高"
+        case "xhigh": "极高"
+        case "max": "最高"
+        case "ultra": "极限"
+        default: id
+        }
+    }
+}
+
+/// 最新一条 assistant 消息实际占用的上下文，以及产出它的模型。
+nonisolated struct RemoteContextUsage: Equatable, Sendable {
+    var tokens: Int
+    var modelProviderID: String?
+    var modelID: String?
+}
+
+nonisolated struct RemoteMessagesPage: Equatable, Sendable {
+    var messages: [RemoteMessage]
+    var nextCursor: String? = nil
+    var contextUsage: RemoteContextUsage? = nil
+}
+
+nonisolated struct RemoteAgentInfo: Equatable, Identifiable, Sendable {
+    var name: String
+    var description: String?
+    var id: String { name }
+}
+
+nonisolated struct RemoteMCPServer: Equatable, Identifiable, Sendable {
+    var name: String
+    var status: String
+    var id: String { name }
+
+    var isConnected: Bool { status == "connected" }
+}
+
+nonisolated struct RemoteProject: Equatable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var directory: String
+
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return URL(fileURLWithPath: directory).lastPathComponent
+    }
+}
+
+nonisolated enum RemoteRole: String, Equatable, Sendable {
+    case user
+    case assistant
+    case shell
+    case system
+}
+
+nonisolated enum RemoteMessageStatus: Equatable, Sendable {
+    case sending
+    case sent
+    case failed(String)
+}
+
+nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
+    enum Status: String, Equatable, Sendable {
+        case running
+        case succeeded
+        case failed
+    }
+
+    var id: String
+    var name: String
+    var status: Status
+    var input: String?
+    var output: String?
+    var diff: String? = nil
+    var files: [String] = []
+}
+
+nonisolated struct RemoteImageRef: Codable, Equatable, Sendable {
+    var sessionID: String
+    var fileID: String
+    var mime: String
+    var name: String?
+}
+
+nonisolated struct RemoteImage: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    /// 发送中或已加载的历史图片有值；只有 ref 时为空。
+    var data: Data?
+    var mime: String
+    var name: String?
+    /// 历史消息里的图片引用；加载后回填 data。
+    var remote: RemoteImageRef?
+
+    init(id: String, data: Data, mime: String, name: String? = nil) {
+        self.id = id
+        self.data = data
+        self.mime = mime
+        self.name = name
+        self.remote = nil
+    }
+
+    init(id: String, remote: RemoteImageRef) {
+        self.id = id
+        self.data = nil
+        self.mime = remote.mime
+        self.name = remote.name
+        self.remote = remote
+    }
+}
+
+/// 产出这一轮回答的模型。
+nonisolated struct RemoteMessageModel: Equatable, Sendable {
+    var providerID: String?
+    var modelID: String
+    var catalogID: String? = nil
+    var variant: String? = nil
+}
+
+nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
+    var id: String
+    var role: RemoteRole
+    var text: String
+    var reasoning: String
+    var tools: [RemoteTool]
+    var status: RemoteMessageStatus
+    var images: [RemoteImage]
+    var files: [RemoteFileReference] = []
+    /// assistant 这一步用的模型、agent 和耗时；其他角色为 nil。
+    var model: RemoteMessageModel? = nil
+    var agent: String? = nil
+    var durationMilliseconds: Int64? = nil
+    /// 服务端时间戳（毫秒）。一轮回答由多条 assistant 消息组成，用它们算总耗时。
+    var createdMilliseconds: Double? = nil
+    var completedMilliseconds: Double? = nil
+
+    init(
+        id: String,
+        role: RemoteRole,
+        text: String = "",
+        reasoning: String = "",
+        tools: [RemoteTool] = [],
+        status: RemoteMessageStatus = .sent,
+        images: [RemoteImage] = [],
+        files: [RemoteFileReference] = [],
+        model: RemoteMessageModel? = nil,
+        agent: String? = nil,
+        durationMilliseconds: Int64? = nil,
+        createdMilliseconds: Double? = nil,
+        completedMilliseconds: Double? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.reasoning = reasoning
+        self.tools = tools
+        self.status = status
+        self.images = images
+        self.files = files
+        self.model = model
+        self.agent = agent
+        self.durationMilliseconds = durationMilliseconds
+        self.createdMilliseconds = createdMilliseconds
+        self.completedMilliseconds = completedMilliseconds
+    }
+}
+
+/// 一问一答之间的一整轮：中间可能有很多条 assistant 消息（每条一步）。
+nonisolated struct RemoteTurn: Identifiable, Equatable, Sendable {
+    /// 这一轮第一条 assistant 消息的 id；后续步骤追加时保持不变。
+    var id: String
+    var assistants: [RemoteMessage]
+
+    var text: String {
+        assistants
+            .map(\.text)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
+    }
+
+    var reasoning: [String] {
+        assistants.map(\.reasoning).filter { !$0.isEmpty }
+    }
+
+    var tools: [RemoteTool] {
+        assistants.flatMap(\.tools)
+    }
+
+    /// 最后一步的模型就是这一轮回答的模型。
+    var model: RemoteMessageModel? {
+        assistants.last { $0.model != nil }?.model
+    }
+
+    var agent: String? {
+        assistants.last { $0.agent != nil }?.agent
+    }
+
+    /// 从第一步开始到最后一步结束的总耗时。
+    var durationMilliseconds: Int64? {
+        if let start = assistants.first?.createdMilliseconds,
+           let end = assistants.last?.completedMilliseconds,
+           end >= start {
+            return Int64(end - start)
+        }
+        return assistants.compactMap(\.durationMilliseconds).last
+    }
+
+    var activitySummary: String? {
+        RemoteActivitySummary.text(tools: tools, reasoningCount: reasoning.count)
+    }
+
+    /// 最后一步报告完成时间才算这一轮结束；结束时才显示模型和耗时。
+    var isFinished: Bool {
+        assistants.last?.completedMilliseconds != nil
+    }
+}
+
+/// 聊天流里的一行：单独的消息，或整轮 assistant 回答。
+nonisolated enum RemoteTranscriptEntry: Identifiable, Equatable, Sendable {
+    case message(RemoteMessage)
+    case turn(RemoteTurn)
+
+    var id: String {
+        switch self {
+        case let .message(message): message.id
+        case let .turn(turn): turn.id
+        }
+    }
+
+    /// 连续的 assistant 消息合并成一整轮；其他消息各自一行。
+    static func rows(from messages: [RemoteMessage]) -> [RemoteTranscriptEntry] {
+        var rows: [RemoteTranscriptEntry] = []
+        var turn: RemoteTurn?
+        for message in messages {
+            if message.role == .assistant {
+                if turn != nil {
+                    turn?.assistants.append(message)
+                } else {
+                    turn = RemoteTurn(id: message.id, assistants: [message])
+                }
+                continue
+            }
+            if let grouped = turn {
+                rows.append(.turn(grouped))
+                turn = nil
+            }
+            rows.append(.message(message))
+        }
+        if let turn { rows.append(.turn(turn)) }
+        return rows
+    }
+}
+
+/// 一轮回答里工具和思考的聚合：「2 个命令，8 处编辑，4 次思考，3 次读取」。
+nonisolated enum RemoteActivitySummary {
+    enum Kind: String, Equatable, CaseIterable, Sendable {
+        case command, edit, read, search, fetch, other, thought
+
+        var label: String {
+            switch self {
+            case .command: "个命令"
+            case .edit: "处编辑"
+            case .read: "次读取"
+            case .search: "次搜索"
+            case .fetch: "次抓取"
+            case .other: "个工具"
+            case .thought: "次思考"
+            }
+        }
+    }
+
+    struct Count: Equatable, Sendable {
+        var kind: Kind
+        var count: Int
+    }
+
+    /// 按固定顺序给出非零项；思考排在最后，按思考块数计。
+    static func counts(tools: [RemoteTool], reasoningCount: Int) -> [Count] {
+        var tally: [Kind: Int] = [:]
+        for tool in tools {
+            tally[kind(for: tool.name), default: 0] += 1
+        }
+        if reasoningCount > 0 { tally[.thought, default: 0] += reasoningCount }
+        return Kind.allCases.compactMap { kind in
+            guard let count = tally[kind], count > 0 else { return nil }
+            return Count(kind: kind, count: count)
+        }
+    }
+
+    static func text(tools: [RemoteTool], reasoningCount: Int) -> String? {
+        let counts = counts(tools: tools, reasoningCount: reasoningCount)
+        guard !counts.isEmpty else { return nil }
+        return counts
+            .map { "\($0.count) \($0.kind.label)" }
+            .joined(separator: "，")
+    }
+
+    static func kind(for toolName: String) -> Kind {
+        switch toolName.lowercased() {
+        case "bash", "shell", "exec", "terminal", "cmd":
+            .command
+        case "edit", "write", "patch", "multiedit", "apply_patch", "str_replace", "create":
+            .edit
+        case "read", "view", "cat", "open":
+            .read
+        case "grep", "glob", "list", "ls", "search", "find":
+            .search
+        case "webfetch", "fetch", "curl", "http":
+            .fetch
+        default:
+            .other
+        }
+    }
+}
+
+/// 每轮回答底部那行元信息：「Build · DeepSeek V4.1 Flash 1017 · 6m 15s」。
+nonisolated enum RemoteTurnLabel {
+    static func text(
+        agent: String?,
+        model: String?,
+        durationMilliseconds: Int64?
+    ) -> String? {
+        var parts: [String] = []
+        if let agent = capitalized(agent) { parts.append(agent) }
+        if let model, !model.isEmpty { parts.append(model) }
+        if let durationMilliseconds { parts.append(duration(durationMilliseconds)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 模型目录里的显示名；ref 用的是目录键，找不到就退回原始 id。
+    static func modelName(
+        _ model: RemoteMessageModel?,
+        models: [RemoteModelInfo]
+    ) -> String? {
+        guard let model else { return nil }
+        let matches: (RemoteModelInfo) -> Bool = {
+            $0.modelID == model.modelID || $0.catalogID == model.modelID
+        }
+        let match = models.first { $0.providerID == model.providerID && matches($0) }
+            ?? models.first(where: matches)
+        if let name = match?.name, !name.isEmpty { return name }
+        return model.modelID
+    }
+
+    static func capitalized(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first else { return nil }
+        return first.uppercased() + trimmed.dropFirst()
+    }
+
+    static func duration(_ milliseconds: Int64) -> String {
+        let seconds = max(0, milliseconds / 1000)
+        if seconds < 60 { return "\(seconds)s" }
+        let minutes = seconds / 60
+        if minutes < 60 {
+            let rest = seconds % 60
+            return rest == 0 ? "\(minutes)m" : "\(minutes)m \(rest)s"
+        }
+        let hours = minutes / 60
+        let rest = minutes % 60
+        return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
+    }
+}
+
+nonisolated enum RemotePromptStatus: String, Equatable, Sendable {
+    case running
+    case queued
+    case blocked
+    case failed
+}
+
+nonisolated struct RemotePromptReceipt: Equatable, Sendable {
+    var promptID: String
+    var userMessageID: String?
+    var status: RemotePromptStatus
+}
+
+nonisolated enum RemoteDelivery: String, Codable, Equatable, Sendable {
+    case steer
+    case queue
+}
+
+nonisolated enum RemotePermissionDecision: String, Codable, Equatable, Sendable {
+    case once
+    case always
+    case reject
+}
+
+nonisolated struct RemoteInboxItem: Equatable, Identifiable, Sendable, Codable {
+    var id: String
+    var sessionID: String = ""
+    var text: String
+    var delivery: RemoteDelivery
+    var isCompaction: Bool
+}
+
+nonisolated struct RemotePermissionRequest: Equatable, Identifiable, Sendable {
+    var id: String
+    var sessionID: String
+    var action: String
+    var resources: [String]
+    var save: [String]?
+    var diff: String? = nil
+}
+
+nonisolated struct RemoteFormOption: Equatable, Identifiable, Sendable {
+    var value: String
+    var label: String
+    var description: String?
+    var id: String { value }
+}
+
+nonisolated enum RemoteFormFieldType: String, Equatable, Sendable {
+    case string
+    case number
+    case integer
+    case boolean
+    case multiselect
+    case external
+}
+
+nonisolated struct RemoteFormField: Equatable, Identifiable, Sendable {
+    var key: String
+    var type: RemoteFormFieldType
+    var title: String?
+    var description: String?
+    var required: Bool?
+    var options: [RemoteFormOption]?
+    var custom: Bool?
+    var defaultValue: RemoteFormValue?
+    var id: String { key }
+}
+
+nonisolated enum RemoteFormValue: Codable, Equatable, Sendable {
+    case string(String)
+    case number(Double)
+    case boolean(Bool)
+    case strings([String])
+    /// 选项 + 自由文本；Kimi 的「其他」回答需要同时表达两者。
+    case selection([String], String?)
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let value = try? container.decode(Bool.self) { self = .boolean(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else { self = .strings(try container.decode([String].self)) }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .string(value):
+            try container.encode(value)
+        case let .number(value):
+            try container.encode(value)
+        case let .boolean(value):
+            try container.encode(value)
+        case let .strings(value):
+            try container.encode(value)
+        case let .selection(ids, other):
+            if ids.count == 1, other == nil {
+                try container.encode(ids[0])
+            } else if ids.isEmpty {
+                try container.encode(other ?? "")
+            } else {
+                var values = ids
+                if let other { values.append(other) }
+                try container.encode(values)
+            }
+        }
+    }
+}
+
+nonisolated struct RemoteFormRequest: Equatable, Identifiable, Sendable {
+    var id: String
+    var sessionID: String
+    var title: String
+    var fields: [RemoteFormField]
+    var metadata: [String: String]?
+
+    var isQuestion: Bool { metadata?["kind"] == "question" }
+    var isGlobal: Bool { sessionID == "global" }
+
+    var defaultAnswers: [String: RemoteFormValue] {
+        Dictionary(uniqueKeysWithValues: fields.compactMap { field in
+            guard let value = field.defaultValue else { return nil }
+            return (field.key, value)
+        })
+    }
+}
+
+nonisolated struct RemotePendingRequests: Equatable, Sendable {
+    var permissions: [RemotePermissionRequest] = []
+    var forms: [RemoteFormRequest] = []
+
+    var isEmpty: Bool { permissions.isEmpty && forms.isEmpty }
+}
+
+nonisolated struct RemoteError: LocalizedError, Equatable, Sendable {
+    var message: String
+    var statusCode: Int?
+
+    var errorDescription: String? { message }
+
+    init(_ message: String, statusCode: Int? = nil) {
+        self.message = message
+        self.statusCode = statusCode
+    }
+}

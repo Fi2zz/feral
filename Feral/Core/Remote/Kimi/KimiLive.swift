@@ -1,0 +1,317 @@
+import Foundation
+
+actor KimiLive {
+    private let server: RemoteServer
+    private let auth: KimiAuthStore
+    private let transport: any KimiTransport
+    private let clientID: String
+    private let responseTimeout: Duration
+
+    private var continuation: AsyncThrowingStream<RemoteEvent, Error>.Continuation?
+    private var receiveTask: Task<Void, Never>?
+    private var router = KimiFrameRouter()
+    private var focused: String?
+    private var tasks: [String: KimiTaskDTO] = [:]
+    private var outputs: [String: String] = [:]
+    private var opened = false
+    private var started = false
+    private var subscribeRequestID: String?
+    private var pending: [String: CheckedContinuation<Int, Error>] = [:]
+
+    init(
+        server: RemoteServer,
+        auth: KimiAuthStore = .shared,
+        transport: any KimiTransport = URLSessionWebSocketTransport(),
+        clientID: String = KimiDeviceIdentity.current,
+        responseTimeout: Duration = .seconds(5)
+    ) {
+        self.server = server
+        self.auth = auth
+        self.transport = transport
+        self.clientID = clientID
+        self.responseTimeout = responseTimeout
+    }
+
+    nonisolated func events() -> AsyncThrowingStream<RemoteEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.onTermination = { _ in
+                Task { await self.stop() }
+            }
+            Task { await self.start(continuation) }
+        }
+    }
+
+    func focus(sessionID: String?) async {
+        guard focused != sessionID else { return }
+        let previous = focused
+        focused = sessionID
+        router.focus(sessionID)
+        tasks = [:]
+        outputs = [:]
+
+        if opened, let previous {
+            try? await sendJSON([
+                "type": "unsubscribe",
+                "request_id": UUID().uuidString,
+                "session_id": previous,
+            ])
+        }
+        if opened, let sessionID {
+            let requestID = UUID().uuidString
+            subscribeRequestID = requestID
+            try? await sendJSON([
+                "type": "subscribe",
+                "request_id": requestID,
+                "session_id": sessionID,
+                "agent_ids": ["main"],
+            ])
+        }
+    }
+
+    private func start(_ continuation: AsyncThrowingStream<RemoteEvent, Error>.Continuation) async {
+        if started { await stop() }
+        started = true
+        self.continuation = continuation
+        do {
+            let token = try await tokenForConnection()
+            let url = try webSocketURL()
+            do {
+                try await transport.open(
+                    url: url, headers: ["Authorization": "Bearer \(token)"]
+                )
+            } catch {
+                // 握手 401 在 URLSession 里拿不到状态码；刷新一次再试。
+                let refreshed = try await auth.bearerToken(forceRefresh: true)
+                try await transport.open(
+                    url: url, headers: ["Authorization": "Bearer \(refreshed)"]
+                )
+            }
+            opened = true
+            continuation.yield(.connected)
+            if let focused {
+                let requestID = UUID().uuidString
+                subscribeRequestID = requestID
+                try? await sendJSON([
+                    "type": "subscribe",
+                    "request_id": requestID,
+                    "session_id": focused,
+                    "agent_ids": ["main"],
+                ])
+            }
+            receiveTask = Task { [weak self] in
+                await self?.receiveLoop()
+            }
+        } catch {
+            finish((error as? RemoteError) ?? RemoteError(error.localizedDescription))
+        }
+    }
+
+    private func tokenForConnection() async throws -> String {
+        do {
+            return try await auth.bearerToken()
+        } catch {
+            throw RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
+        }
+    }
+
+    private func receiveLoop() async {
+        do {
+            for try await text in transport.frames() {
+                if Task.isCancelled { return }
+                await handle(text)
+            }
+            finish(RemoteError("Kimi 事件流已断开。"))
+        } catch {
+            finish((error as? RemoteError) ?? RemoteError(error.localizedDescription))
+        }
+    }
+
+    private func handle(_ text: String) async {
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = object["type"] as? String
+        else { return }
+
+        if type == "ping" {
+            var pong: [String: Any] = ["type": "pong"]
+            if let nonce = object["nonce"] { pong["nonce"] = nonce }
+            try? await sendJSON(pong)
+            return
+        }
+        if type == "response" {
+            guard let requestID = object["request_id"] as? String else { return }
+            let code = object["code"] as? Int ?? 0
+            if requestID == subscribeRequestID {
+                subscribeRequestID = nil
+                if code != 0 {
+                    finish(RemoteError("Kimi 订阅失败（code \(code)）。"))
+                }
+                return
+            }
+            resolvePending(requestID, code: code)
+            return
+        }
+        if type == "task.list" || type == "task" || type == "task.output" {
+            updateTasks(type: type, object: object)
+        }
+
+        for event in router.handle(text) {
+            continuation?.yield(event)
+        }
+    }
+
+    func shells() -> [RemoteShell] {
+        tasks.values.compactMap { $0.shell() }.filter { $0.status == "running" }
+    }
+
+    func jobs() -> [RemoteJob] {
+        tasks.values
+            .filter { $0.kind != "shell" && $0.status == "running" }
+            .map { RemoteJob(
+                id: $0.taskID,
+                kind: $0.kind ?? "task",
+                sessionID: focused ?? "",
+                status: $0.status ?? ""
+            ) }
+    }
+
+    func output(taskID: String) -> String {
+        outputs[taskID] ?? ""
+    }
+
+    func stopTask(_ taskID: String) async throws {
+        guard let focused else { return }
+        let requestID = UUID().uuidString
+        let code = try await request(
+            requestID,
+            sending: [
+                "type": "task.stop",
+                "request_id": requestID,
+                "session_id": focused,
+                "agent_id": "main",
+                "task_id": taskID,
+            ]
+        )
+        guard code == 0 else {
+            throw RemoteError("停止任务失败（code \(code)）。")
+        }
+    }
+
+    /// 发送一条带 request_id 的控制帧，等到对应的 `response` 才返回。
+    private func request(_ requestID: String, sending message: [String: Any]) async throws -> Int {
+        let timeoutDuration = responseTimeout
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: timeoutDuration)
+            await self?.failPending(requestID, error: RemoteError("操作超时，请重试。"))
+        }
+        defer { timeout.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pending[requestID] = continuation
+            Task {
+                do {
+                    try await self.sendJSON(message)
+                } catch {
+                    await self.failPending(requestID, error: error)
+                }
+            }
+        }
+    }
+
+    private func resolvePending(_ requestID: String, code: Int) {
+        guard let continuation = pending.removeValue(forKey: requestID) else { return }
+        continuation.resume(returning: code)
+    }
+
+    private func failPending(_ requestID: String, error: any Error) {
+        guard let continuation = pending.removeValue(forKey: requestID) else { return }
+        continuation.resume(throwing: error)
+    }
+
+    private func failAllPending(_ error: any Error) {
+        let continuations = pending.values
+        pending = [:]
+        for continuation in continuations {
+            continuation.resume(throwing: error)
+        }
+    }
+
+    private func updateTasks(type: String, object: [String: Any]) {
+        switch type {
+        case "task.list":
+            tasks = [:]
+            for raw in (object["tasks"] as? [[String: Any]]) ?? [] {
+                if let task = decode(KimiTaskDTO.self, from: raw) {
+                    tasks[task.taskID] = task
+                }
+            }
+        case "task":
+            let raw = object["task"] as? [String: Any] ?? object
+            if let task = decode(KimiTaskDTO.self, from: raw) {
+                tasks[task.taskID] = task
+            }
+        case "task.output":
+            guard let taskID = object["task_id"] as? String,
+                  let text = object["text"] as? String
+            else { return }
+            if (object["offset"] as? Int) == 0 { outputs[taskID] = "" }
+            outputs[taskID, default: ""] += text
+        default:
+            break
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from object: Any) -> T? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    func stop() async {
+        receiveTask?.cancel()
+        receiveTask = nil
+        continuation?.finish()
+        continuation = nil
+        opened = false
+        started = false
+        tasks = [:]
+        outputs = [:]
+        failAllPending(RemoteError("Kimi 连接已关闭。"))
+        await transport.close()
+    }
+
+    private func finish(_ error: any Error) {
+        continuation?.finish(throwing: error)
+        continuation = nil
+        receiveTask = nil
+        opened = false
+        started = false
+        tasks = [:]
+        outputs = [:]
+        failAllPending(error)
+        Task { await transport.close() }
+    }
+
+    private func sendJSON(_ object: [String: Any]) async throws {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        try await transport.send(text)
+    }
+
+    private func webSocketURL() throws -> URL {
+        guard let deviceID = server.deviceID, !deviceID.isEmpty else {
+            throw RemoteError("这台 Kimi 设备缺少 device id，请重新添加。")
+        }
+        guard let base = URL(string: server.url),
+              KimiRelay.isOfficial(base),
+              var components = URLComponents(string: server.url)
+        else {
+            throw RemoteError("Kimi relay 地址无效。")
+        }
+        components.scheme = "wss"
+        components.path = "/devices/\(deviceID)/api/v1/ws"
+        components.queryItems = [URLQueryItem(name: "client_id", value: clientID)]
+        guard let url = components.url else {
+            throw RemoteError("Kimi relay 地址无效。")
+        }
+        return url
+    }
+}
