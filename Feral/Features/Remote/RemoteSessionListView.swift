@@ -72,15 +72,6 @@ struct RemoteSessionListView: View {
                         .listRowBackground(Color.clear)
                 }
             }
-
-            if store.isShowingCached {
-                Section {
-                    Label("显示的是上次缓存，正在连接电脑…", systemImage: "clock.arrow.circlepath")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             if visibleSessions.isEmpty {
                 Section {
                     ContentUnavailableView(
