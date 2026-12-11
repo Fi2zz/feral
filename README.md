@@ -10,7 +10,7 @@ OpenAI 兼容 wire 层调用。
 
 ```bash
 make help          # 全部目标
-make test          # 跑两个包的单测 + 模拟器上全部用例
+make test          # 跑 StreamTTSCore 单测 + 模拟器上全部用例
 make run           # 编译 → 装到已连接的手机 → 启动
 ```
 
@@ -99,8 +99,12 @@ ASR 需要**一把独立的 DeepSeek API Key**：设置页「DeepSeek 语音」�
 DeepSeek provider、音频会话和中断处理。来电、拔耳机、按住说话、退后台、切会话都会立即停播；
 播报失败只影响这一次朗读，不阻塞聊天，提示是非模态的。
 
-DeepSeek 客户端在本地 Swift Package `Packages/DeepSeekTools` 里，ASR/TTS/搜索共用
-`DeepSeekToolsClient` 和一把 Key；`make test-package` 会分别跑两个包的单测。
+DeepSeek 客户端在独立仓库 [Fi2zz/deepseek_tools](https://github.com/Fi2zz/deepseek_tools)，
+按 `1.0.0` 版本依赖；ASR/TTS/搜索共用 `DeepSeekToolsClient` 和一把 Key。
+`make test-package` 只跑 StreamTTSCore，DeepSeekTools 的单测在新仓库的 CI 跑。
+
+改 DeepSeekTools 时，在 Xcode 的 Package Dependencies 里对 DeepSeekTools 选
+「Use Local Package」，指到 `../deepseek_tools`；`make generate` 重生成工程后需要重选。
 
 ### 智能搜索
 
@@ -228,10 +232,11 @@ Feral/
 └── Resources/      Assets.xcassets、Info.plist（由 xcodegen 生成）
 FeralTests/         swift-testing 用例
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）
-Packages/DeepSeekTools/  DeepSeek ASR/TTS 客户端（本地 Swift Package，可独立开源）
 Packages/StreamTTSCore/  vendored 流式 PCM 播放核心（MIT）
 docs/               Swiftus 接入文档
 ```
+
+DeepSeek 客户端已独立到 [Fi2zz/deepseek_tools](https://github.com/Fi2zz/deepseek_tools)，按 `1.0.0` 远端依赖。
 
 > WebView 版聊天流的完整实现备份在 `backup/web-chat-transcript` 分支。
 
