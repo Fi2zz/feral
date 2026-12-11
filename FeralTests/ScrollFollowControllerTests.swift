@@ -9,78 +9,132 @@ struct ScrollFollowControllerTests {
         let controller = ScrollFollowController()
 
         #expect(controller.isFollowing)
+        #expect(controller.shouldFollowContentGrowth())
         #expect(controller.showsJumpToBottom == false)
     }
 
-    @Test("用户上滑离底后不跟随，也不要求滚动")
-    func detachesWhenScrolledAway() {
+    @Test("用户按住时暂停自动跟随")
+    func userInteractionPausesAutoFollow() {
         var controller = ScrollFollowController()
-        controller.update(distanceToBottom: 120, trigger: .userScroll)
+        controller.beginUserInteraction(contentOffsetY: 1_000)
 
-        let scrolls = controller.contentGrew()
-        #expect(!controller.isFollowing)
-        #expect(!scrolls)
-        #expect(controller.showsJumpToBottom)
+        #expect(controller.isUserInteracting)
+        #expect(controller.isFollowing)
+        #expect(!controller.shouldFollowContentGrowth())
     }
 
-    @Test("回到底部阈值内重新跟随")
+    @Test("上滑超过阈值后松手脱离")
+    func detachesAfterScrollingUp() {
+        var controller = ScrollFollowController()
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+        controller.endUserInteraction(
+            distanceToBottom: 120,
+            contentOffsetY: 900
+        )
+
+        #expect(!controller.isFollowing)
+        #expect(controller.showsJumpToBottom)
+        #expect(!controller.shouldFollowContentGrowth())
+    }
+
+    @Test("回到底部附近松手恢复跟随")
     func reattachesNearBottom() {
         var controller = ScrollFollowController()
-        controller.update(distanceToBottom: 120, trigger: .userScroll)
-        controller.update(distanceToBottom: 30, trigger: .userScroll)
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+        controller.endUserInteraction(
+            distanceToBottom: 120,
+            contentOffsetY: 900
+        )
 
-        let scrolls = controller.contentGrew()
-        #expect(controller.isFollowing)
-        #expect(scrolls)
-    }
-
-    @Test("阈值边界算在底部")
-    func thresholdIsInclusive() {
-        var controller = ScrollFollowController()
-        controller.update(
-            distanceToBottom: ScrollFollowController.bottomThreshold,
-            trigger: .userScroll
+        controller.beginUserInteraction(contentOffsetY: 900)
+        controller.endUserInteraction(
+            distanceToBottom: 4,
+            contentOffsetY: 904
         )
 
         #expect(controller.isFollowing)
+        #expect(controller.shouldFollowContentGrowth())
+        #expect(!controller.showsJumpToBottom)
     }
 
-    @Test("布局变化（键盘、字号）不改变跟随状态")
-    func layoutChangesDoNotDetach() {
+    @Test("上滑一点点不脱离")
+    func smallScrollKeepsFollowing() {
         var controller = ScrollFollowController()
-        controller.update(distanceToBottom: 400, trigger: .layoutChange)
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+        controller.endUserInteraction(
+            distanceToBottom: 10,
+            contentOffsetY: 990
+        )
 
-        let scrolls = controller.contentGrew()
         #expect(controller.isFollowing)
-        #expect(scrolls)
+        #expect(controller.shouldFollowContentGrowth())
     }
 
-    @Test("已经脱离时，布局变化也不会重新跟随")
-    func layoutChangesDoNotReattach() {
+    @Test("内容增长不把用户拽回底部")
+    func contentGrowthDuringInteractionDoesNotFollow() {
         var controller = ScrollFollowController()
-        controller.update(distanceToBottom: 400, trigger: .userScroll)
-        controller.update(distanceToBottom: 0, trigger: .layoutChange)
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+
+        // 手指按住期间内容变长：位置没动，但离底变远。
+        #expect(!controller.shouldFollowContentGrowth())
+
+        controller.endUserInteraction(
+            distanceToBottom: 300,
+            contentOffsetY: 1_000
+        )
+
+        // 用户没有主动上滑，松手后仍保持跟随。
+        #expect(controller.isFollowing)
+    }
+
+    @Test("已经脱离时，下滑但没到底仍保持脱离")
+    func staysDetachedUntilNearBottom() {
+        var controller = ScrollFollowController()
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+        controller.endUserInteraction(
+            distanceToBottom: 300,
+            contentOffsetY: 700
+        )
+
+        controller.beginUserInteraction(contentOffsetY: 700)
+        controller.endUserInteraction(
+            distanceToBottom: 100,
+            contentOffsetY: 800
+        )
 
         #expect(!controller.isFollowing)
+        #expect(!controller.shouldFollowContentGrowth())
     }
 
     @Test("发送新消息强制回到跟随")
     func sendingForcesFollow() {
         var controller = ScrollFollowController()
-        controller.update(distanceToBottom: 400, trigger: .userScroll)
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+        controller.endUserInteraction(
+            distanceToBottom: 400,
+            contentOffsetY: 600
+        )
+
         controller.userDidSend()
 
-        let scrolls = controller.contentGrew()
         #expect(controller.isFollowing)
-        #expect(scrolls)
+        #expect(!controller.isUserInteracting)
+        #expect(controller.shouldFollowContentGrowth())
     }
 
     @Test("切会话重置为跟随")
     func resetForConversation() {
         var controller = ScrollFollowController()
-        controller.update(distanceToBottom: 400, trigger: .userScroll)
+        controller.beginUserInteraction(contentOffsetY: 1_000)
+        controller.endUserInteraction(
+            distanceToBottom: 400,
+            contentOffsetY: 600
+        )
+
         controller.reset()
 
         #expect(controller.isFollowing)
+        #expect(!controller.isUserInteracting)
+        #expect(controller.shouldFollowContentGrowth())
     }
 }

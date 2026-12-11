@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 
 @testable import Feral
@@ -10,48 +11,63 @@ struct ChatScrollModelTests {
         let model = ChatScrollModel()
 
         #expect(model.isFollowing)
+        #expect(model.shouldFollowContentGrowth())
         #expect(!model.showsJumpToBottom)
     }
 
-    @Test("用户滚动离底后脱离，内容增长不再要求滚动")
+    @Test("用户按住时暂停自动跟随")
+    func userInteractionPausesAutoFollow() {
+        var model = ChatScrollModel()
+        model.beginUserInteraction(contentOffsetY: 1_000)
+
+        #expect(model.isUserInteracting)
+        #expect(!model.shouldFollowContentGrowth())
+    }
+
+    @Test("上滑离底后脱离，内容增长不再要求滚动")
     func detachesOnUserScroll() {
         var model = ChatScrollModel()
-        model.update(distanceToBottom: 200, fromUser: true)
+        model.beginUserInteraction(contentOffsetY: 1_000)
+        model.endUserInteraction(distanceToBottom: 200, contentOffsetY: 800)
 
-        let scrolls = model.contentGrew()
         #expect(!model.isFollowing)
-        #expect(!scrolls)
+        #expect(!model.shouldFollowContentGrowth())
         #expect(model.showsJumpToBottom)
     }
 
-    @Test("布局变化不改变跟随状态")
-    func layoutChangeKeepsFollowing() {
+    @Test("回到底部附近松手恢复跟随")
+    func reattachesNearBottom() {
         var model = ChatScrollModel()
-        model.update(distanceToBottom: 400, fromUser: false)
+        model.beginUserInteraction(contentOffsetY: 1_000)
+        model.endUserInteraction(distanceToBottom: 200, contentOffsetY: 800)
+        model.beginUserInteraction(contentOffsetY: 800)
+        model.endUserInteraction(distanceToBottom: 4, contentOffsetY: 804)
 
-        let scrolls = model.contentGrew()
         #expect(model.isFollowing)
-        #expect(scrolls)
+        #expect(model.shouldFollowContentGrowth())
     }
 
     @Test("发送消息强制回到跟随")
     func userDidSendRefollows() {
         var model = ChatScrollModel()
-        model.update(distanceToBottom: 400, fromUser: true)
+        model.beginUserInteraction(contentOffsetY: 1_000)
+        model.endUserInteraction(distanceToBottom: 400, contentOffsetY: 600)
         model.userDidSend()
 
-        let scrolls = model.contentGrew()
-        #expect(scrolls)
+        #expect(model.isFollowing)
+        #expect(!model.isUserInteracting)
         #expect(!model.showsJumpToBottom)
     }
 
     @Test("切会话重置跟随")
     func resetRefollows() {
         var model = ChatScrollModel()
-        model.update(distanceToBottom: 400, fromUser: true)
+        model.beginUserInteraction(contentOffsetY: 1_000)
+        model.endUserInteraction(distanceToBottom: 400, contentOffsetY: 600)
         model.reset()
 
         #expect(model.isFollowing)
+        #expect(!model.isUserInteracting)
     }
 
     @Test("发送后产生一次强制跟随请求")
@@ -61,5 +77,34 @@ struct ChatScrollModelTests {
         model.userDidSend()
 
         #expect(model.followGeneration == before + 1)
+    }
+
+    @Test("可以把新消息钉在顶部，并停止贴底")
+    func pinsMessageToTop() {
+        var model = ChatScrollModel()
+        let id = UUID()
+        model.pinToTop(id)
+
+        #expect(model.pinnedID == AnyHashable(id))
+        #expect(!model.isFollowing)
+        #expect(!model.shouldFollowContentGrowth())
+    }
+
+    @Test("用户一碰就解除钉住")
+    func userInteractionUnpins() {
+        var model = ChatScrollModel()
+        model.pinToTop(UUID())
+        model.beginUserInteraction(contentOffsetY: 1_000)
+
+        #expect(model.pinnedID == nil)
+    }
+
+    @Test("切会话清除钉住")
+    func resetClearsPin() {
+        var model = ChatScrollModel()
+        model.pinToTop(UUID())
+        model.reset()
+
+        #expect(model.pinnedID == nil)
     }
 }

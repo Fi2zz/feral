@@ -119,6 +119,8 @@ struct ChatTranscript: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        // ScrollViewReader 的锚点：发送后把这条用户消息钉在顶部。
+        .id(message.id)
     }
 
     @ViewBuilder

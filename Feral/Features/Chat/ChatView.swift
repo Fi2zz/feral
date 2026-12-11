@@ -108,7 +108,16 @@ struct ChatView: View {
                 store.stop()
             }
         }
-        .task { store.reload() }
+        .task {
+            store.reload()
+            // 从列表页直接发起的会话：详情页出现时用户消息已经在库里了，
+            // 不会再触发 messages.count 的 onChange；这里补一次钉住。
+            if store.isSending,
+               let last = store.messages.last,
+               last.role == .user {
+                scroll.pinToTop(last.id)
+            }
+        }
         .onChange(of: store.streamingText) { _, text in
             speaker.feed(text)
         }
@@ -121,8 +130,14 @@ struct ChatView: View {
         }
         .onChange(of: store.messages.count) { oldCount, newCount in
             // 只认“新增了一条用户消息”：删除失败行、重载等变化不抢滚动。
-            guard newCount > oldCount, store.messages.last?.role == .user else { return }
+            guard newCount > oldCount,
+                  store.isSending,
+                  let last = store.messages.last,
+                  last.role == .user else { return }
             scroll.userDidSend()
+            // ConversationKit 的 Push and Pin：把这条用户消息钉在顶部，
+            // 助手回答在它下面长出来；用户一拖就自动解除。
+            scroll.pinToTop(last.id)
         }
         .onChange(of: speechEnabled) { _, enabled in
             if !enabled { speaker.stop() }

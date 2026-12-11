@@ -772,7 +772,8 @@ final class RemoteMonitorStore {
 
     func send(
         _ text: String, images: [RemoteImage] = [],
-        files: [RemoteFileReference] = [], delivery: RemoteDelivery? = nil
+        files: [RemoteFileReference] = [], delivery: RemoteDelivery? = nil,
+        onUserMessageAppended: ((String) -> Void)? = nil
     ) async {
         guard let sessionID = selectedSessionID else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -782,6 +783,8 @@ final class RemoteMonitorStore {
             id: messageID, role: .user, text: trimmed,
             status: .sending, images: images, files: files
         ))
+        // 先在界面上钉住这条消息，再发网络；prompt 可能要等一会儿。
+        onUserMessageAppended?(messageID)
         sendError = nil
         do {
             let receipt = try await api.prompt(

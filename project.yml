@@ -45,6 +45,8 @@ packages:
     exactVersion: "1.0.0"
   StreamTTSCore:
     path: Packages/StreamTTSCore
+  ConversationKit:
+    path: Packages/ConversationKit
 
 targets:
   Feral:
@@ -82,6 +84,8 @@ targets:
         product: DeepSeekTools
       - package: StreamTTSCore
         product: StreamTTSCore
+      - package: ConversationKit
+        product: ConversationKit
     info:
       path: Feral/Resources/Info.plist
       properties:

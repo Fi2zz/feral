@@ -44,12 +44,8 @@ struct RemoteTranscriptView: View {
             }
 
             ForEach(rows) { entry in
-                switch entry {
-                case let .message(message):
-                    messageRow(message)
-                case let .turn(turn):
-                    turnRow(turn)
-                }
+                rowView(entry)
+                    .id(entry.id)
             }
 
             if isWorking {
@@ -79,6 +75,16 @@ struct RemoteTranscriptView: View {
                 pendingFileToOpen = file
                 activityTurnID = nil
             }
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(_ entry: RemoteTranscriptEntry) -> some View {
+        switch entry {
+        case let .message(message):
+            messageRow(message)
+        case let .turn(turn):
+            turnRow(turn)
         }
     }
 

@@ -74,6 +74,13 @@ class Handler(BaseHTTPRequestHandler):
         if "意图分类器" in system:
             return "NO_SEARCH" if ("不用搜" in user or user.startswith("闲聊")) else "SEARCH"
 
+        # 滚动 UI 用例用：超长回答，确保内容超过一屏。
+        if "LONG" in user:
+            return "\n".join(
+                f"LONG-LINE-{index:03d} 这是一段用来测试滚动的长回答。"
+                for index in range(1, 121)
+            )
+
         lines = [
             "（mock）收到了。",
             f"reasoning_effort：{body.get('reasoning_effort', '（无）')}。",
@@ -102,6 +109,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.slow:
                     time.sleep(self.server.slow)
             self._write_chunk({"delta": {"content": "\n"}})
+            # 长回答也留一点分片间隔，UI 用例才能在上滑时仍处于流式中。
+            if line.startswith("LONG-LINE-"):
+                time.sleep(0.02)
 
         self._write_chunk({"delta": {}, "finish_reason": "stop"}, usage={
             "prompt_tokens": 1234,

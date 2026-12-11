@@ -536,7 +536,6 @@ struct RemoteSessionView: View {
         let files = remoteFiles.compactMap(\.reference)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
-        scroll.userDidSend()
         draft = ""
         attachments = []
         remoteFiles = []
@@ -544,7 +543,12 @@ struct RemoteSessionView: View {
         _Concurrency.Task {
             await store.send(
                 text, images: images, files: files, delivery: selectedDelivery
-            )
+            ) { messageID in
+                // 远程也走 ConversationKit 的 Push and Pin：本地这条用户消息
+                // 一出现就钉在顶部，回答在下面长出来。
+                scroll.userDidSend()
+                scroll.pinToTop(messageID)
+            }
         }
     }
 

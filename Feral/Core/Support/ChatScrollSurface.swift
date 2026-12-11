@@ -1,6 +1,6 @@
+import Foundation
 import MarkdownUI
 import SwiftUI
-import UIKit
 
 /// 聊天滚动容器：贴底跟随、回到底部、键盘避让与 Markdown 环境都在这里。
 /// 内容与消息类型无关，本地聊天和远程会话共用。
@@ -12,7 +12,8 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
     var bottomAnchorInset: CGFloat = 1
     @ViewBuilder let content: (CGFloat) -> Content
 
-    @State private var userIsScrolling = false
+    @State private var scheduler = ScrollRequestScheduler()
+    @State private var metrics = ScrollMetrics()
 
     private let bottomAnchor = "chat-scroll-bottom"
 
@@ -26,23 +27,35 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
                         .id(bottomAnchor)
                 }
                 .scrollDismissesKeyboard(dismissesKeyboardOnScroll ? .interactively : .never)
-                .modifier(UserScrollPhaseObserver { scrolling in
-                    userIsScrolling = scrolling
-                })
-                .modifier(ScrollDistanceObserver { distance in
-                    scroll.update(
-                        distanceToBottom: distance,
-                        fromUser: userIsScrolling
-                    )
-                })
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardWillShowNotification
-                )) { _ in
-                    guard scroll.isFollowing else { return }
-                    // 等键盘把安全区撑开、布局完成后再贴底。
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        scrollToBottom(proxy, animated: false)
+                .onScrollPhaseChange { _, phase, _ in
+                    updateInteraction(phase)
+                }
+                // `onScrollPhaseChange` 在部分手势组合下不一定补发 .idle。
+                // 再挂一个同时识别的手势，松手时用最新几何补一次收尾判定。
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { _ in
+                            scroll.beginUserInteraction(
+                                contentOffsetY: metrics.contentOffsetY
+                            )
+                        }
+                        .onEnded { _ in
+                            updateInteraction(.idle)
+                        }
+                )
+                .onScrollGeometryChange(for: ScrollGeometry.self) { geometry in
+                    geometry
+                } action: { old, new in
+                    metrics.contentOffsetY = new.contentOffset.y
+                    metrics.distanceToBottom = distanceToBottom(new)
+
+                    // 键盘、输入框展开、横幅出现会改可视区；首屏加载和流式内容会改内容高度。
+                    // 两者都只负责“请求滚动”，用户是否接管由状态机在执行时判断。
+                    guard old.containerSize.height != new.containerSize.height
+                            || old.contentSize.height != new.contentSize.height else {
+                        return
                     }
+                    scheduleScroll(proxy)
                 }
                 .markdownImageProvider(TapToLoadImageProvider())
                 .markdownInlineImageProvider(PlaceholderInlineImageProvider())
@@ -60,51 +73,76 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
                 }
                 .onAppear {
                     scroll.reset()
-                    settleToBottom(proxy)
+                    scheduler.cancel()
+                    scheduleScroll(proxy, force: true)
                 }
                 .onChange(of: resetID) { _, _ in
                     scroll.reset()
-                    settleToBottom(proxy)
+                    scheduler.cancel()
+                    scheduleScroll(proxy, force: true)
                 }
                 .onChange(of: signal) { _, _ in
-                    scrollIfFollowing(proxy)
+                    scheduleScroll(proxy)
+                }
+                // ConversationKit 的 Push and Pin：新用户消息出现时钉在顶部。
+                .onChange(of: scroll.pinnedID) { _, pinnedID in
+                    guard pinnedID != nil else { return }
+                    scheduler.cancel()
+                    scheduleScroll(proxy, force: true)
                 }
                 // 发送后强制跟随：用独立代际触发，避免和 signal 的 onChange 抢顺序。
                 .onChange(of: scroll.followGeneration) { _, _ in
-                    scrollToBottom(proxy, animated: false)
+                    scheduler.cancel()
+                    scheduleScroll(proxy, force: true)
                 }
             }
         }
     }
 
-    private func scrollIfFollowing(_ proxy: ScrollViewProxy) {
-        guard scroll.contentGrew() else { return }
-        scrollToBottom(proxy, animated: false)
-    }
-
-    /// 打开长会话时滚到底部。`LazyVStack` 里的底部锚点要等布局才存在，
-    /// 所以补两次延迟滚动；短会话内容不够一屏时 `scrollTo` 是空操作，保持顶对齐。
-    private func settleToBottom(_ proxy: ScrollViewProxy) {
-        scrollToBottom(proxy, animated: false)
-        for delay in [0.12, 0.35] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                scrollToBottom(proxy, animated: false)
-            }
+    private func updateInteraction(_ phase: ScrollPhase) {
+        switch phase {
+        case .tracking, .interacting:
+            scroll.beginUserInteraction(contentOffsetY: metrics.contentOffsetY)
+        case .idle:
+            scroll.endUserInteraction(
+                distanceToBottom: metrics.distanceToBottom,
+                contentOffsetY: metrics.contentOffsetY
+            )
+        default:
+            // .decelerating 仍算用户操作；.animating 是程序滚动，不改变跟随状态。
+            break
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        DispatchQueue.main.async {
-            if animated {
-                withAnimation(.easeOut(duration: 0.25)) {
-                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
-                }
-            } else {
+    private func distanceToBottom(_ geometry: ScrollGeometry) -> CGFloat {
+        max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
+    }
+
+    /// 所有滚动请求都走这里：同一轮只保留最后一次，执行前再检查用户是否已经接管。
+    /// 「钉住顶部」的语义来自 fork 的 ConversationKit，见 `Packages/ConversationKit/FORK.md`。
+    private func scheduleScroll(
+        _ proxy: ScrollViewProxy,
+        force: Bool = false,
+        animated: Bool = false
+    ) {
+        scheduler.schedule {
+            // 用户已经接管手势时，任何排队的自动滚动都作废。
+            guard !scroll.isUserInteracting else { return }
+
+            if let pinnedID = scroll.pinnedID {
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                    proxy.scrollTo(pinnedID, anchor: .top)
                 }
+                return
+            }
+
+            guard force || scroll.shouldFollowContentGrowth() else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = !animated
+            withTransaction(transaction) {
+                proxy.scrollTo(bottomAnchor, anchor: .bottom)
             }
         }
     }
@@ -114,7 +152,8 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
         if scroll.showsJumpToBottom {
             Button {
                 scroll.reset()
-                scrollToBottom(proxy, animated: true)
+                scheduler.cancel()
+                scheduleScroll(proxy, force: true, animated: true)
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 15, weight: .semibold))
@@ -135,26 +174,26 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
     }
 }
 
-/// 区分「用户滚动」和「布局变化」：只有前者能关闭贴底。
-struct UserScrollPhaseObserver: ViewModifier {
-    let onChange: (Bool) -> Void
-
-    func body(content: Content) -> some View {
-        content.onScrollPhaseChange { _, phase in
-            let active = phase == .tracking || phase == .interacting || phase == .decelerating
-            onChange(active)
-        }
-    }
+/// 最新滚动几何。放在引用类型里，避免每帧滚动都触发 SwiftUI 重绘。
+private final class ScrollMetrics {
+    var contentOffsetY: CGFloat = 0
+    var distanceToBottom: CGFloat = 0
 }
 
-struct ScrollDistanceObserver: ViewModifier {
-    let onChange: (CGFloat) -> Void
+/// 合并同一轮里的多次贴底请求。滚动状态本身不参与 SwiftUI diff，
+/// 避免流式期间每来一个增量就重建滚动视图。
+private final class ScrollRequestScheduler {
+    private var work: DispatchWorkItem?
 
-    func body(content: Content) -> some View {
-        content.onScrollGeometryChange(for: CGFloat.self) { geometry in
-            max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
-        } action: { _, distance in
-            onChange(distance)
-        }
+    func schedule(_ action: @escaping () -> Void) {
+        work?.cancel()
+        let item = DispatchWorkItem(block: action)
+        work = item
+        DispatchQueue.main.async(execute: item)
+    }
+
+    func cancel() {
+        work?.cancel()
+        work = nil
     }
 }

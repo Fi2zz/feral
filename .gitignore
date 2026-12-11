@@ -73,6 +73,10 @@ fastlane/test_output
 # 构建产物（Makefile 的 .build/DerivedData）
 .build/
 
+# 本地 Swift Package 单独用 Xcode 打开时生成
+Packages/*/Package.resolved
+Packages/*/.swiftpm/
+
 # 本机专属的 Makefile 变量（DEVELOPMENT_TEAM / DEVICE）
 local.mk
 
