@@ -28,8 +28,8 @@ packages:
   Swiftus:
     # https 被墙时走 SSH：SPM 底层是 git，靠全局 `insteadOf` 把 https 重写成 ssh。
     url: ssh://git@github.com/Fi2zz/swiftus.git
-    # 0.1.8 尚未打 tag；先钉到修复 BUG-1~5 的提交，发版后改回 exactVersion。
-    revision: "0dbac48fae7b3f361cc5650a6a836dc7a45206b9"
+    # 0.1.8 起按语义化版本引用；只取按需产品，见 targets。
+    exactVersion: "0.1.8"
   MarkdownUI:
     # GFM 渲染：表格、引用、任务列表、代码块结构都由它解析。
     url: ssh://git@github.com/gonzalezreal/swift-markdown-ui.git

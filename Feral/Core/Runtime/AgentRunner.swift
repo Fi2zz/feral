@@ -247,6 +247,10 @@ private final class ConfiguringLlm: LlmProvider {
         base.chatStream(injected(request))
     }
 
+    func chatStreamLossless(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        base.chatStreamLossless(injected(request))
+    }
+
     private func injected(_ request: LlmRequest) -> LlmRequest {
         var request = request
         if !headers.isEmpty {
