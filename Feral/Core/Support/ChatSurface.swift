@@ -1,4 +1,3 @@
-import AlertToast
 import SwiftUI
 
 /// 聊天页的外壳：背景、顶部/底部安全区、隐藏导航栏、右滑返回和 toast。
@@ -32,19 +31,6 @@ struct ChatSurface<Header: View, Content: View, Bottom: View>: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom() }
             .toolbar(.hidden, for: .navigationBar)
             .enablesInteractivePopGesture()
-            .toast(isPresenting: toastBinding, duration: 2) {
-                AlertToast(
-                    displayMode: .alert,
-                    type: .regular,
-                    title: toast.message ?? ""
-                )
-            }
-    }
-
-    private var toastBinding: Binding<Bool> {
-        Binding(
-            get: { toast.isPresenting },
-            set: { toast.isPresenting = $0 }
-        )
+            .chatToast(toast)
     }
 }

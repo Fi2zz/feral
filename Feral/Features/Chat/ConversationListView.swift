@@ -1,4 +1,3 @@
-import AlertToast
 import Combine
 import SwiftUI
 import UIKit
@@ -16,8 +15,7 @@ struct ConversationListView: View {
     let onOpenSettings: () -> Void
 
     @State private var keyboardVisible = false
-    @State private var isShowingToast = false
-    @State private var toastText = ""
+    @State private var toast = ChatToastModel()
 
     var body: some View {
         List {
@@ -56,7 +54,7 @@ struct ConversationListView: View {
                     keyboardVisible: keyboardVisible,
                     willStartConversation: onStartConversation,
                     onOpenSettings: onOpenSettings,
-                    onError: showToast
+                    onError: { toast.show($0) }
                 )
             }
         }
@@ -71,14 +69,7 @@ struct ConversationListView: View {
         )) { _ in
             keyboardVisible = false
         }
-        .toast(isPresenting: $isShowingToast, duration: 2) {
-            AlertToast(displayMode: .alert, type: .regular, title: toastText)
-        }
-    }
-
-    private func showToast(_ message: String) {
-        toastText = message
-        isShowingToast = true
+        .chatToast(toast)
     }
 
     private var conversations: [ConversationSummary] {

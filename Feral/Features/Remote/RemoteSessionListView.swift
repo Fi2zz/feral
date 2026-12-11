@@ -1,4 +1,3 @@
-import AlertToast
 import SwiftUI
 
 /// 电脑上的根 session 列表，含新建、归档筛选和行操作。
@@ -14,8 +13,7 @@ struct RemoteSessionListView: View {
     @State private var renameText = ""
     @State private var deleting: RemoteSession?
     @State private var share: RemoteSharePayload?
-    @State private var isShowingToast = false
-    @State private var toastText = ""
+    @State private var toast = ChatToastModel()
     @State private var collapsedProjects: Set<String> = []
     @State private var listTopInset: CGFloat = 0
 
@@ -57,7 +55,7 @@ struct RemoteSessionListView: View {
                     onOpenSession(created)
                 } else {
                     // 同样的错误第二次出现时 onChange 不会再触发，这里主动提示。
-                    showToast(store.sessionActionError ?? "操作失败")
+                    toast.show(store.sessionActionError ?? "操作失败")
                 }
             }
         }
@@ -275,16 +273,9 @@ struct RemoteSessionListView: View {
             Text("会话及其内容会从电脑上永久删除。")
         }
         .onChange(of: store.sessionActionError) { _, error in
-            if let error { showToast(error) }
+            if let error { toast.show(error) }
         }
-        .toast(isPresenting: $isShowingToast, duration: 2) {
-            AlertToast(displayMode: .alert, type: .regular, title: toastText)
-        }
-    }
-
-    private func showToast(_ message: String) {
-        toastText = message
-        isShowingToast = true
+        .chatToast(toast)
     }
 
     @ViewBuilder
