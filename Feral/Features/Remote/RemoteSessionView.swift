@@ -241,7 +241,7 @@ struct RemoteSessionView: View {
     @ViewBuilder
     private var earlierMessagesButton: some View {
         if store.selectedSessionID == session.id,
-           store.earlierMessagesCursor != nil, !sessionMessages.isEmpty {
+           store.canLoadEarlierMessages {
             Button {
                 _Concurrency.Task { await store.loadEarlierMessages() }
             } label: {

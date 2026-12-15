@@ -308,6 +308,29 @@ struct RemoteMonitorStoreTests {
         #expect(store.earlierMessagesCursor == nil)
     }
 
+    @Test("至少两条历史消息才显示加载更早按钮")
+    func earlierButtonRequiresTwoMessages() async {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, _ in
+            RemoteMessagesPage(messages: [message("m1")], nextCursor: "c1")
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("s1")
+        #expect(store.earlierMessagesCursor == "c1")
+        #expect(!store.canLoadEarlierMessages)
+
+        store.handle(.snapshot(
+            sessionID: "s1", messages: [message("m1"), message("m2")], hasMore: true
+        ))
+        #expect(store.canLoadEarlierMessages)
+    }
+
     @Test("连续加载更早：每次点击都按新游标再往前翻一页")
     func loadsEarlierAcrossMultiplePages() async {
         let api = FakeRemoteAPI()

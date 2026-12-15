@@ -103,6 +103,11 @@ final class RemoteMonitorStore {
         sessions.filter { $0.isUnread || attentionSessionIDs.contains($0.id) }
     }
 
+    /// 至少有两条历史消息才露出「加载更早的消息」，避免刚开一个空会话就出现入口。
+    var canLoadEarlierMessages: Bool {
+        earlierMessagesCursor != nil && messages.count >= 2
+    }
+
     func isPinned(_ id: String) -> Bool { pinnedSessionIDs.contains(id) }
     func isProjectPinned(_ id: String) -> Bool { pinnedProjectIDs.contains(id) }
     func isMuted(_ id: String) -> Bool { mutedSessionIDs.contains(id) }
