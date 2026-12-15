@@ -134,6 +134,45 @@ struct RemoteSessionManagementStoreTests {
         #expect(store.showsArchived)
         #expect(store.archivedSessions.map(\.id) == ["s-old"])
     }
+
+    @Test("项目加载成功会清掉之前的操作错误")
+    func loadProjectsClearsStaleError() async {
+        let api = FakeRemoteAPI()
+        api.createSessionHandler = { _, _ in throw RemoteError("新建失败") }
+        api.projectsHandler = { _ in [RemoteProject(id: "p1", name: "Feral", directory: "/a")] }
+        let store = await store(api)
+        _ = await store.createSession(directory: "/a")
+        #expect(store.sessionActionError == "新建失败")
+
+        await store.loadProjects()
+
+        #expect(store.projects.map(\.id) == ["p1"])
+        #expect(store.sessionActionError == nil)
+    }
+
+    @Test("项目加载失败保留错误提示")
+    func loadProjectsFailureSetsError() async {
+        let api = FakeRemoteAPI()
+        api.projectsHandler = { _ in throw RemoteError("读不到项目") }
+        let store = await store(api)
+
+        await store.loadProjects()
+
+        #expect(store.sessionActionError == "读不到项目")
+    }
+
+    @Test("新建失败不插入会话并保留错误")
+    func createFailureKeepsSessionList() async {
+        let api = FakeRemoteAPI()
+        api.createSessionHandler = { _, _ in throw RemoteError("目录不存在") }
+        let store = await store(api)
+
+        let created = await store.createSession(directory: "/bad")
+
+        #expect(created == nil)
+        #expect(store.sessions.map(\.id) == ["s1"])
+        #expect(store.sessionActionError == "目录不存在")
+    }
 }
 
 @Suite("远程会话搜索与置顶", .serialized)

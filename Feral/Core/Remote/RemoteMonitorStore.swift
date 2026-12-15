@@ -324,8 +324,12 @@ final class RemoteMonitorStore {
 
     func loadProjects() async {
         guard phase == .connected else { return }
-        do { projects = try await api.projects(server: server) }
-        catch { if let message = Self.visibleMessage(error) { sessionActionError = message } }
+        do {
+            projects = try await api.projects(server: server)
+            sessionActionError = nil
+        } catch {
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
+        }
     }
 
     func setShowsArchived(_ shows: Bool) async {
