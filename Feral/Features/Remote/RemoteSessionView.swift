@@ -756,8 +756,8 @@ struct RemoteSessionView: View {
 
 /// 远程会话导航栏的宽度分配：模型药丸按容器宽度收窄，给右侧按钮让位。
 enum RemoteToolbarLayout {
-    /// 除模型药丸外的固定占用：返回键、连接状态、更多按钮、间距和边距。
-    static let chromeWidth: CGFloat = 235
+    /// 除模型药丸外的固定占用：返回键、连接状态、新会话按钮、更多按钮、间距和边距。
+    static let chromeWidth: CGFloat = 279
     /// 模型药丸的可读宽度范围：太窄认不出模型名，太宽会挤掉右侧按钮。
     static let modelButtonWidthRange: ClosedRange<CGFloat> = 120...200
     /// 首帧还没量到容器宽度时，按最窄的 iPhone 兜底。
