@@ -237,4 +237,130 @@ struct ChatModelCatalogTests {
             #expect(error as? ChatModelCatalogError == .invalidPayload)
         }
     }
+
+    @MainActor
+    @Test("刷新后写缓存，24 小时内新实例直接用缓存")
+    func cachesFreshCatalog() async throws {
+        let root = temporaryCacheRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ChatModelCache(root: root)
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        MockModelsDevURLProtocol.respond(
+            status: 200,
+            headers: ["ETag": "\"etag-1\""],
+            body: catalogJSON
+        )
+        let snapshot = ChatModelSnapshot()
+        let catalog = ChatModelCatalog(
+            cache: cache,
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: snapshot,
+            now: { now }
+        )
+        await catalog.refreshIfNeeded()
+        #expect(MockModelsDevURLProtocol.requests.count == 1)
+        #expect(snapshot.models == catalog.models)
+        let stored = try #require(cache.load())
+        #expect(stored.models == catalog.models)
+        #expect(stored.fetchedAt == now)
+        #expect(stored.etag == "\"etag-1\"")
+
+        MockModelsDevURLProtocol.respond(status: 500, body: "")
+        let reopened = ChatModelCatalog(
+            cache: ChatModelCache(root: root),
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: ChatModelSnapshot(),
+            now: { now.addingTimeInterval(3600) }
+        )
+        await reopened.refreshIfNeeded()
+        #expect(MockModelsDevURLProtocol.requests.isEmpty)
+        #expect(reopened.models == catalog.models)
+    }
+
+    @MainActor
+    @Test("缓存过期带 If-None-Match，304 只更新 fetchedAt")
+    func staleCacheRevalidatesWithETag() async throws {
+        let root = temporaryCacheRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ChatModelCache(root: root)
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        let oldModels = [ChatModel(id: "old", title: "Old", note: "旧模型")]
+        cache.save(.init(models: oldModels, fetchedAt: old, etag: "\"etag-1\""))
+        let later = old.addingTimeInterval(ChatModelCatalog.cacheTTL + 60)
+        MockModelsDevURLProtocol.respond(status: 304, body: "")
+        let catalog = ChatModelCatalog(
+            cache: cache,
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: ChatModelSnapshot(),
+            now: { later }
+        )
+        await catalog.refreshIfNeeded()
+        let request = try #require(MockModelsDevURLProtocol.lastRequest)
+        #expect(request.value(forHTTPHeaderField: "If-None-Match") == "\"etag-1\"")
+        #expect(catalog.models == oldModels)
+        let stored = try #require(cache.load())
+        #expect(stored.models == oldModels)
+        #expect(stored.fetchedAt == later)
+        #expect(stored.etag == "\"etag-1\"")
+    }
+
+    @MainActor
+    @Test("网络失败保留旧缓存，无缓存时退回内置清单且不写空缓存")
+    func refreshFailureKeepsFallbackOrCache() async throws {
+        let root = temporaryCacheRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ChatModelCache(root: root)
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        let oldModels = [ChatModel(id: "old", title: "Old", note: "旧模型")]
+        cache.save(.init(models: oldModels, fetchedAt: old, etag: "\"etag-1\""))
+        MockModelsDevURLProtocol.fail(URLError(.notConnectedToInternet))
+        let catalog = ChatModelCatalog(
+            cache: cache,
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: ChatModelSnapshot(),
+            now: { old.addingTimeInterval(ChatModelCatalog.cacheTTL + 60) }
+        )
+        await catalog.refreshIfNeeded()
+        #expect(catalog.models == oldModels)
+        #expect(cache.load()?.fetchedAt == old)
+
+        let emptyRoot = temporaryCacheRoot()
+        defer { try? FileManager.default.removeItem(at: emptyRoot) }
+        let emptyCache = ChatModelCache(root: emptyRoot)
+        MockModelsDevURLProtocol.fail(URLError(.notConnectedToInternet))
+        let fallback = ChatModelCatalog(
+            cache: emptyCache,
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: ChatModelSnapshot(),
+            now: { old }
+        )
+        #expect(fallback.models == ChatProviderProfile.openCodeGo.models)
+        await fallback.refreshIfNeeded()
+        #expect(fallback.models == ChatProviderProfile.openCodeGo.models)
+        #expect(emptyCache.load() == nil)
+    }
+
+    @MainActor
+    @Test("并发刷新合并为一次请求")
+    func coalescesConcurrentRefreshes() async throws {
+        let root = temporaryCacheRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        MockModelsDevURLProtocol.respond(status: 200, body: catalogJSON, delay: 0.2)
+        let catalog = ChatModelCatalog(
+            cache: ChatModelCache(root: root),
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: ChatModelSnapshot(),
+            now: { Date(timeIntervalSince1970: 1_000_000) }
+        )
+        let first = _Concurrency.Task { await catalog.refresh() }
+        let second = _Concurrency.Task { await catalog.refresh() }
+        await first.value
+        await second.value
+        #expect(MockModelsDevURLProtocol.requests.count == 1)
+    }
+}
+
+private func temporaryCacheRoot() -> URL {
+    FileManager.default.temporaryDirectory
+        .appendingPathComponent("feral-chat-models-\(UUID().uuidString)", isDirectory: true)
 }
