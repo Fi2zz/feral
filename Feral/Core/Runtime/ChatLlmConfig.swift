@@ -111,7 +111,7 @@ enum ChatLlmConfig {
 ///
 /// 这里的默认取 `high`：日常对话满档推理收益有限，却要等更久、花更多 token。
 /// 模型不认存下来的档位时会退回它自己的默认档。
-enum ReasoningEffort: String, CaseIterable, Sendable {
+enum ReasoningEffort: String, CaseIterable, Sendable, Codable {
     case low
     case high
     case max

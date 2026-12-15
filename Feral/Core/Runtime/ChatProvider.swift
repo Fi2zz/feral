@@ -231,6 +231,35 @@ struct ChatModel: Hashable, Identifiable, Sendable {
     }
 }
 
+extension ChatModel: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, title, note, apiStyle, reasoningEfforts, acceptsThinkingToggle, acceptsImages
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        let apiRaw = try container.decodeIfPresent(String.self, forKey: .apiStyle) ?? "chat"
+        apiStyle = LlmApiStyle(rawValue: apiRaw) ?? .chat
+        reasoningEfforts = try container.decodeIfPresent([ReasoningEffort].self, forKey: .reasoningEfforts) ?? []
+        acceptsThinkingToggle = try container.decodeIfPresent(Bool.self, forKey: .acceptsThinkingToggle) ?? false
+        acceptsImages = try container.decodeIfPresent(Bool.self, forKey: .acceptsImages) ?? false
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(note, forKey: .note)
+        try container.encode(apiStyle.rawValue, forKey: .apiStyle)
+        try container.encode(reasoningEfforts, forKey: .reasoningEfforts)
+        try container.encode(acceptsThinkingToggle, forKey: .acceptsThinkingToggle)
+        try container.encode(acceptsImages, forKey: .acceptsImages)
+    }
+}
+
 /// 提供商选择的持久化。不是秘密，放 UserDefaults 就够；API Key 仍然只在钥匙串。
 enum ChatProviderStore {
     static let defaultsKey = "feral.chat.provider"
