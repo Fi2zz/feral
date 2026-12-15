@@ -31,7 +31,7 @@ Chat 模式的子代理已经有胶囊、助手招募卡和实时思考/搜索/�
   - 子代理标题：优先子会话标题，其次工具输入里的 agent 名，最后回退「子代理」。
   - 任务说明：工具输入里的 `description`（有就显示）。
   - 实时状态：启动中 / 运行中 / 等待你的输入 / 已完成 / 失败。
-- 点子代理卡片推入只读的「子代理会话」页面：
+- 点子代理卡片弹出只读的「子代理会话」sheet：
   - 头部显示标题、agent 名、当前状态。
   - 正文复用远程消息流，展示子代理自己的消息、思考、工具调用和正文。
   - 运行中继续接收 SSE 增量更新；结束或重新打开时用 REST 最新页校正。
@@ -92,7 +92,7 @@ Chat 模式的子代理已经有胶囊、助手招募卡和实时思考/搜索/�
 
 | 方案 | 内容 | 取舍 |
 |---|---|---|
-| A. 下钻型（已选） | 根会话子代理卡片 + 运行数量条 + 推入只读子代理会话看消息/思考/工具轨迹 | 工作量最大，但能真正看到子代理在做什么，接近 OpenCode 手机端 |
+| A. 下钻型（已选） | 根会话子代理卡片 + 运行数量条 + 弹出只读子代理 sheet 看消息/思考/工具轨迹 | 工作量最大，但能真正看到子代理在做什么，接近 OpenCode 手机端 |
 | B. 摘要型 | 只在根会话显示「N 个子代理运行中」和每个子代理当前状态，不打开子会话 | 实现小，但看不到子代理自己的过程，无法排查和跟进 |
 | C. 最小型 | 只在工具调用里标出子代理在跑/完成/失败 | 改动最小，信息最少，不符合「看到进度」 |
 
@@ -109,7 +109,8 @@ Chat 模式的子代理已经有胶囊、助手招募卡和实时思考/搜索/�
    覆盖 `messages` / `inbox` / `pending*` / 滚动状态。
 3. **子代理视图只读并独立成页。**
    不直接复用完整 `RemoteSessionView`（它带输入框、模型切换、上传和完整会话管理，语义和
-   工作量都过重）。新写 `RemoteSubagentView`，复用 `RemoteTranscriptView` 和请求卡组件。
+   工作量都过重）。新写 `RemoteSubagentSheet`，由 `RemoteSessionView` 用 `.sheet(item:)` 弹出，
+   不进入新导航栈或路由；复用 `RemoteTranscriptView` 和请求卡组件。
 4. **能力开关按 provider 隔离。**
    `RemoteCapabilities` 新增 `subagentSessions`：OpenCode 为 `true`，Kimi Code 为 `false`。
    所有子代理解析、卡片、数量条、下钻都受它控制。
@@ -248,7 +249,7 @@ nonisolated struct RemoteSubagentCardModel: Identifiable, Equatable, Sendable {
 - 这些纯函数不依赖 SwiftUI / store，单测直接测。
 - Store 提供 `subagentCard(parentSessionID:toolID:) -> RemoteSubagentCardModel?`：在根 `messages`
   （`parentSessionID == selectedSessionID`）或对应子代理转录里找工具调用，再用 presenter 计算当前
-  卡片状态。下钻页用它取实时 `phase`、标题和 `agent`，不依赖路由创建时的快照。
+  卡片状态。子代理 sheet 用它取实时 `phase`、标题和 `agent`，不依赖打开 sheet 时的快照。
 
 ### 7.2 Store 状态与发现
 
@@ -346,8 +347,8 @@ func stopSubagent(_ sessionID: String) async
   - 加载期间到来的 SSE 事件仍然写入该 transcript；加载完成后用合并规则合并，避免覆盖实时增量。
 - `reloadSubagentTranscript`：只对已加载/正在查看且 `isUnavailable == false` 的 transcript 重拉
   最新页；用 generation 和去重集合防止并发重复请求；用于子会话 `executionEnded`、重连和重试。
-- 重连恢复：`RemoteSubagentView` 观察 `store.connectionGeneration`，变化后调用
-  `reloadSubagentTranscript(sessionID)`。这样只刷新栈上实际存在/可见的子代理页，不遍历所有加载过
+- 重连恢复：打开的 `RemoteSubagentSheet` 观察 `store.connectionGeneration`，变化后调用
+  `reloadSubagentTranscript(sessionID)`。这样只刷新当前显示着的子代理 sheet，不遍历所有加载过
   的转录，也不需要 store 维护额外的「当前子代理」路径状态。
 - `stopSubagent`：调 `api.interrupt(server:sessionID:)`；失败写入 `subagentError`（不是
   `sendError`）。
@@ -430,16 +431,17 @@ func stopSubagent(_ sessionID: String) async
   - 否则 `active > 0`：`ProgressView`（小号）+「N 个子代理运行中」
   - 都是 0：不显示任何条
 - 样式为轻量横条（`.secondary.opacity(0.06)` 圆角、水平 padding 12），不拦截点击；进度明细看
-  卡片和下钻页。
+  卡片和子代理 sheet。
 - 数量包含当前家族里的嵌套运行中子代理，以及仍在启动、尚未拿到子会话 ID 的直接子代理工具。
 
-#### 子代理会话视图 `RemoteSubagentView`
+#### 子代理会话 sheet `RemoteSubagentSheet`
 
-通过 `RemoteSessionView` 的 `navigationDestination(item:)` 推入，不改变 `HomeView` 的
-`[RemoteSession]` 路径类型。新页面参数：
+通过 `RemoteSessionView` 的 `.sheet(item:)` 弹出，不改变 `HomeView` 的 `[RemoteSession]` 路径
+类型，不挂 `navigationDestination`，也不推入任何导航栈。sheet 内不套 `NavigationStack`、
+不做页面跳转，只用简单顶部栏展示标题/关闭/停止按钮。参数：
 
 ```swift
-struct RemoteSubagentRoute: Hashable {
+struct RemoteSubagentTarget: Identifiable, Hashable {
     let parentSessionID: String
     let toolID: String
     let sessionID: String
@@ -447,27 +449,31 @@ struct RemoteSubagentRoute: Hashable {
     let fallbackDetail: String?
     let fallbackAgent: String?
     let fallbackDirectory: String
+
+    var id: String { "\(parentSessionID)/\(toolID)" }
 }
 
-struct RemoteSubagentView: View {
+struct RemoteSubagentSheet: View {
     let store: RemoteMonitorStore
-    let route: RemoteSubagentRoute
+    let target: RemoteSubagentTarget
     let onOpenFile: (String, String) -> Void   // 或页面内自行处理预览
 }
 ```
 
-- 路由带 `parentSessionID + toolID`，用来在父转录里找生成这个子代理的工具调用；带 fallback
+- target 带 `parentSessionID + toolID`，用来在父转录里找生成这个子代理的工具调用；带 fallback
   字段，保证子会话元数据还没加载时也能先显示标题/说明/agent/目录。实时状态更新逻辑：
-  - 每次渲染通过 `store.subagentCard(parentSessionID: route.parentSessionID, toolID: route.toolID)`
+  - 每次渲染通过 `store.subagentCard(parentSessionID: target.parentSessionID, toolID: target.toolID)`
     取实时卡片；卡片不存在（例如父会话已切走）时退回 fallback 字段，状态由
     `activeSessionIDs` 和已加载的转录推断。
   - `agent` 标签优先子会话元数据 `subagentSessions[id]?.agent`，否则 `fallbackAgent`，再否则不显示。
   - 嵌套下钻时，父会话是当前子代理的 `sessionID`，父转录就在 `subagentTranscripts[parentSessionID]`
     里，同一套查找成立。
-- 顶部导航栏标题用子代理标题（优先 `subagentSessions[sessionID]?.displayTitle`，否则
-  `fallbackTitle`），inline 展示。
-- 内容顶部一行状态头：状态图标 + 状态文案（启动中/运行中/等待你的输入/已完成/失败）+
-  agent 名（有就显示）。
+- 顶部栏（sheet 内简单 `HStack`，不依赖导航栏）：
+  - 左侧：子代理标题（优先 `subagentSessions[sessionID]?.displayTitle`，否则 `fallbackTitle`）
+    和关闭按钮（现有 `CloseButton` 或「完成」）。
+  - 右侧：运行中且未不可用时显示「停止子代理」按钮（`stop.fill` 或文字）。
+  - 换行/下方：状态图标 + 状态文案（启动中/运行中/等待你的输入/已完成/失败）+ agent 名（有就显示）。
+- sheet 展示：`.presentationDetents([.large])`、`.presentationDragIndicator(.visible)`，下拉可关。
 - `transcript.isUnavailable == true` 时，在状态头下方显示「子代理会话已结束或不可用」提示，
   保留已有消息，不显示停止按钮，不自动重试。
 - 正文：
@@ -478,9 +484,10 @@ struct RemoteSubagentView: View {
     - `messages` 来自 `store.subagentTranscripts[sessionID]?.messages ?? []`
     - `isWorking = store.activeSessionIDs.contains(sessionID)`
     - `models = store.models`
-    - 子代理内再出现子代理卡片时同样可点击，递归推入新的 `RemoteSubagentView`
+    - 子代理内再出现子代理卡片时同样可点击，递归弹出新的 `RemoteSubagentSheet`（在 sheet
+      内容上再挂 `.sheet(item:)`，逐层关闭返回上一层）
     - 复用消息流里的思考/工具摘要/工具 sheet；文件预览和图片懒加载按 7.2 处理
-  - 子代理页里的 `onLoadImage` / 文件预览按子会话 ID 和目录处理。
+  - 子代理 sheet 里的 `onLoadImage` / 文件预览按子会话 ID 和目录处理。
 - 底部待处理请求：
   - 过滤 `store.pendingPermissions` / `store.pendingForms` 中 `sessionID == 当前子代理` 的项，
     复用 `RemotePermissionCard` / `RemoteFormCard`。
@@ -488,26 +495,24 @@ struct RemoteSubagentView: View {
     `subagentError`；成功仍按现有逻辑移除卡片、刷新 pending。
   - `form.isGlobal` 不在这里展示，留给根会话。
   - 没有请求时不占空间。
-- 工具栏：
-  - 当 `store.activeSessionIDs.contains(sessionID)` 且转录未标记不可用时显示
-    「停止子代理」按钮（`stop.fill` 或文字），点击调用 `store.stopSubagent(sessionID)`；失败写入
-    `subagentError`。
+- 顶部栏里的「停止子代理」按钮：当 `store.activeSessionIDs.contains(sessionID)` 且转录未标记
+  不可用时显示，点击调用 `store.stopSubagent(sessionID)`；失败写入 `subagentError`。
   - 不再提供其他操作。
 - 错误呈现：
-  - 子代理页只观察 `store.subagentError`，在页面内 toast 并 `clearSubagentError()`；根
-    `RemoteSessionView` 继续只观察 `store.sendError`。两个页面同时在栈里也不会互相抢着清错。
+  - 子代理 sheet 只观察 `store.subagentError`，在页面内 toast 并 `clearSubagentError()`；根
+    `RemoteSessionView` 继续只观察 `store.sendError`。sheet 盖在根页面上时两者也不会互相抢着清错。
 - 生命周期：
   - `.task(id: sessionID)` 调 `store.openSubagent(sessionID)`（如果已有 transcript 也重拉一次
     最新页以保证最新；`isUnavailable` 时不请求）；不调用 `store.select`，不改
     `selectedSessionID`、不写 viewed。
   - `.onChange(of: store.connectionGeneration)` 调 `store.reloadSubagentTranscript(sessionID)`，
     用于断线重连/切后台回来后的最新页校正；`isUnavailable` 时跳过。
-  - 不主动 `store.setDetailVisible(false)`；根页面仍在导航栈里。
+  - 不主动 `store.setDetailVisible(false)`；根页面留在 sheet 下面。
 - 视觉结构：
 
 ```text
 ┌──────────────────────────────────┐
-│ ‹ 子代理                           │
+│ 子代理 · Explore            [停止] 完成 │
 │ ⏳ 运行中 · Explore                 │
 │                                  │
 │  用户消息                          │
@@ -518,17 +523,18 @@ struct RemoteSubagentView: View {
 └──────────────────────────────────┘
 ```
 
-### 7.5 导航 / 生命周期
+### 7.5 展示 / 生命周期
 
 - 根会话卡片点击 -> `RemoteSessionView` 用当前根会话 ID + 卡片 `id`、`sessionID`、`title`、
-  `detail`、`agent` 和根目录组装 `RemoteSubagentRoute`，设置 `@State var openedSubagent:
-  RemoteSubagentRoute?`，页面挂 `.navigationDestination(item: $openedSubagent)` 推入
-  `RemoteSubagentView`。
-- 子代理页内的子子代理用同一个 `RemoteSubagentRoute` 结构（`parentSessionID` = 当前子代理 ID，
-  目录用其 `directory` 或父目录回落），页面自己持有 `@State` 路由并挂 destination，支持递归。
-- 子代理页内的子子代理使用同样的机制（页面自己持有 `@State` 路由并挂 destination），支持递归。
-- 切换根会话（返回列表再进另一个）时清空旧家族和子代理转录；同一根内返回再进入保留内存状态
-  并在 `.task` 时刷新最新页。
+  `detail`、`agent` 和根目录组装 `RemoteSubagentTarget`，设置 `@State var openedSubagent:
+  RemoteSubagentTarget?`，页面挂 `.sheet(item: $openedSubagent) { target in
+  RemoteSubagentSheet(store: store, target: target, ...) }`。不修改 `HomeView` 的
+  `[RemoteSession]` 路径，也不用 `navigationDestination`。
+- 子代理 sheet 内的子子代理用同一个 `RemoteSubagentTarget` 结构（`parentSessionID` = 当前子代理
+  ID，目录用其 `directory` 或父目录回落），sheet 内容自己持有 `@State var openedChild:
+  RemoteSubagentTarget?` 并挂 `.sheet(item:)`，支持递归弹出；关闭子 sheet 回到父 sheet。
+- 切换根会话（返回列表再进另一个）时清空旧家族和子代理转录；同一根内反复打开/关闭 sheet 保留
+  内存状态，每次 `.task` 打开时刷新最新页。
 - 断开/进入后台沿用现有 `suspend()`；重新连接后 `select`/`refresh` 重新发现家族。子代理内存
   状态可随根会话保留，但不要假定断线期间事件完整，重连后以 REST 最新页为准。
 
@@ -542,8 +548,8 @@ struct RemoteSubagentView: View {
 | `Feral/Core/Remote/RemoteMonitorStore.swift` | 子代理家族发现（BFS/合并/上限）、`subagentSessions` / `subagentTranscripts`、事件路由、`openSubagent` / `reloadSubagentTranscript` / `stopSubagent`、`parentIDs` 合并、图片加载按 sessionID 泛化 |
 | `Feral/Core/Remote/RemoteCache.swift` | `RemoteCachedTool` 子代理字段（向后兼容解码） |
 | `Feral/Features/Remote/RemoteTranscriptView.swift` | 渲染子代理卡片；OpenCode 模式下子代理工具不计入普通摘要/工具 sheet；递归打开回调 |
-| `Feral/Features/Remote/RemoteSessionView.swift` | 传入卡片模型/回调、`navigationDestination(item:)`、数量条、保持根会话状态 |
-| `Feral/Features/Remote/RemoteSubagentView.swift`（新） | 只读子代理会话页（头部状态、消息流、子代理请求卡、停止按钮、错误/重试） |
+| `Feral/Features/Remote/RemoteSessionView.swift` | 传入卡片模型/回调、`.sheet(item:)` 弹出子代理并传递 `RemoteSubagentTarget`、数量条、保持根会话状态 |
+| `Feral/Features/Remote/RemoteSubagentSheet.swift`（新） | 只读子代理会话 sheet（顶部栏、状态头、消息流、子代理请求卡、停止按钮、错误/重试、嵌套子代理再弹 sheet） |
 | `Feral/Features/Remote/RemoteSubagentCard.swift`（新，可选合并） | 子代理卡片 + 数量条视图（便于预览/复用） |
 | `FeralTests/RemoteEventTests.swift` | parentID、工具元数据/输入解码、合并 |
 | `FeralTests/RemoteClientTests.swift` / `MockRemoteServer.swift` | `childSessions` 请求与 REST 工具元数据 |
@@ -583,11 +589,12 @@ struct RemoteSubagentView: View {
 - 在 OpenCode 触发一个会派子代理的任务：根会话出现卡片「启动中」→「运行中」→「已完成」，
   数量条出现/消失。
 - 点子代理卡片：能实时看到子代理的思考、工具调用和正文流式更新；结束后内容完整。
-- 子代理请求权限/提问：根会话仍有「子代理」卡；子代理页底部也能直接批准/回答；卡片状态显示
+- 子代理请求权限/提问：根会话仍有「子代理」卡；子代理 sheet 底部也能直接批准/回答；卡片状态显示
   「等待你的输入」。
-- 子代理运行中停止：从子代理页点「停止子代理」能停；根会话状态收尾正常，根任务继续汇总。
+- 子代理运行中停止：从子代理 sheet 点「停止子代理」能停；根会话状态收尾正常，根任务继续汇总。
 - 历史会话重开：子代理卡片仍在，点开可回看（若服务器已删除会显示错误和重试）。
-- 一个子代理再派子代理：能继续下钻。
+- 一个子代理再派子代理：能继续弹出下一层 sheet，逐层关闭回到上一层。
+- 关闭 sheet：下拉或点完成都能关，根会话滚动位置/输入框不变。
 - Kimi Code 会话：不出现任何子代理卡片/数量条，原有工具显示不变。
 - 断线重连/切后台再回来：根会话和已打开子代理都能恢复最新内容，无重复消息和幽灵转圈。
 
@@ -605,11 +612,13 @@ struct RemoteSubagentView: View {
 1. **子代理会话被删除**：不移除已加载转录；在 `RemoteSubagentTranscript` 上加
    `isUnavailable` 墓碑，保留消息只读展示，移除元数据/lineage/待处理请求并停止实时更新。
    见 7.2、7.3、7.4。
-2. **子代理页如何取实时状态/agent**：路由带 `parentSessionID + toolID` 和 fallback 字段；
-   页面通过 `store.subagentCard(parentSessionID:toolID:)` 在父转录里实时计算卡片状态，agent 优先
-   子会话元数据、其次 fallback；嵌套下钻同样成立。见 7.1、7.4、7.5。
+2. **子代理页如何取实时状态/agent**：sheet target 带 `parentSessionID + toolID` 和 fallback
+   字段；页面通过 `store.subagentCard(parentSessionID:toolID:)` 在父转录里实时计算卡片状态，
+   agent 优先子会话元数据、其次 fallback；嵌套下钻同样成立。见 7.1、7.4、7.5。
 3. **重连后如何同步已打开子代理**：store 暴露 `connectionGeneration`（每次成功 connect 递增），
-   `RemoteSubagentView` 监听变化并只重拉当前栈上视图的转录，不遍历所有内存转录。见 7.2、7.4。
-4. **子代理页错误被根页面抢清**：新增独立的 `subagentError` / `clearSubagentError()`；停止子代理
-   和子代理页内的权限/表单回复传 `errorScope: .subagent` 走这个通道，根会话继续用 `sendError`。
-   见 7.2、7.4。
+   `RemoteSubagentSheet` 监听变化并只重拉当前显示中的子代理转录，不遍历所有内存转录。见 7.2、7.4。
+4. **展示方式**：用户确认用 sheet，不用导航栈/路由；点卡片由 `RemoteSessionView` 以
+   `.sheet(item:)` 弹出 `RemoteSubagentSheet`，嵌套子代理逐层弹 sheet。见 7.4、7.5。
+5. **子代理页错误被根页面抢清**：新增独立的 `subagentError` / `clearSubagentError()`；停止子代理
+   和子代理 sheet 内的权限/表单回复传 `errorScope: .subagent` 走这个通道，根会话继续用
+   `sendError`。见 7.2、7.4。
