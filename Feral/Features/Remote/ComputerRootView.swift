@@ -21,7 +21,15 @@ struct ComputerRootView: View {
             )
             .navigationDestination(for: RemoteSession.self) { session in
                 if let store {
-                    RemoteSessionView(store: store, session: session)
+                    RemoteSessionView(
+                        store: store,
+                        session: session,
+                        onSessionCreated: { created in
+                            path = RemoteSessionPath.replacingCurrent(
+                                in: path, currentID: session.id, with: created
+                            )
+                        }
+                    )
                 }
             }
         }

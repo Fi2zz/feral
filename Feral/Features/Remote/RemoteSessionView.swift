@@ -8,6 +8,7 @@ struct RemoteSessionView: View {
     let store: RemoteMonitorStore
     let session: RemoteSession
     var onRepair: (() -> Void)? = nil
+    var onSessionCreated: (RemoteSession) -> Void = { _ in }
 
     @State private var draft = ""
     @State private var delivery: RemoteDelivery = .steer
@@ -16,6 +17,7 @@ struct RemoteSessionView: View {
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
+    @State private var isShowingNewSession = false
     @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
     @State private var previewFile: String?
@@ -105,6 +107,14 @@ struct RemoteSessionView: View {
                 .presentationDragIndicator(.visible)
             }
         }
+        .sheet(isPresented: $isShowingNewSession) {
+            RemoteProjectPickerSheet(store: store) { created in
+                isShowingNewSession = false
+                onSessionCreated(created)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $isBrowsingProjectFiles) {
             NavigationStack {
                 RemoteFileTreeView(
@@ -130,7 +140,7 @@ struct RemoteSessionView: View {
                 showToast(error.localizedDescription)
             }
         }
-        .task {
+        .task(id: session.id) {
             voice.onTranscript = { transcript in
                 draft = transcript
                 send(nil, text: transcript)
@@ -165,7 +175,7 @@ struct RemoteSessionView: View {
             store.clearSendError()
         }
         .onChange(of: session.id) { _, _ in
-            speaker.stop()
+            resetForSessionChange()
         }
         .observesKeyboardVisibility($keyboardVisible)
         .sheet(item: Binding(
@@ -245,6 +255,22 @@ struct RemoteSessionView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 connectionStatusButton
             }
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                isShowingNewSession = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.phase != .connected)
+            .accessibilityLabel("新会话")
+            .accessibilityIdentifier("remote.newSession")
         }
 
         ToolbarItem(placement: .topBarTrailing) {
@@ -409,6 +435,23 @@ struct RemoteSessionView: View {
 
     private func showToast(_ message: String) {
         toast.show(message)
+    }
+
+    private func resetForSessionChange() {
+        uploadTasks.values.forEach { $0.cancel() }
+        uploadTasks.removeAll()
+        draft = ""
+        attachments = []
+        remoteFiles = []
+        previewFile = nil
+        previewText = nil
+        quickLookURL = nil
+        previewTemp.cleanup()
+        isShowingModelPicker = false
+        isShowingNewSession = false
+        isRetrying = false
+        voice.cancel()
+        speaker.stop()
     }
 
     /// 「已用 / 上限 · 百分比」；还不知道模型上限时只显示已用。
