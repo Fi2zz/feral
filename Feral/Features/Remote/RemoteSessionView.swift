@@ -32,7 +32,6 @@ struct RemoteSessionView: View {
     /// 手动重连时先占住菊花：连接可能瞬时成功/失败，否则 loading 一帧都看不到。
     @State private var isRetrying = false
     @State private var isShowingModelPicker = false
-    @State private var containerWidth: CGFloat = 0
     @StateObject private var voice = VoiceInputController()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -78,11 +77,6 @@ struct RemoteSessionView: View {
             }
             .padding(.top, 6)
             .padding(.bottom, 8)
-        }
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { width in
-            containerWidth = width
         }
         // 远程会话使用系统导航栏：模型和右侧两个按钮放进 toolbar。
         .navigationBarTitleDisplayMode(.inline)
@@ -236,10 +230,13 @@ struct RemoteSessionView: View {
         isRetrying || store.phase != .connected
     }
 
-    /// 模型药丸最多占多宽。按容器宽度扣掉返回键、右侧按钮和间距后再分配，
-    /// 避免长模型名把连接状态 / 刷新按钮挤出导航栏。
+    /// 模型药丸最多占多宽。按屏幕宽度扣掉返回键、右侧按钮和间距后再分配，
+    /// 尽量占满剩余空间，同时避免长模型名把连接状态 / 刷新按钮挤出导航栏。
     private var modelButtonMaxWidth: CGFloat {
-        RemoteToolbarLayout.modelButtonMaxWidth(containerWidth: containerWidth)
+        RemoteToolbarLayout.modelButtonMaxWidth(
+            screenWidth: UIScreen.main.bounds.width,
+            showsConnectionStatus: showsConnectionStatus
+        )
     }
 
     /// 模型按钮用 leading 固定在最左；右侧只剩一个图标时由系统画成圆形，
@@ -797,21 +794,26 @@ struct RemoteSessionView: View {
 
 }
 
-/// 远程会话导航栏的宽度分配：模型药丸按容器宽度收窄，给右侧按钮让位。
+/// 远程会话导航栏的宽度分配：模型药丸尽量占满左侧剩余空间，给右侧按钮让位。
 enum RemoteToolbarLayout {
-    /// 除模型药丸外的固定占用：返回键、连接状态、新会话按钮、更多按钮、间距和边距。
-    static let chromeWidth: CGFloat = 279
+    /// 两个常驻右侧按钮（新会话、更多）加返回键、间距和边距的固定占用。
+    static let chromeWidth: CGFloat = 218
+    /// 连接状态出现时右侧多一个按钮。
+    static let connectionStatusWidth: CGFloat = 44
     /// 模型药丸的可读宽度范围：太窄认不出模型名，太宽会挤掉右侧按钮。
-    static let modelButtonWidthRange: ClosedRange<CGFloat> = 120...200
-    /// 首帧还没量到容器宽度时，按最窄的 iPhone 兜底。
-    static let fallbackContainerWidth: CGFloat = 375
+    static let modelButtonWidthRange: ClosedRange<CGFloat> = 100...200
+    /// 屏幕宽度异常时，按最窄的 iPhone 兜底。
+    static let fallbackScreenWidth: CGFloat = 375
 
-    static func modelButtonMaxWidth(containerWidth: CGFloat) -> CGFloat {
-        let width = containerWidth > 0 ? containerWidth : fallbackContainerWidth
-        let available = width - chromeWidth
+    static func modelButtonMaxWidth(
+        screenWidth: CGFloat,
+        showsConnectionStatus: Bool
+    ) -> CGFloat {
+        let width = screenWidth > 0 ? screenWidth : fallbackScreenWidth
+        let reserved = chromeWidth + (showsConnectionStatus ? connectionStatusWidth : 0)
         return min(
             modelButtonWidthRange.upperBound,
-            max(modelButtonWidthRange.lowerBound, available)
+            max(modelButtonWidthRange.lowerBound, width - reserved)
         )
     }
 }
