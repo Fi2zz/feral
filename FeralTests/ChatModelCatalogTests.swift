@@ -358,6 +358,47 @@ struct ChatModelCatalogTests {
         await second.value
         #expect(MockModelsDevURLProtocol.requests.count == 1)
     }
+
+    @MainActor
+    @Test("同一实例缓存过期后 refreshIfNeeded 再次刷新")
+    func refreshIfNeededRefreshesSameInstanceAfterTTL() async throws {
+        let root = temporaryCacheRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ChatModelCache(root: root)
+        let clock = MutableClock(Date(timeIntervalSince1970: 1_000_000))
+        MockModelsDevURLProtocol.respond(
+            status: 200,
+            headers: ["ETag": "\"e1\""],
+            body: catalogJSON
+        )
+        let catalog = ChatModelCatalog(
+            cache: cache,
+            client: ChatModelCatalogClient(session: mockSession()),
+            snapshot: ChatModelSnapshot(),
+            now: { clock.now }
+        )
+        await catalog.refreshIfNeeded()
+        #expect(MockModelsDevURLProtocol.requests.count == 1)
+
+        clock.now = clock.now.addingTimeInterval(ChatModelCatalog.cacheTTL + 1)
+        MockModelsDevURLProtocol.respond(
+            status: 200,
+            headers: ["ETag": "\"e2\""],
+            body: catalogJSON
+        )
+        await catalog.refreshIfNeeded()
+        #expect(MockModelsDevURLProtocol.requests.count == 1)
+        #expect(catalog.fetchedAt == clock.now)
+        #expect(cache.load()?.etag == "\"e2\"")
+    }
+}
+
+private final class MutableClock: @unchecked Sendable {
+    var now: Date
+
+    init(_ now: Date) {
+        self.now = now
+    }
 }
 
 private func temporaryCacheRoot() -> URL {

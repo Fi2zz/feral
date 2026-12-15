@@ -10,9 +10,10 @@ struct ChatRootView: View {
     let onOpenSettings: () -> Void
 
     @Environment(RuntimeStore.self) private var runtime
+    @Environment(\.scenePhase) private var scenePhase
     @State private var catalog = ChatModelCatalog.shared
     @State private var selectedModelID =
-        ChatModelStore.selected(provider: ChatProviderStore.selected()).id
+        ChatModelStore.savedID(provider: ChatProviderStore.selected())
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -44,11 +45,15 @@ struct ChatRootView: View {
                 }
             }
         }
-        .task { await catalog.refreshIfNeeded() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await catalog.refreshIfNeeded()
+        }
         .onChange(of: catalog.models) { old, new in
             let provider = ChatProviderStore.selected()
-            if provider.resolvedModel(id: selectedModelID, in: old)
-                != provider.resolvedModel(id: selectedModelID, in: new) {
+            let previous = provider.resolvedModel(id: selectedModelID, in: old)
+            let current = provider.resolvedModel(id: selectedModelID, in: new)
+            if !previous.hasSameRuntimeConfiguration(as: current) {
                 runtime.restart()
             }
         }

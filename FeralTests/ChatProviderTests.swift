@@ -74,6 +74,8 @@ struct ChatProviderTests {
 
     @Test("OpenCode Go 的端点、凭据与模型默认值")
     func openCodeGoProfile() {
+        let restore = pinFallbackSnapshot()
+        defer { restore() }
         #expect(ChatProvider.openCodeGo.title == "OpenCode Go")
         #expect(ChatProvider.openCodeGo.defaultBaseUrl == "https://opencode.ai/zen/go/v1")
         #expect(ChatProvider.openCodeGo.credentialKey == "OPENCODE_API_KEY")
@@ -104,7 +106,93 @@ struct ChatProviderTests {
 
     @Test("提供商模型列表读取目录快照")
     func providerModelsReadSnapshot() {
+        let restore = pinFallbackSnapshot()
+        defer { restore() }
         #expect(ChatProvider.openCodeGo.models == ChatModelSnapshot.shared.models)
+    }
+
+    @Test("已存模型 ID 保持原值，由当前目录解析")
+    func savedIDStaysRawForResolution() throws {
+        let restore = pinFallbackSnapshot()
+        defer { restore() }
+        let defaults = try isolated()
+        defaults.set("future-model", forKey: ChatProvider.openCodeGo.modelDefaultsKey)
+
+        let saved = ChatModelStore.savedID(provider: .openCodeGo, in: defaults)
+        #expect(saved == "future-model")
+        let models = ChatProvider.openCodeGo.fallbackModels
+        #expect(
+            ChatProvider.openCodeGo.resolvedModel(id: saved, in: models).id
+                == "deepseek-v4.1-flash"
+        )
+        let future = ChatModel(id: "future-model", title: "Future", note: "")
+        #expect(
+            ChatProvider.openCodeGo.resolvedModel(id: saved, in: models + [future]).id
+                == "future-model"
+        )
+    }
+
+    @Test("请求装配使用传入的同一份模型目录")
+    func requestAssemblyUsesProvidedCatalog() throws {
+        let restoreProvider = pinProvider(.openCodeGo)
+        defer { restoreProvider() }
+        ReasoningEffortStore.save(.high)
+        defer { UserDefaults.standard.removeObject(forKey: ReasoningEffortStore.defaultsKey) }
+        ChatModelStore.save(
+            ChatModel(id: "deepseek-v4.1-flash", title: "T", note: ""),
+            provider: .openCodeGo
+        )
+        defer { UserDefaults.standard.removeObject(forKey: ChatProvider.openCodeGo.modelDefaultsKey) }
+
+        let models = [
+            ChatModel(
+                id: "deepseek-v4.1-flash",
+                title: "T",
+                note: "",
+                reasoningEfforts: [.low, .max]
+            )
+        ]
+        let options = try #require(ChatLlmConfig.requestOptions(in: models))
+        #expect(options["reasoning_effort"]?.stringValue == "max")
+        let config = ChatLlmConfig.openAi(in: models)
+        #expect(config.model == "deepseek-v4.1-flash")
+        #expect(config.apiStyle == .chat)
+    }
+
+    @Test("只有 wire 配置变化才重启 runtime")
+    func runtimeConfigurationIgnoresMetadata() {
+        let base = ChatModel(
+            id: "m",
+            title: "Old",
+            note: "旧备注",
+            reasoningEfforts: [.low]
+        )
+        let renamed = ChatModel(
+            id: "m",
+            title: "New",
+            note: "新备注",
+            reasoningEfforts: [.low]
+        )
+        #expect(base.hasSameRuntimeConfiguration(as: renamed))
+
+        var image = base
+        image.acceptsImages = true
+        #expect(base.hasSameRuntimeConfiguration(as: image))
+
+        var responses = base
+        responses.apiStyle = .responses
+        #expect(!base.hasSameRuntimeConfiguration(as: responses))
+
+        var efforts = base
+        efforts.reasoningEfforts = [.low, .high]
+        #expect(!base.hasSameRuntimeConfiguration(as: efforts))
+
+        var toggle = base
+        toggle.acceptsThinkingToggle = true
+        #expect(!base.hasSameRuntimeConfiguration(as: toggle))
+
+        let other = ChatModel(id: "other", title: "Old", note: "旧备注", reasoningEfforts: [.low])
+        #expect(!base.hasSameRuntimeConfiguration(as: other))
     }
 
     @Test("每个请求带稳定的会话头")
@@ -117,6 +205,8 @@ struct ChatProviderTests {
 
     @Test("存了个不认识的模型名就退回默认，不崩")
     func fallsBackOnUnknownModel() throws {
+        let restore = pinFallbackSnapshot()
+        defer { restore() }
         let defaults = try isolated()
         defaults.set("moonshot-v1-8k", forKey: ChatProvider.openCodeGo.modelDefaultsKey)
 
@@ -127,6 +217,8 @@ struct ChatProviderTests {
     func environmentWinsOverPick() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         setenv("OPENCODE_GO_MODEL", "glm-5.3-flash", 1)
         defer { unsetenv("OPENCODE_GO_MODEL") }
 
@@ -138,6 +230,8 @@ struct ChatProviderTests {
     func emptyOverrideIgnored() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         setenv("OPENCODE_GO_MODEL", "", 1)
         defer { unsetenv("OPENCODE_GO_MODEL") }
 
@@ -163,6 +257,8 @@ struct ChatProviderTests {
     func requestOptionsPerModel() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         let chat = pinModel("deepseek-v4.1-flash")
         defer { chat() }
         #expect(ChatLlmConfig.requestOptions?["reasoning_effort"]?.stringValue == "high")
@@ -177,6 +273,8 @@ struct ChatProviderTests {
     func effortOverride() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         let chat = pinModel("deepseek-v4.1-flash")
         defer { chat() }
         setenv("OPENCODE_GO_REASONING_EFFORT", "low", 1)
@@ -191,6 +289,8 @@ struct ChatProviderTests {
     func storedEffortApplies() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         let chat = pinModel("deepseek-v4.1-flash")
         defer { chat() }
         ReasoningEffortStore.save(.max)
@@ -204,6 +304,8 @@ struct ChatProviderTests {
     func invalidStoredEffortFallsBack() throws {
         let restore = pinProvider(.openCodeGo)
         defer { restore() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         let chat = pinModel("deepseek-v4.1-flash")
         defer { chat() }
         UserDefaults.standard.set("ultra", forKey: ReasoningEffortStore.defaultsKey)
@@ -214,6 +316,8 @@ struct ChatProviderTests {
 
     @Test("默认档位是 high")
     func defaultEffortIsHigh() {
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         unsetenv("OPENCODE_GO_REASONING_EFFORT")
         let chat = pinModel("deepseek-v4.1-flash")
         defer { chat() }
@@ -225,6 +329,8 @@ struct ChatProviderTests {
     func effortFallsBackPerModel() throws {
         let restoreProvider = pinProvider(.openCodeGo)
         defer { restoreProvider() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         ReasoningEffortStore.save(.max)
         defer { UserDefaults.standard.removeObject(forKey: ReasoningEffortStore.defaultsKey) }
 
@@ -243,6 +349,8 @@ struct ChatProviderTests {
     func responsesEffortOption() throws {
         let restoreProvider = pinProvider(.openCodeGo)
         defer { restoreProvider() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
         let gpt = pinModel("gpt-6-luna")
         defer { gpt() }
         ReasoningEffortStore.save(.high)
@@ -257,6 +365,8 @@ struct ChatProviderTests {
     func openAiApiStyle() throws {
         let restoreProvider = pinProvider(.openCodeGo)
         defer { restoreProvider() }
+        let restoreSnapshot = pinFallbackSnapshot()
+        defer { restoreSnapshot() }
 
         let gpt = pinModel("gpt-6-luna")
         defer { gpt() }
@@ -269,6 +379,13 @@ struct ChatProviderTests {
 
     private func isolated() throws -> UserDefaults {
         try #require(UserDefaults(suiteName: "chat-provider-tests-\(UUID().uuidString)"))
+    }
+
+    /// 测试不读模拟器里真实的 ChatModels 缓存，固定到内置兜底目录。
+    private func pinFallbackSnapshot() -> () -> Void {
+        let previous = ChatModelSnapshot.shared.models
+        ChatModelSnapshot.shared.replace(ChatProviderProfile.openCodeGo.models)
+        return { ChatModelSnapshot.shared.replace(previous) }
     }
 
     private func pinModel(_ id: String) -> () -> Void {

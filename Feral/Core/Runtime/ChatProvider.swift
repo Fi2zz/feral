@@ -231,6 +231,14 @@ struct ChatModel: Hashable, Identifiable, Sendable {
         if reasoningEfforts.contains(.max) { return .max }
         return reasoningEfforts.first ?? .high
     }
+
+    /// 只比较装配 wire 配置会用到的字段；标题、备注、图片能力变化不需要重启 runtime。
+    func hasSameRuntimeConfiguration(as other: ChatModel) -> Bool {
+        id == other.id
+            && apiStyle == other.apiStyle
+            && reasoningEfforts == other.reasoningEfforts
+            && acceptsThinkingToggle == other.acceptsThinkingToggle
+    }
 }
 
 extension ChatModel: Codable {
@@ -282,10 +290,26 @@ enum ChatProviderStore {
 
 /// 每个提供商各自记住选中的模型；存了个不认识的名字就退回这家默认，不崩。
 enum ChatModelStore {
+    /// 存下来的模型 id 原始值；没有存过时才退回当前默认模型 id。
+    static func savedID(provider: ChatProvider, in defaults: UserDefaults = .standard) -> String {
+        guard let raw = defaults.string(forKey: provider.modelDefaultsKey), !raw.isEmpty else {
+            return provider.fallbackModel.id
+        }
+        return raw
+    }
+
     static func selected(provider: ChatProvider, in defaults: UserDefaults = .standard) -> ChatModel {
+        selected(provider: provider, in: defaults, models: provider.models)
+    }
+
+    static func selected(
+        provider: ChatProvider,
+        in defaults: UserDefaults = .standard,
+        models: [ChatModel]
+    ) -> ChatModel {
         guard let raw = defaults.string(forKey: provider.modelDefaultsKey),
-              let model = provider.models.first(where: { $0.id == raw }) else {
-            return provider.fallbackModel
+              let model = models.first(where: { $0.id == raw }) else {
+            return provider.resolvedModel(id: nil, in: models)
         }
         return model
     }
