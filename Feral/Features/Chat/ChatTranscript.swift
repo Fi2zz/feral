@@ -24,6 +24,8 @@ struct ChatTranscript: View {
     let bubbleMaxWidth: CGFloat
     /// 非流式回答等待期间显示的话；为空时用默认的转圈。
     var loadingCaption: String? = nil
+    /// 当前钉在滚动容器顶部的消息；用于量出它能否滚到顶部。
+    var pinnedID: AnyHashable? = nil
 
     @State private var cache = MarkdownContentCache()
     @State private var subagentSelection: SubAgentSelection?
@@ -121,6 +123,10 @@ struct ChatTranscript: View {
         }
         // ScrollViewReader 的锚点：发送后把这条用户消息钉在顶部。
         .id(message.id)
+        .reportingPinnedRow(
+            id: AnyHashable(message.id),
+            isPinned: pinnedID == AnyHashable(message.id)
+        )
     }
 
     @ViewBuilder

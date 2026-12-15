@@ -25,5 +25,19 @@ struct ComputerRootView: View {
                 }
             }
         }
+        // 激活任务挂在导航栈上：推入会话页时列表根页会消失，
+        // 挂在根页上会在返回时重新执行并触发重连。
+        .task(id: RemoteComputerRootView.ActivationKey(
+            active: isActive,
+            serverID: store?.server.id
+        )) {
+            guard let store else { return }
+            if isActive {
+                await store.activate()
+                await store.loadProjects()
+            } else {
+                await store.setVisible(false)
+            }
+        }
     }
 }

@@ -26,6 +26,9 @@ struct ChatSurface<Content: View, Bottom: View>: View {
             .background(background)
             .safeAreaInset(edge: .bottom, spacing: 0) { bottom() }
             .toolbar(.visible, for: .navigationBar)
+            // 导航栏只保留浮动按钮：不要 bar 底色，也不要滚动时的顶部边缘模糊。
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            .scrollEdgeEffectHidden(true, for: .top)
             .chatToast(toast)
     }
 }

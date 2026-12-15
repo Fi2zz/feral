@@ -423,6 +423,10 @@ nonisolated struct RemoteClient: RemoteAPI {
             (_, response) = try await session.bytes(
                 for: request, delegate: RedirectBlocker()
             )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as URLError {
             throw RemoteError(Self.urlMessage(error))
         }
@@ -478,6 +482,8 @@ nonisolated struct RemoteClient: RemoteAPI {
                 delegate: UploadProgressDelegate(progress: progress)
             )
         } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError {
             throw RemoteError(Self.urlMessage(error))
@@ -735,6 +741,10 @@ nonisolated struct RemoteClient: RemoteAPI {
                         }
                     }
                     continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish(throwing: CancellationError())
+                } catch let error as URLError where error.code == .cancelled {
+                    continuation.finish(throwing: CancellationError())
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -807,6 +817,10 @@ nonisolated struct RemoteClient: RemoteAPI {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request, delegate: RedirectBlocker())
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as URLError {
             throw RemoteError(Self.urlMessage(error))
         }

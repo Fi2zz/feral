@@ -6,12 +6,16 @@ import UIKit
 struct RemoteTranscriptView: View {
     let messages: [RemoteMessage]
     let isWorking: Bool
+    /// 首屏消息还在加载：空消息时显示菊花而不是「等待输出…」。
+    var isLoading = false
     /// 点播朗读用；远程没有流式自动播报。
     let speaker: TtsSpeaker
     var models: [RemoteModelInfo] = []
     var onOpenFile: (String) -> Void = { _ in }
     /// 历史图片只有 ref：点按时让上层去拉取。
     var onLoadImage: (String, String) -> Void = { _, _ in }
+    /// 当前钉在滚动容器顶部的消息；用于量出它能否滚到顶部。
+    var pinnedID: AnyHashable? = nil
 
     @State private var previewImage: RemoteImage?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
@@ -35,7 +39,20 @@ struct RemoteTranscriptView: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
-            if messages.isEmpty && !isWorking {
+            if messages.isEmpty && isLoading {
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在加载会话…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 40)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("正在加载会话")
+                .accessibilityIdentifier("remote.transcriptLoading")
+            } else if messages.isEmpty && !isWorking {
                 Text("等待输出…")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -46,9 +63,13 @@ struct RemoteTranscriptView: View {
             ForEach(rows) { entry in
                 rowView(entry)
                     .id(entry.id)
+                    .reportingPinnedRow(
+                        id: AnyHashable(entry.id),
+                        isPinned: pinnedID == AnyHashable(entry.id)
+                    )
             }
 
-            if isWorking {
+            if isWorking && !(messages.isEmpty && isLoading) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("电脑上正在工作…")

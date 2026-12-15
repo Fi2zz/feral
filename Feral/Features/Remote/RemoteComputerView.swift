@@ -40,14 +40,5 @@ struct RemoteComputerRootView: View {
         .accessibilityIdentifier("remote.home")
         .accessibilityHidden(!isActive)
         .background(FeralTheme.chatBackground)
-        .task(id: ActivationKey(active: isActive, serverID: store?.server.id)) {
-            guard let store else { return }
-            if isActive {
-                await store.retry()
-                await store.loadProjects()
-            } else {
-                await store.setVisible(false)
-            }
-        }
     }
 }

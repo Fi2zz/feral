@@ -85,6 +85,7 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         do {
             token = try await auth.bearerToken()
         } catch {
+            if Self.isCancellation(error) { throw CancellationError() }
             throw Self.unauthorized(error)
         }
         var result = try await send(url: url, method: method, body: body, token: token)
@@ -92,6 +93,7 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
             do {
                 token = try await auth.bearerToken(forceRefresh: true)
             } catch {
+                if Self.isCancellation(error) { throw CancellationError() }
                 throw Self.unauthorized(error)
             }
             result = try await send(url: url, method: method, body: body, token: token)
@@ -160,6 +162,10 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         do {
             let (data, response) = try await session.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
             throw RemoteError("Kimi 请求超时（relay 限制约 30 秒）。")
         }
@@ -168,6 +174,12 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
     private static func unauthorized(_ error: any Error) -> RemoteError {
         if let remote = error as? RemoteError { return remote }
         return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return Task.isCancelled
     }
 
     private static func supports(_ version: String) -> Bool {

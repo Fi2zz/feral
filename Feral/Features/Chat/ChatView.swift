@@ -44,6 +44,7 @@ struct ChatView: View {
                     onDismissFailure: { id in store.deleteFailure(id) },
                     onStopSubagent: { id in store.stopSubagent(id) },
                     bubbleMaxWidth: width * 0.8,
+                    pinnedID: scroll.pinnedID
                 )
             }
             .overlay {
@@ -77,31 +78,27 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                headerCenter
+                modelButton
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 0) {
-                    Button(action: onStartNewConversation) {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("新会话")
-                    .accessibilityIdentifier("chat.newConversation")
-
-                    // 完全空白的新会话没有可置顶 / 重命名 / 删除的内容。
-                    if !store.conversationIsEmpty {
-                        conversationMenuButton
-                    }
+                Button(action: onStartNewConversation) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal, store.conversationIsEmpty ? 0 : 4)
-                .glassSurface(in: Capsule(), interactive: true)
+                .buttonStyle(.plain)
+                .accessibilityLabel("新会话")
+                .accessibilityIdentifier("chat.newConversation")
             }
-            .sharedBackgroundVisibility(.hidden)
+            // 完全空白的新会话没有可置顶 / 重命名 / 删除的内容。
+            if !store.conversationIsEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    conversationMenuButton
+                }
+            }
         }
         .sheet(isPresented: $isShowingAgentActivity) {
             AgentActivityPanel(model: agentActivityModel) {
@@ -153,7 +150,7 @@ struct ChatView: View {
         .observesKeyboardVisibility($keyboardVisible)
     }
 
-    private var headerCenter: some View {
+    private var modelButton: some View {
         ChatModelButton(
             models: models,
             model: selectedModel,

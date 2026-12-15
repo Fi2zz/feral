@@ -248,6 +248,20 @@ struct RemoteClientTests {
         #expect(byID["m2"]?.images.isEmpty == true)
         #expect(byID["m3"]?.images.map(\.data) == [Data([1, 2, 3])])
     }
+
+    @Test("URLSession 取消抛 CancellationError，不包装成网络错误")
+    func cancellationIsNotNetworkError() async {
+        MockRemoteServer.respond { _ in throw URLError(.cancelled) }
+        let server = RemoteServer(name: "Mac", url: "http://192.168.1.2:4096", token: "tok")
+
+        do {
+            _ = try await client().sessions(server: server)
+            Issue.record("取消应该抛错")
+        } catch {
+            #expect(error is CancellationError)
+            #expect(!(error is RemoteError))
+        }
+    }
 }
 
 private extension URLRequest {

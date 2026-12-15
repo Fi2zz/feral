@@ -22,6 +22,8 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     content(outer.size.width)
+                        .coordinateSpace(name: scrollContentCoordinateSpace)
+                        .environment(\.chatScrollMetrics, metrics)
                     Color.clear
                         .frame(height: bottomAnchorInset)
                         .id(bottomAnchor)
@@ -48,6 +50,8 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
                 } action: { old, new in
                     metrics.contentOffsetY = new.contentOffset.y
                     metrics.distanceToBottom = distanceToBottom(new)
+                    metrics.layout.contentHeight = new.contentSize.height
+                    metrics.layout.containerHeight = new.containerSize.height
 
                     // 键盘、输入框展开、横幅出现会改可视区；首屏加载和流式内容会改内容高度。
                     // 两者都只负责“请求滚动”，用户是否接管由状态机在执行时判断。
@@ -82,6 +86,9 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
                     scheduleScroll(proxy, force: true)
                 }
                 .onChange(of: signal) { _, _ in
+                    // 钉住时只跟随布局变化（onScrollGeometryChange 才带最新内容高度）；
+                    // 如果在这里用旧几何算“能不能钉到顶部”，大块内容到达时会误判并跳到底部。
+                    guard scroll.pinnedID == nil else { return }
                     scheduleScroll(proxy)
                 }
                 // ConversationKit 的 Push and Pin：新用户消息出现时钉在顶部。
@@ -130,10 +137,18 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
             guard !scroll.isUserInteracting else { return }
 
             if let pinnedID = scroll.pinnedID {
+                let canPin = metrics.canScrollToTop(pinnedID)
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    proxy.scrollTo(pinnedID, anchor: .top)
+                    if canPin {
+                        proxy.scrollTo(pinnedID, anchor: .top)
+                    } else if metrics.layout.isScrollable {
+                        // 置顶的消息下面还不够一屏时，直接请求 .top 会越过合法滚动范围，
+                        // 滚回去再回弹，流式输出时页面就会上下抖动。先按贴底滚动，
+                        // 等内容够了再钉回顶部。
+                        proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                    }
                 }
                 return
             }
@@ -174,10 +189,80 @@ struct ChatScrollSurface<Content: View, Signal: Equatable>: View {
     }
 }
 
+/// 置顶消息在滚动内容坐标系里的纵向位置。行视图通过环境写入，
+/// 滚动容器据此判断能否安全地把这一行滚到顶部。
+struct ScrollPinLayout: Equatable {
+    var contentHeight: CGFloat = 0
+    var containerHeight: CGFloat = 0
+    var pinnedRowContentMinY: CGFloat?
+
+    /// 内容超过可视区，ScrollView 才真的能滚动。
+    var isScrollable: Bool {
+        containerHeight > 0 && contentHeight > containerHeight
+    }
+
+    /// 置顶的行下面至少还要有一屏内容（containerHeight），才够把它顶到顶部；
+    /// 否则 `scrollTo(..., anchor: .top)` 的目标偏移会越过最大滚动位置并回弹。
+    func canScrollToTop() -> Bool {
+        guard containerHeight > 0, let pinnedRowContentMinY else { return false }
+        return contentHeight - pinnedRowContentMinY >= containerHeight
+    }
+}
+
 /// 最新滚动几何。放在引用类型里，避免每帧滚动都触发 SwiftUI 重绘。
-private final class ScrollMetrics {
+@MainActor
+final class ScrollMetrics {
     var contentOffsetY: CGFloat = 0
     var distanceToBottom: CGFloat = 0
+    var layout = ScrollPinLayout()
+    private(set) var pinnedRowID: AnyHashable?
+
+    func reportPinnedRow(id: AnyHashable, contentMinY: CGFloat) {
+        pinnedRowID = id
+        layout.pinnedRowContentMinY = contentMinY
+    }
+
+    func canScrollToTop(_ id: AnyHashable) -> Bool {
+        guard pinnedRowID == id else { return false }
+        return layout.canScrollToTop()
+    }
+}
+
+private let scrollContentCoordinateSpace = "chat-scroll-content"
+
+private struct ScrollMetricsEnvironmentKey: EnvironmentKey {
+    static let defaultValue: ScrollMetrics? = nil
+}
+
+extension EnvironmentValues {
+    fileprivate var chatScrollMetrics: ScrollMetrics? {
+        get { self[ScrollMetricsEnvironmentKey.self] }
+        set { self[ScrollMetricsEnvironmentKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// 把置顶行的位置汇报给 `ChatScrollSurface`；非置顶行不参与计算。
+    func reportingPinnedRow(id: AnyHashable, isPinned: Bool) -> some View {
+        modifier(PinnedRowReporter(id: id, isPinned: isPinned))
+    }
+}
+
+private struct PinnedRowReporter: ViewModifier {
+    let id: AnyHashable
+    let isPinned: Bool
+    @Environment(\.chatScrollMetrics) private var metrics
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGFloat?.self) { proxy in
+            isPinned
+                ? proxy.frame(in: .named(scrollContentCoordinateSpace)).minY
+                : nil
+        } action: { newValue in
+            guard isPinned, let newValue, let metrics else { return }
+            metrics.reportPinnedRow(id: id, contentMinY: newValue)
+        }
+    }
 }
 
 /// 合并同一轮里的多次贴底请求。滚动状态本身不参与 SwiftUI diff，

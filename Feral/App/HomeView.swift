@@ -209,20 +209,22 @@ struct HomeView: View {
 
     private func openSearch() {
         switch mode {
-        case .chat: isChatSearching = true
-        case .computer: isComputerSearching = true
+            case .chat: isChatSearching = true
+            case .computer: isComputerSearching = true
+        }
+    }
+    private var  settingButton: some View{
+        Button {
+            isShowingSettings = true
+        } label: {
+            Label("设置", systemImage: "gearshape")
         }
     }
 
     private var moreMenu: some View {
         Menu {
-            if mode == .chat {
-                Button {
-                    isShowingSettings = true
-                } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
-            } else {
+                settingButton
+            if mode == .computer {
                 computerMoreItems
             }
         } label: {
@@ -246,7 +248,6 @@ struct HomeView: View {
             } label: {
                 Label("电脑控制", systemImage: "slider.horizontal.3")
             }
-
             if store.capabilities.readReceipts {
                 Button {
                     showsCatchUp.toggle()
@@ -290,12 +291,6 @@ struct HomeView: View {
                 Divider()
                 Button("管理电脑…") { isShowingSettings = true }
             }
-        }
-
-        Button {
-            isShowingSettings = true
-        } label: {
-            Label("设置", systemImage: "gearshape")
         }
     }
 

@@ -108,6 +108,137 @@ struct RemoteMonitorStoreTests {
         #expect(store.messages.map(\.id) == ["m1"])
     }
 
+    @Test("进入会话加载消息期间显示 loading，消息到达后收起")
+    func exposesLoadingWhileMessagesLoad() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, _ in
+            try await Task.sleep(for: .milliseconds(80))
+            return RemoteMessagesPage(messages: [
+                RemoteMessage(id: "m1", role: .assistant, text: "hi")
+            ])
+        }
+        let store = makeStore(api)
+        await store.connect()
+        #expect(!store.isLoadingDetail)
+
+        let task = Task { await store.select("s1") }
+        for _ in 0..<100 where !store.isLoadingDetail {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.isLoadingDetail)
+
+        await task.value
+        #expect(!store.isLoadingDetail)
+        #expect(store.messages.map(\.id) == ["m1"])
+    }
+
+    @Test("会话加载失败后收起 loading 并保留错误提示")
+    func failedSelectionClearsLoading() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, _ in
+            try await Task.sleep(for: .milliseconds(50))
+            throw RemoteError("消息加载失败")
+        }
+        let store = makeStore(api)
+        await store.connect()
+
+        let task = Task { await store.select("s1") }
+        for _ in 0..<100 where !store.isLoadingDetail {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.isLoadingDetail)
+
+        await task.value
+        #expect(!store.isLoadingDetail)
+        #expect(store.sendError == "消息加载失败")
+    }
+
+    @Test("离开会话取消加载时收起 loading 且不报错")
+    func cancelledSelectionClearsLoading() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, _ in
+            do {
+                try await Task.sleep(for: .seconds(5))
+                return RemoteMessagesPage(messages: [])
+            } catch {
+                throw URLError(.cancelled)
+            }
+        }
+        let store = makeStore(api)
+        await store.connect()
+
+        let task = Task { await store.select("s1") }
+        for _ in 0..<100 where api.messagesCalls.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.isLoadingDetail)
+
+        task.cancel()
+        await task.value
+        #expect(!store.isLoadingDetail)
+        #expect(store.sendError == nil)
+    }
+
+    @Test("切换会话时旧会话加载结束不会提前收起新会话 loading")
+    func staleSelectionDoesNotClearLoading() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [
+                RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil),
+                RemoteSession(id: "s2", projectID: "p", title: "B", directory: "/b", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil),
+            ]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "s1" {
+                try await Task.sleep(for: .milliseconds(80))
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "m1", role: .assistant, text: "old")
+                ])
+            }
+            try await Task.sleep(for: .milliseconds(160))
+            return RemoteMessagesPage(messages: [
+                RemoteMessage(id: "m2", role: .assistant, text: "new")
+            ])
+        }
+        let store = makeStore(api)
+        await store.connect()
+
+        let first = Task { await store.select("s1") }
+        for _ in 0..<100 where api.messagesCalls.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let second = Task { await store.select("s2") }
+        for _ in 0..<100 where !api.messagesCalls.contains("s2") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.isLoadingDetail)
+
+        await first.value
+        #expect(store.isLoadingDetail)
+        #expect(store.messages.isEmpty)
+
+        await second.value
+        #expect(!store.isLoadingDetail)
+        #expect(store.messages.map(\.id) == ["m2"])
+    }
+
     @Test("重命名/删除更新列表；retry 重新探测地址")
     func updatesListAndRetries() async {
         let api = FakeRemoteAPI()
@@ -175,6 +306,170 @@ struct RemoteMonitorStoreTests {
 
         #expect(store.messages.map(\.id) == ["m1", "m2", "m3", "m4"])
         #expect(store.earlierMessagesCursor == nil)
+    }
+
+    @Test("连续加载更早：每次点击都按新游标再往前翻一页")
+    func loadsEarlierAcrossMultiplePages() async {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, cursor in
+            switch cursor {
+            case nil:
+                return RemoteMessagesPage(
+                    messages: [message("m5"), message("m6")], nextCursor: "c1"
+                )
+            case "c1":
+                return RemoteMessagesPage(
+                    messages: [message("m3"), message("m4")], nextCursor: "c0"
+                )
+            case "c0":
+                return RemoteMessagesPage(messages: [message("m1"), message("m2")])
+            default:
+                return RemoteMessagesPage(messages: [])
+            }
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("s1")
+        #expect(store.earlierMessagesCursor == "c1")
+
+        await store.loadEarlierMessages()
+        #expect(store.messages.map(\.id) == ["m3", "m4", "m5", "m6"])
+        #expect(store.earlierMessagesCursor == "c0")
+
+        await store.loadEarlierMessages()
+        #expect(store.messages.map(\.id) == ["m1", "m2", "m3", "m4", "m5", "m6"])
+        #expect(store.earlierMessagesCursor == nil)
+    }
+
+    @Test("刷新最新页不回退已经翻过的游标")
+    func refreshKeepsAdvancedCursor() async {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, cursor in
+            switch cursor {
+            case nil:
+                return RemoteMessagesPage(
+                    messages: [message("m5"), message("m6")], nextCursor: "c1"
+                )
+            case "c1":
+                return RemoteMessagesPage(
+                    messages: [message("m3"), message("m4")], nextCursor: "c0"
+                )
+            case "c0":
+                return RemoteMessagesPage(messages: [message("m1"), message("m2")])
+            default:
+                return RemoteMessagesPage(messages: [])
+            }
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("s1")
+        await store.loadEarlierMessages()
+        #expect(store.earlierMessagesCursor == "c0")
+
+        // 会话结束时的 refresh 会重新拉最新一页；它不该把游标打回 c1。
+        await store.refresh()
+        #expect(store.earlierMessagesCursor == "c0")
+
+        await store.loadEarlierMessages()
+        #expect(store.messages.map(\.id) == ["m1", "m2", "m3", "m4", "m5", "m6"])
+        #expect(store.earlierMessagesCursor == nil)
+    }
+
+    @Test("翻到历史尽头后刷新，不再把「加载更早」按钮带回来")
+    func refreshAfterExhaustedHistoryStaysHidden() async {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, cursor in
+            switch cursor {
+            case nil:
+                return RemoteMessagesPage(
+                    messages: [message("m3"), message("m4")], nextCursor: "c1"
+                )
+            case "c1":
+                return RemoteMessagesPage(messages: [message("m1"), message("m2")])
+            default:
+                return RemoteMessagesPage(messages: [])
+            }
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("s1")
+        await store.loadEarlierMessages()
+        #expect(store.messages.map(\.id) == ["m1", "m2", "m3", "m4"])
+        #expect(store.earlierMessagesCursor == nil)
+
+        await store.refresh()
+        #expect(store.earlierMessagesCursor == nil)
+    }
+
+    @Test("重开会话时，缓存里已加载的页不会让「加载更早」空点一次")
+    func skipsCachedEarlierPages() async {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("feral-earlier-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = RemoteCache(root: root)
+
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, cursor in
+            switch cursor {
+            case nil:
+                return RemoteMessagesPage(
+                    messages: [message("m5"), message("m6")], nextCursor: "c1"
+                )
+            case "c1":
+                return RemoteMessagesPage(
+                    messages: [message("m3"), message("m4")], nextCursor: "c0"
+                )
+            case "c0":
+                return RemoteMessagesPage(messages: [message("m1"), message("m2")])
+            default:
+                return RemoteMessagesPage(messages: [])
+            }
+        }
+
+        let first = RemoteMonitorStore(
+            server: server, api: api, cache: cache,
+            persistServer: { _ in }, sleep: { _ in }
+        )
+        await first.connect()
+        await first.select("s1")
+        await first.loadEarlierMessages()
+        #expect(first.messages.map(\.id) == ["m3", "m4", "m5", "m6"])
+        #expect(first.earlierMessagesCursor == "c0")
+
+        // 重开：缓存里已经有 m3、m4，但游标从最新一页重新开始。
+        let reopened = RemoteMonitorStore(
+            server: server, api: api, cache: cache,
+            persistServer: { _ in }, sleep: { _ in }
+        )
+        await reopened.connect()
+        await reopened.select("s1")
+        #expect(reopened.messages.map(\.id) == ["m3", "m4", "m5", "m6"])
+        #expect(reopened.earlierMessagesCursor == "c1")
+
+        // 一次点击应该跨过缓存里已有的 c1 页，直接带出真正更早的 m1、m2。
+        await reopened.loadEarlierMessages()
+        #expect(reopened.messages.map(\.id) == ["m1", "m2", "m3", "m4", "m5", "m6"])
+        #expect(reopened.earlierMessagesCursor == nil)
     }
 
     @Test("模型目录按电脑缓存，重开先用缓存")
@@ -707,5 +1002,109 @@ struct RemoteMonitorIsolationTests {
 
         #expect(store.sendError == "已在别处处理。")
         #expect(api.pendingCalls.count > before)
+    }
+
+    @Test("离开会话时取消在途请求不把 cancelled 报成错误")
+    func cancelledSelectionDoesNotReportError() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil)]
+        }
+        api.activeHandler = { _ in [] }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.pendingHandler = { _, _, _ in
+            do {
+                try await Task.sleep(for: .seconds(5))
+                return RemotePendingRequests()
+            } catch {
+                throw URLError(.cancelled)
+            }
+        }
+        let store = RemoteMonitorStore(server: server, api: api, persistServer: { _ in }, sleep: { _ in })
+        await store.connect()
+
+        let task = Task { await store.select("s1") }
+        for _ in 0..<100 where api.pendingCalls.isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!api.pendingCalls.isEmpty)
+        task.cancel()
+        await task.value
+
+        #expect(store.sendError == nil)
+        #expect(store.pendingError == nil)
+    }
+
+    @Test("重新进入会话会清掉上一次残留的 pendingError")
+    func selectClearsPreviousPendingError() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [
+                RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil),
+                RemoteSession(id: "s2", projectID: "p", title: "B", directory: "/b", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil),
+            ]
+        }
+        api.activeHandler = { _ in [] }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        var shouldFail = true
+        api.pendingHandler = { _, _, _ in
+            if shouldFail { throw RemoteError("权限列表拉取失败") }
+            try await Task.sleep(for: .seconds(5))
+            return RemotePendingRequests()
+        }
+        let store = RemoteMonitorStore(server: server, api: api, persistServer: { _ in }, sleep: { _ in })
+        await store.connect()
+        await store.select("s1")
+        #expect(store.pendingError == "权限列表拉取失败")
+
+        shouldFail = false
+        let before = api.pendingCalls.count
+        let task = Task { await store.select("s2") }
+        for _ in 0..<100 where api.pendingCalls.count == before {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(api.pendingCalls.count > before)
+        #expect(store.pendingError == nil)
+        task.cancel()
+        await task.value
+    }
+
+    @Test("旧会话被取消的加载不会污染新会话的错误提示")
+    func cancelledOldSessionDoesNotOverwriteNewSession() async throws {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in
+            [
+                RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/a", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil),
+                RemoteSession(id: "s2", projectID: "p", title: "B", directory: "/b", updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil, model: nil, parentID: nil),
+            ]
+        }
+        api.activeHandler = { _ in [] }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "s1" {
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                    return RemoteMessagesPage(messages: [])
+                } catch {
+                    throw URLError(.cancelled)
+                }
+            }
+            return RemoteMessagesPage(messages: [])
+        }
+        let store = RemoteMonitorStore(server: server, api: api, persistServer: { _ in }, sleep: { _ in })
+        await store.connect()
+
+        let first = Task { await store.select("s1") }
+        try? await Task.sleep(for: .milliseconds(30))
+        await store.select("s2")
+        first.cancel()
+        await first.value
+
+        #expect(store.selectedSessionID == "s2")
+        #expect(store.sendError == nil)
+        #expect(store.pendingError == nil)
     }
 }

@@ -40,6 +40,13 @@ final class RemoteMonitorStore {
     private(set) var messages: [RemoteMessage] = []
     private(set) var earlierMessagesCursor: String?
     private(set) var isLoadingEarlier = false
+    /// 当前选中会话是否正在拉取最新一页消息。
+    private(set) var isLoadingDetail = false
+    private var detailLoadToken = 0
+    /// 当前会话是否已经从最新一页拿到过起始游标。
+    private var cursorInitialized = false
+    /// 已经翻到历史尽头；后续刷新最新页不能把按钮重新带回来。
+    private var historyExhausted = false
     private(set) var contextUsage: RemoteContextUsage?
     private(set) var selectedSessionID: String?
     private(set) var inbox: [RemoteInboxItem] = []
@@ -197,6 +204,11 @@ final class RemoteMonitorStore {
             await flushOutbox()
         } catch {
             guard current == generation else { return }
+            if Self.isCancellation(error) {
+                phase = .idle
+                scheduleReconnect()
+                return
+            }
             let remote = (error as? RemoteError) ?? RemoteError(error.localizedDescription)
             if remote.statusCode == 401 {
                 phase = .unauthorized
@@ -205,6 +217,15 @@ final class RemoteMonitorStore {
                 scheduleReconnect()
             }
         }
+    }
+
+    /// Computer 界面激活时调用：已经连接或正在连接时不重复重建连接，
+    /// 避免返回列表等重新激活场景闪一下「正在连接电脑」。
+    func activate() async {
+        isVisible = true
+        guard phase != .connected, phase != .connecting else { return }
+        retryAttempt = 0
+        await connect()
     }
 
     func retry() async {
@@ -223,6 +244,8 @@ final class RemoteMonitorStore {
         selectedSessionID = nil
         earlierMessagesCursor = nil
         isLoadingEarlier = false
+        cursorInitialized = false
+        historyExhausted = false
         contextUsage = nil
         sendError = nil
     }
@@ -244,6 +267,7 @@ final class RemoteMonitorStore {
         eventTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        cancelDetailLoading()
         phase = .idle
         activeSessionIDs = []
     }
@@ -270,13 +294,20 @@ final class RemoteMonitorStore {
         isDetailVisible = true
         earlierMessagesCursor = nil
         isLoadingEarlier = false
+        cursorInitialized = false
+        historyExhausted = false
         contextUsage = nil
+        sendError = nil
+        pendingError = nil
         messages = cache.loadMessages(sessionID: sessionID)?.map(\.message) ?? []
         inbox = cache.loadInbox(sessionID: sessionID) ?? []
         pendingPermissions = []
         pendingForms = []
+        let loadingToken = beginDetailLoading()
         await api.focusSession(sessionID)
-        await loadDetail(sessionID, generation: generation)
+        await loadDetail(
+            sessionID, generation: generation, loadingToken: loadingToken
+        )
         await markViewedIfNeeded()
     }
 
@@ -289,14 +320,14 @@ final class RemoteMonitorStore {
     func loadProjects() async {
         guard phase == .connected else { return }
         do { projects = try await api.projects(server: server) }
-        catch { sessionActionError = Self.message(error) }
+        catch { if let message = Self.visibleMessage(error) { sessionActionError = message } }
     }
 
     func setShowsArchived(_ shows: Bool) async {
         showsArchived = shows
         guard shows else { return }
         do { archivedSessions = try await api.archivedSessions(server: server) }
-        catch { sessionActionError = Self.message(error) }
+        catch { if let message = Self.visibleMessage(error) { sessionActionError = message } }
     }
 
     func createSession(directory: String) async -> RemoteSession? {
@@ -323,7 +354,7 @@ final class RemoteMonitorStore {
             sessionActionError = nil
             return created
         } catch {
-            sessionActionError = Self.message(error)
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
             return nil
         }
     }
@@ -355,7 +386,7 @@ final class RemoteMonitorStore {
             }
             sessionActionError = nil
         } catch {
-            sessionActionError = Self.message(error)
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
         }
     }
 
@@ -365,7 +396,7 @@ final class RemoteMonitorStore {
             removeLocal(session.id)
             sessionActionError = nil
         } catch {
-            sessionActionError = Self.message(error)
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
         }
     }
 
@@ -377,6 +408,7 @@ final class RemoteMonitorStore {
                 if showsArchived { archivedSessions.insert(session, at: 0) }
                 if selectedSessionID == session.id {
                     selectedSessionID = nil
+                    cancelDetailLoading()
                     messages = []
                     inbox = []
                 }
@@ -388,7 +420,7 @@ final class RemoteMonitorStore {
             }
             sessionActionError = nil
         } catch {
-            sessionActionError = Self.message(error)
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
         }
     }
 
@@ -399,7 +431,7 @@ final class RemoteMonitorStore {
             sessionActionError = nil
             return forked
         } catch {
-            sessionActionError = Self.message(error)
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
             return nil
         }
     }
@@ -409,7 +441,7 @@ final class RemoteMonitorStore {
             sessionActionError = nil
             return try await api.exportSession(server: server, sessionID: session.id)
         } catch {
-            sessionActionError = Self.message(error)
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
             return nil
         }
     }
@@ -441,6 +473,7 @@ final class RemoteMonitorStore {
         activeSessionIDs.remove(id)
         if selectedSessionID == id {
             selectedSessionID = nil
+            cancelDetailLoading()
             messages = []
             inbox = []
             pendingPermissions = []
@@ -450,6 +483,18 @@ final class RemoteMonitorStore {
 
     private static func message(_ error: any Error) -> String {
         (error as? RemoteError)?.message ?? error.localizedDescription
+    }
+
+    /// 页面离开、切换会话或被取消时，URLSession / Swift 并发会抛取消错误。
+    /// 取消不是网络故障，不能落成界面上的错误提示。
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return Task.isCancelled
+    }
+
+    private static func visibleMessage(_ error: any Error) -> String? {
+        isCancellation(error) ? nil : message(error)
     }
 
     // MARK: - Outbox
@@ -528,7 +573,7 @@ final class RemoteMonitorStore {
                 cache.saveModels(loaded)
             }
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
         do {
             async let loadedCommands = api.commands(server: server)
@@ -540,7 +585,7 @@ final class RemoteMonitorStore {
             mcpServers = mcp
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -563,7 +608,7 @@ final class RemoteMonitorStore {
             defaults.set(normalized ?? "", forKey: "feral.remote.lastModelVariant.\(server.id)")
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -576,7 +621,7 @@ final class RemoteMonitorStore {
             }
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -585,7 +630,7 @@ final class RemoteMonitorStore {
             try await api.setMCPConnected(server: server, name: serverInfo.name, connected: connected)
             await loadControlCatalog()
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -619,7 +664,7 @@ final class RemoteMonitorStore {
             mentionFiles = entries
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -695,7 +740,7 @@ final class RemoteMonitorStore {
             messages[index].images[image].data = data
             cacheImage(data, key: key)
         } catch {
-            sendError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
 
@@ -720,7 +765,7 @@ final class RemoteMonitorStore {
             shells = try await api.runningShells(server: server, directory: session.directory)
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -732,7 +777,7 @@ final class RemoteMonitorStore {
             )
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -744,7 +789,7 @@ final class RemoteMonitorStore {
             shellOutputs[shellID] = nil
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -754,7 +799,7 @@ final class RemoteMonitorStore {
             jobs = try await api.runningJobs(server: server, sessionID: sessionID)
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -764,7 +809,7 @@ final class RemoteMonitorStore {
             jobs.removeAll { $0.id == jobID }
             controlError = nil
         } catch {
-            controlError = Self.message(error)
+            if let message = Self.visibleMessage(error) { controlError = message }
         }
     }
 
@@ -804,9 +849,11 @@ final class RemoteMonitorStore {
                 ))
             }
         } catch {
-            let remote = (error as? RemoteError) ?? RemoteError(error.localizedDescription)
+            let remoteMessage = (error as? RemoteError)?.message
+                ?? Self.visibleMessage(error)
+                ?? "发送已中断，请重试。"
             if let index = messages.firstIndex(where: { $0.id == messageID }) {
-                messages[index].status = .failed(remote.message)
+                messages[index].status = .failed(remoteMessage)
             }
             outbox.append(RemoteOutboxItem(
                 id: messageID, sessionID: sessionID, text: trimmed,
@@ -814,7 +861,7 @@ final class RemoteMonitorStore {
                 directory: selectedSession?.directory ?? ""
             ))
             cache.saveOutbox(outbox)
-            sendError = remote.message
+            sendError = remoteMessage
         }
     }
 
@@ -823,7 +870,7 @@ final class RemoteMonitorStore {
         do {
             try await api.interrupt(server: server, sessionID: sessionID)
         } catch {
-            sendError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
 
@@ -835,7 +882,7 @@ final class RemoteMonitorStore {
             try await api.cancelInbox(server: server, sessionID: sessionID, inputID: inputID)
             inbox.removeAll { $0.id == inputID }
         } catch {
-            sendError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
 
@@ -917,6 +964,7 @@ final class RemoteMonitorStore {
             activeSessionIDs.remove(sessionID)
             if selectedSessionID == sessionID {
                 selectedSessionID = nil
+                cancelDetailLoading()
                 messages = []
                 inbox = []
             }
@@ -956,7 +1004,10 @@ final class RemoteMonitorStore {
         case let .snapshot(sessionID, snapshot, hasMore):
             guard sessionID == selectedSessionID else { return }
             mergeDetail(snapshot)
-            if !hasMore { earlierMessagesCursor = nil }
+            if !hasMore {
+                earlierMessagesCursor = nil
+                historyExhausted = true
+            }
             cache.saveMessages(messages, sessionID: sessionID)
         case let .contextUsage(usage):
             contextUsage = usage
@@ -1010,7 +1061,7 @@ final class RemoteMonitorStore {
                     streamEnded(RemoteError("事件流已断开。"))
                 }
             } catch {
-                if generation == self.generation, !Task.isCancelled {
+                if generation == self.generation, !Task.isCancelled, !Self.isCancellation(error) {
                     streamEnded((error as? RemoteError) ?? RemoteError(error.localizedDescription))
                 }
             }
@@ -1044,20 +1095,51 @@ final class RemoteMonitorStore {
         }
     }
 
+    private func beginDetailLoading() -> Int {
+        detailLoadToken += 1
+        isLoadingDetail = true
+        return detailLoadToken
+    }
+
+    /// 只有仍是当前会话、当前连接且最新一次加载才收起 loading，
+    /// 避免旧会话迟到的响应把新会话的菊花提前清掉。
+    private func finishDetailLoading(_ token: Int, sessionID: String, generation: Int) {
+        guard token == detailLoadToken,
+              selectedSessionID == sessionID,
+              generation == self.generation else { return }
+        isLoadingDetail = false
+    }
+
+    private func cancelDetailLoading() {
+        detailLoadToken += 1
+        isLoadingDetail = false
+    }
+
     private func loadDetail(_ sessionID: String, generation: Int) async {
+        let token = beginDetailLoading()
+        await loadDetail(sessionID, generation: generation, loadingToken: token)
+    }
+
+    private func loadDetail(_ sessionID: String, generation: Int, loadingToken: Int) async {
+        var loaded = false
         do {
             let page = try await api.messagesPage(
                 server: server, sessionID: sessionID, cursor: nil
             )
             guard generation == self.generation, selectedSessionID == sessionID else { return }
             mergeDetail(page.messages)
-            updateCursor(page.nextCursor)
+            adoptCursorFromLatestPage(page.nextCursor)
             contextUsage = page.contextUsage
             cache.saveMessages(messages, sessionID: sessionID)
+            loaded = true
         } catch {
-            guard generation == self.generation else { return }
-            sendError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+            guard generation == self.generation, selectedSessionID == sessionID else { return }
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
+        finishDetailLoading(loadingToken, sessionID: sessionID, generation: generation)
+        guard loaded, !Task.isCancelled, generation == self.generation,
+              selectedSessionID == sessionID
+        else { return }
         await refreshInbox(sessionID, generation: generation)
         await refreshPending(generation: generation)
     }
@@ -1080,34 +1162,71 @@ final class RemoteMonitorStore {
         messages = Array(older) + fresh + Array(trailing)
     }
 
-    /// Kimi 的数字游标只后退；OpenCode 保持原来的覆盖行为。
-    private func updateCursor(_ next: String?) {
+    /// 最新一页只负责给游标“起步”，不能把已经翻过的位置打回去。
+    /// Kimi 的数字游标可以比较，取更旧的那个；OpenCode 是不透明游标，
+    /// 已经有游标时保持不动，等用户继续往前翻。
+    private func adoptCursorFromLatestPage(_ next: String?) {
+        guard !cursorInitialized, !historyExhausted else { return }
         if api.cursorIsNumericOrdinal {
             earlierMessagesCursor = RemoteCursor.min(earlierMessagesCursor, next, numeric: true)
         } else {
-            earlierMessagesCursor = next
+            earlierMessagesCursor = earlierMessagesCursor ?? next
         }
+        cursorInitialized = true
+        if earlierMessagesCursor == nil { historyExhausted = true }
     }
 
     /// 往前翻一页历史；条目按 id 去重后插到最前面。
+    ///
+    /// 重开会话时缓存里可能已经存着下一页（`select` 会先把缓存铺满），
+    /// 这时第一页全是重复条目。继续往前翻，直到真的带出新消息或到历史尽头，
+    /// 避免用户点一下看起来毫无反应。
     func loadEarlierMessages() async {
         guard !isLoadingEarlier,
-              let cursor = earlierMessagesCursor,
+              let firstCursor = earlierMessagesCursor,
               let sessionID = selectedSessionID
         else { return }
         isLoadingEarlier = true
         defer { isLoadingEarlier = false }
-        do {
-            let page = try await api.messagesPage(
-                server: server, sessionID: sessionID, cursor: cursor
-            )
-            guard selectedSessionID == sessionID else { return }
-            let known = Set(messages.map(\.id))
-            messages.insert(contentsOf: page.messages.filter { !known.contains($0.id) }, at: 0)
-            updateCursor(page.nextCursor)
-            cache.saveMessages(messages, sessionID: sessionID)
-        } catch {
-            sendError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+
+        var cursor = firstCursor
+        var visited: Set<String> = [firstCursor]
+        while true {
+            do {
+                let page = try await api.messagesPage(
+                    server: server, sessionID: sessionID, cursor: cursor
+                )
+                guard selectedSessionID == sessionID else { return }
+
+                let known = Set(messages.map(\.id))
+                let fresh = page.messages.filter { !known.contains($0.id) }
+                // 翻页的游标就是这一页给出的下一页，直接采用。
+                earlierMessagesCursor = page.nextCursor
+                if page.nextCursor == nil { historyExhausted = true }
+
+                if !fresh.isEmpty {
+                    messages.insert(contentsOf: fresh, at: 0)
+                    cache.saveMessages(messages, sessionID: sessionID)
+                    return
+                }
+
+                // 这一页全在缓存里；游标没前进、已经在路上或到头就停。
+                // 到不了更早的历史时把按钮收掉，别让它继续空点。
+                guard let next = page.nextCursor,
+                      next != cursor,
+                      visited.insert(next).inserted
+                else {
+                    earlierMessagesCursor = nil
+                    historyExhausted = true
+                    return
+                }
+                cursor = next
+            } catch {
+                guard selectedSessionID == sessionID,
+                      let message = Self.visibleMessage(error) else { return }
+                sendError = message
+                return
+            }
         }
     }
 
@@ -1128,8 +1247,9 @@ final class RemoteMonitorStore {
         do {
             requests = try await api.pendingRequests(server: server, sessionID: targetID, directory: session.directory)
         } catch {
-            guard generation == self.generation, selectedSessionID == targetID else { return }
-            pendingError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+            guard generation == self.generation, selectedSessionID == targetID,
+                  let message = Self.visibleMessage(error) else { return }
+            pendingError = message
             return
         }
         guard generation == self.generation, selectedSessionID == targetID else { return }
@@ -1189,7 +1309,7 @@ final class RemoteMonitorStore {
                 sendError = error.message
             }
         } catch {
-            sendError = error.localizedDescription
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
 
@@ -1207,7 +1327,7 @@ final class RemoteMonitorStore {
                 sendError = error.message
             }
         } catch {
-            sendError = error.localizedDescription
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
 
@@ -1216,7 +1336,7 @@ final class RemoteMonitorStore {
             try await api.cancelForm(server: server, sessionID: form.sessionID, formID: form.id)
             pendingForms.removeAll { $0.id == form.id }
         } catch {
-            sendError = ((error as? RemoteError) ?? RemoteError(error.localizedDescription)).message
+            if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
 

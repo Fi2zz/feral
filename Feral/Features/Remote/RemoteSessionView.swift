@@ -29,6 +29,7 @@ struct RemoteSessionView: View {
     /// 手动重连时先占住菊花：连接可能瞬时成功/失败，否则 loading 一帧都看不到。
     @State private var isRetrying = false
     @State private var isShowingModelPicker = false
+    @State private var containerWidth: CGFloat = 0
     @StateObject private var voice = VoiceInputController()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -43,8 +44,9 @@ struct RemoteSessionView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     earlierMessagesButton
                     RemoteTranscriptView(
-                        messages: store.messages,
-                        isWorking: store.isSelectedSessionWorking,
+                        messages: sessionMessages,
+                        isWorking: isSessionWorking,
+                        isLoading: isLoadingSession,
                         speaker: speaker,
                         models: store.models,
                         onOpenFile: { file in
@@ -54,7 +56,8 @@ struct RemoteSessionView: View {
                             _Concurrency.Task {
                                 await store.loadRemoteImage(messageID: messageID, imageID: imageID)
                             }
-                        }
+                        },
+                        pinnedID: scroll.pinnedID
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -72,6 +75,11 @@ struct RemoteSessionView: View {
             }
             .padding(.top, 6)
             .padding(.bottom, 8)
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            containerWidth = width
         }
         // 远程会话使用系统导航栏：模型和右侧两个按钮放进 toolbar。
         .navigationBarTitleDisplayMode(.inline)
@@ -181,8 +189,33 @@ struct RemoteSessionView: View {
         let path: String
     }
 
+    /// 只展示当前路由会话的消息，避免进入新会话的第一帧闪出上一个会话的内容。
+    private var sessionMessages: [RemoteMessage] {
+        store.selectedSessionID == session.id ? store.messages : []
+    }
+
+    private var isSessionWorking: Bool {
+        store.selectedSessionID == session.id && store.isSelectedSessionWorking
+    }
+
+    /// 首屏加载消息时显示 loading；.task 还没执行 select 前也算加载中，
+    /// 不要先露出「等待输出…」或空白。
+    private var isLoadingSession: Bool {
+        guard sessionMessages.isEmpty else { return false }
+        return store.selectedSessionID != session.id
+            || store.isLoadingDetail
+            || store.phase == .idle
+            || store.phase == .connecting
+    }
+
     private var showsConnectionStatus: Bool {
         isRetrying || store.phase != .connected
+    }
+
+    /// 模型药丸最多占多宽。按容器宽度扣掉返回键、右侧按钮和间距后再分配，
+    /// 避免长模型名把连接状态 / 刷新按钮挤出导航栏。
+    private var modelButtonMaxWidth: CGFloat {
+        RemoteToolbarLayout.modelButtonMaxWidth(containerWidth: containerWidth)
     }
 
     /// 模型按钮用 leading 固定在最左；右侧只剩一个图标时由系统画成圆形，
@@ -190,7 +223,7 @@ struct RemoteSessionView: View {
     @ToolbarContentBuilder
     private var remoteToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            modelButton.fixedSize()
+            modelButton
         }
         .sharedBackgroundVisibility(.hidden)
 
@@ -207,7 +240,8 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private var earlierMessagesButton: some View {
-        if store.earlierMessagesCursor != nil, !store.messages.isEmpty {
+        if store.selectedSessionID == session.id,
+           store.earlierMessagesCursor != nil, !sessionMessages.isEmpty {
             Button {
                 _Concurrency.Task { await store.loadEarlierMessages() }
             } label: {
@@ -307,6 +341,10 @@ struct RemoteSessionView: View {
         ModelPillButton(title: currentModelTitle, isPresented: $isShowingModelPicker) {
             modelPickerPanel
         }
+        // 先用 maxWidth 截断超长模型名，再 fixedSize 保住药丸的自然宽度；
+        // 只 fixedSize 不限宽会把右侧的刷新按钮挤出导航栏。
+        .frame(maxWidth: modelButtonMaxWidth)
+        .fixedSize()
         .accessibilityIdentifier("remote.model")
     }
 
@@ -522,14 +560,14 @@ struct RemoteSessionView: View {
     /// 最后一条消息的“内容指纹”。流式 delta 只改文本，不会改数组身份，
     /// 用它保证每次增量都能触发滚动。
     private var scrollSignal: String {
-        let last = store.messages.last
+        let last = sessionMessages.last
         return [
-            String(store.messages.count),
+            String(sessionMessages.count),
             last?.id ?? "",
             String(last?.text.count ?? 0),
             String(last?.reasoning.count ?? 0),
             String(last?.tools.count ?? 0),
-            store.isSelectedSessionWorking ? "working" : "idle",
+            isSessionWorking ? "working" : "idle",
         ].joined(separator: "|")
     }
 
@@ -693,6 +731,25 @@ struct RemoteSessionView: View {
         }
     }
 
+}
+
+/// 远程会话导航栏的宽度分配：模型药丸按容器宽度收窄，给右侧按钮让位。
+enum RemoteToolbarLayout {
+    /// 除模型药丸外的固定占用：返回键、连接状态、更多按钮、间距和边距。
+    static let chromeWidth: CGFloat = 235
+    /// 模型药丸的可读宽度范围：太窄认不出模型名，太宽会挤掉右侧按钮。
+    static let modelButtonWidthRange: ClosedRange<CGFloat> = 120...200
+    /// 首帧还没量到容器宽度时，按最窄的 iPhone 兜底。
+    static let fallbackContainerWidth: CGFloat = 375
+
+    static func modelButtonMaxWidth(containerWidth: CGFloat) -> CGFloat {
+        let width = containerWidth > 0 ? containerWidth : fallbackContainerWidth
+        let available = width - chromeWidth
+        return min(
+            modelButtonWidthRange.upperBound,
+            max(modelButtonWidthRange.lowerBound, available)
+        )
+    }
 }
 
 extension RemoteModelInfo {
