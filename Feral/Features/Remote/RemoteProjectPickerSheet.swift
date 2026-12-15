@@ -19,6 +19,24 @@ enum RemoteProjectPickerContent: Equatable {
     }
 }
 
+/// 弹窗刷新流程：开始加载前先进入刷新态，结束（含未连接）后退出。
+@MainActor
+enum RemoteProjectPickerRefresh {
+    static func run(
+        connected: Bool,
+        load: () async -> Void,
+        setRefreshing: (Bool) -> Void
+    ) async {
+        guard connected else {
+            setRefreshing(false)
+            return
+        }
+        setRefreshing(true)
+        await load()
+        setRefreshing(false)
+    }
+}
+
 /// Computer 会话详情页的新建会话项目选择器。
 struct RemoteProjectPickerSheet: View {
     let store: RemoteMonitorStore
@@ -129,12 +147,11 @@ struct RemoteProjectPickerSheet: View {
     }
 
     private func refresh() async {
-        guard store.phase == .connected else {
-            isRefreshing = false
-            return
-        }
-        await store.loadProjects()
-        isRefreshing = false
+        await RemoteProjectPickerRefresh.run(
+            connected: store.phase == .connected,
+            load: { await store.loadProjects() },
+            setRefreshing: { isRefreshing = $0 }
+        )
     }
 
     private func create(in project: RemoteProject) {
