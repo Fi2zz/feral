@@ -50,6 +50,7 @@ struct ConversationListView: View {
                     store: store,
                     modelTitle: selectedModel.title,
                     keyboardVisible: keyboardVisible,
+                    allowsImages: selectedModel.acceptsImages,
                     willStartConversation: onStartConversation,
                     onOpenSettings: onOpenSettings,
                     onError: { toast.show($0) }

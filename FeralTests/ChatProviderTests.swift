@@ -22,9 +22,9 @@ struct ChatProviderTests {
         }
     }
 
-    @Test("预设模型清单：防手滑改错 ID")
+    @Test("内置兜底模型清单：不含废弃模型")
     func modelCatalog() {
-        #expect(ChatProvider.openCodeGo.models.map(\.id) == [
+        #expect(ChatProvider.openCodeGo.fallbackModels.map(\.id) == [
             "deepseek-v4.1-flash",
             "deepseek-v4-pro",
             "glm-5.3",
@@ -33,8 +33,6 @@ struct ChatProviderTests {
             "grok-4.7",
             "gpt-5.6-luna",
             "gpt-6-luna",
-            "hy3",
-            "hy4-preview",
             "hy4",
             "hy4-flash",
             "kimi-k3",
@@ -52,7 +50,7 @@ struct ChatProviderTests {
     func apiStylePerModel() {
         let responses: Set<String> = ["grok-4.7", "gpt-5.6-luna", "gpt-6-luna"]
 
-        for model in ChatProvider.openCodeGo.models {
+        for model in ChatProvider.openCodeGo.fallbackModels {
             #expect(
                 model.apiStyle == (responses.contains(model.id) ? .responses : .chat),
                 "\(model.id) 的 apiStyle 不对"
@@ -62,15 +60,15 @@ struct ChatProviderTests {
 
     @Test("每个模型只列自己支持的思考档位")
     func reasoningEffortsPerModel() throws {
-        let kimi = try #require(ChatProvider.openCodeGo.models.first { $0.id == "kimi-k3" })
+        let kimi = try #require(ChatProvider.openCodeGo.fallbackModels.first { $0.id == "kimi-k3" })
         #expect(kimi.reasoningEfforts == [.max])
         #expect(kimi.defaultReasoningEffort == .max)
 
-        let grok = try #require(ChatProvider.openCodeGo.models.first { $0.id == "grok-4.7" })
+        let grok = try #require(ChatProvider.openCodeGo.fallbackModels.first { $0.id == "grok-4.7" })
         #expect(grok.reasoningEfforts == [.low, .high])
         #expect(grok.defaultReasoningEffort == .high)
 
-        let mimo = try #require(ChatProvider.openCodeGo.models.first { $0.id == "mimo-v2.6-flash" })
+        let mimo = try #require(ChatProvider.openCodeGo.fallbackModels.first { $0.id == "mimo-v2.6-flash" })
         #expect(mimo.acceptsReasoningEffort == false)
     }
 
@@ -85,14 +83,28 @@ struct ChatProviderTests {
 
     @Test("按 models.dev 的视觉能力标记模型")
     func imageCapability() {
-        let textOnly: Set<String> = ["deepseek-v4-pro", "glm-5.3", "hy3", "hy4-preview"]
+        let textOnly: Set<String> = ["deepseek-v4-pro", "glm-5.3"]
 
-        for model in ChatProvider.openCodeGo.models {
+        for model in ChatProvider.openCodeGo.fallbackModels {
             #expect(
                 model.acceptsImages == !textOnly.contains(model.id),
                 "\(model.id) 的图片能力不对"
             )
         }
+    }
+
+    @Test("当前目录里没有已存模型时退回默认模型")
+    func resolvesMissingModelToDefault() {
+        let provider = ChatProvider.openCodeGo
+        let models = provider.fallbackModels
+        #expect(provider.resolvedModel(id: "glm-5.4", in: models).id == "glm-5.4")
+        #expect(provider.resolvedModel(id: "gone", in: models).id == "deepseek-v4.1-flash")
+        #expect(provider.resolvedModel(id: nil, in: models).id == "deepseek-v4.1-flash")
+    }
+
+    @Test("提供商模型列表读取目录快照")
+    func providerModelsReadSnapshot() {
+        #expect(ChatProvider.openCodeGo.models == ChatModelSnapshot.shared.models)
     }
 
     @Test("每个请求带稳定的会话头")

@@ -8,6 +8,8 @@ enum ChatProvider: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    static let defaultModelID = "deepseek-v4.1-flash"
+
     // REASON: 静态映射表 —— 提供商元数据天然是一张表，一处说清差异，比散开的 switch 易读。
     var profile: ChatProviderProfile {
         switch self {
@@ -20,8 +22,20 @@ enum ChatProvider: String, CaseIterable, Identifiable, Sendable {
     var credentialKey: String { profile.credentialKey }
     var keychainService: String { profile.keychainService }
     var modelDefaultsKey: String { profile.modelDefaultsKey }
-    var models: [ChatModel] { profile.models }
-    var fallbackModel: ChatModel { profile.models[0] }
+    var models: [ChatModel] { ChatModelSnapshot.shared.models }
+    var fallbackModels: [ChatModel] { profile.models }
+    var fallbackModel: ChatModel { resolvedModel(id: nil, in: models) }
+
+    /// 按 id 从当前目录取模型；找不到时退回默认模型。
+    func resolvedModel(id: String?, in models: [ChatModel]) -> ChatModel {
+        if let id, let match = models.first(where: { $0.id == id }) {
+            return match
+        }
+        if let fallback = models.first(where: { $0.id == Self.defaultModelID }) {
+            return fallback
+        }
+        return models.first ?? profile.models[0]
+    }
 
     /// 每次请求要带的自定义头。OpenCode Go 要求每个会话一个稳定的会话标识。
     func sessionHeaders(sessionID: UUID) -> [String: String] {
@@ -122,18 +136,6 @@ extension ChatProviderProfile {
                 apiStyle: .responses,
                 reasoningEfforts: [.low, .high, .max],
                 acceptsImages: true
-            ),
-            ChatModel(
-                id: "hy3",
-                title: "Hy3",
-                note: "腾讯混元，纯文本",
-                reasoningEfforts: [.low, .high]
-            ),
-            ChatModel(
-                id: "hy4-preview",
-                title: "Hy4 Preview",
-                note: "Hy4 预览，纯文本",
-                reasoningEfforts: [.high]
             ),
             ChatModel(
                 id: "hy4",

@@ -10,14 +10,15 @@ struct ChatRootView: View {
     let onOpenSettings: () -> Void
 
     @Environment(RuntimeStore.self) private var runtime
-    @State private var pickedModel =
-        ChatModelStore.selected(provider: ChatProviderStore.selected())
+    @State private var catalog = ChatModelCatalog.shared
+    @State private var selectedModelID =
+        ChatModelStore.selected(provider: ChatProviderStore.selected()).id
 
     var body: some View {
         NavigationStack(path: $path) {
             ConversationListView(
                 store: store,
-                selectedModel: pickedModel,
+                selectedModel: selectedModel,
                 speechEnabled: $speechEnabled,
                 showsComposer: path.isEmpty,
                 onOpenConversation: openConversation,
@@ -30,8 +31,8 @@ struct ChatRootView: View {
                 if case .conversation(let id) = route, let store {
                     ChatView(
                         store: store,
-                        models: ChatProviderStore.selected().models,
-                        selectedModel: pickedModel,
+                        models: catalog.models,
+                        selectedModel: selectedModel,
                         speechEnabled: $speechEnabled,
                         onOpenSettings: onOpenSettings,
                         onPickModel: pickModel,
@@ -43,6 +44,18 @@ struct ChatRootView: View {
                 }
             }
         }
+        .task { await catalog.refreshIfNeeded() }
+        .onChange(of: catalog.models) { old, new in
+            let provider = ChatProviderStore.selected()
+            if provider.resolvedModel(id: selectedModelID, in: old)
+                != provider.resolvedModel(id: selectedModelID, in: new) {
+                runtime.restart()
+            }
+        }
+    }
+
+    private var selectedModel: ChatModel {
+        ChatProviderStore.selected().resolvedModel(id: selectedModelID, in: catalog.models)
     }
 
     private func openConversation(_ id: UUID) {
@@ -71,7 +84,7 @@ struct ChatRootView: View {
 
     private func pickModel(_ model: ChatModel) {
         ChatModelStore.save(model, provider: ChatProviderStore.selected())
-        pickedModel = model
+        selectedModelID = model.id
         runtime.restart()
     }
 }

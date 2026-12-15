@@ -221,6 +221,7 @@ struct ChatView: View {
                 store: store,
                 modelTitle: selectedModel.title,
                 keyboardVisible: keyboardVisible,
+                allowsImages: selectedModel.acceptsImages,
                 onOpenSettings: onOpenSettings,
                 onError: showToast,
                 onWillStartRecording: { speaker.stop() }

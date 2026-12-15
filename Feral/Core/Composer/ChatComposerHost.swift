@@ -10,6 +10,7 @@ struct ChatComposerHost: View {
     let keyboardVisible: Bool
     var resetToken: Int = 0
     var allowsAttachments = true
+    var allowsImages = true
     var allowsSearch = true
     var placeholder = "尽管问，或做个任务…"
     var willStartConversation: (() -> Void)? = nil
@@ -92,7 +93,7 @@ struct ChatComposerHost: View {
     }
 
     private var imagesAllowed: Bool {
-        allowsAttachments && ChatLlmConfig.selectedModel.acceptsImages
+        allowsAttachments && allowsImages
     }
 
     private func configureVoice() {
