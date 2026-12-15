@@ -16,6 +16,7 @@ struct RemoteSessionView: View {
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
+    @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
     @State private var previewFile: String?
     @State private var previewText: String?
@@ -102,6 +103,19 @@ struct RemoteSessionView: View {
                 )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: $isBrowsingProjectFiles) {
+            NavigationStack {
+                RemoteFileTreeView(
+                    store: store, directory: session.directory, mode: .browse
+                )
+                .presentationDragIndicator(.visible)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        CloseButton { isBrowsingProjectFiles = false }
+                    }
+                }
             }
         }
         .fileImporter(
@@ -469,6 +483,13 @@ struct RemoteSessionView: View {
                 } label: {
                     Label("复制会话 ID", systemImage: "doc.on.doc")
                 }
+                Button {
+                    isBrowsingProjectFiles = true
+                } label: {
+                    Label("查看项目文件", systemImage: "folder")
+                }
+                .disabled(store.phase != .connected)
+                .accessibilityIdentifier("remote.browseProjectFiles")
             }
         } label: {
             Image(systemName: "ellipsis")
