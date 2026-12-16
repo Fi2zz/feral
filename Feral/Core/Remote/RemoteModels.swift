@@ -12,19 +12,22 @@ nonisolated struct RemoteCapabilities: Equatable, Sendable {
     var agentSwitching: Bool
     var mcpToggle: Bool
     var globalTextSearch: Bool
+    var subagentSessions: Bool
 
     static let openCode = Self(
         readReceipts: true,
         agentSwitching: true,
         mcpToggle: true,
-        globalTextSearch: true
+        globalTextSearch: true,
+        subagentSessions: true
     )
 
     static let kimiCode = Self(
         readReceipts: false,
         agentSwitching: false,
         mcpToggle: false,
-        globalTextSearch: false
+        globalTextSearch: false,
+        subagentSessions: false
     )
 
     static func forProvider(_ provider: RemoteProvider) -> Self {
@@ -403,6 +406,18 @@ nonisolated enum RemoteMessageStatus: Equatable, Sendable {
     case failed(String)
 }
 
+nonisolated struct RemoteSubagentToolInfo: Equatable, Sendable {
+    var sessionID: String?
+    var agent: String?
+    var description: String?
+
+    init(sessionID: String? = nil, agent: String? = nil, description: String? = nil) {
+        self.sessionID = sessionID
+        self.agent = agent
+        self.description = description
+    }
+}
+
 nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     enum Status: String, Equatable, Sendable {
         case running
@@ -417,6 +432,26 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     var output: String?
     var diff: String? = nil
     var files: [String] = []
+    var subagentSessionID: String? = nil
+    var subagentAgent: String? = nil
+    var subagentDescription: String? = nil
+
+    var isSubagentCall: Bool {
+        let name = name.lowercased()
+        return name == "subagent" || name == "task"
+    }
+
+    mutating func mergeSubagent(_ info: RemoteSubagentToolInfo) {
+        if subagentSessionID == nil, let sessionID = info.sessionID, !sessionID.isEmpty {
+            subagentSessionID = sessionID
+        }
+        if subagentAgent == nil, let agent = info.agent, !agent.isEmpty {
+            subagentAgent = agent
+        }
+        if subagentDescription == nil, let description = info.description, !description.isEmpty {
+            subagentDescription = description
+        }
+    }
 }
 
 nonisolated struct RemoteImageRef: Codable, Equatable, Sendable {

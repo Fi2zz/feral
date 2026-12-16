@@ -942,7 +942,7 @@ final class RemoteMonitorStore {
             updateMessage(sessionID: sessionID, messageID: messageID) { message in
                 message.reasoning += delta
             }
-        case let .tool(sessionID, messageID, toolID, name, status, output, input):
+        case let .tool(sessionID, messageID, toolID, name, status, output, input, _):
             guard sessionID == selectedSessionID else { return }
             updateMessage(sessionID: sessionID, messageID: messageID) { message in
                 if let index = message.tools.firstIndex(where: { $0.id == toolID }) {
@@ -979,7 +979,7 @@ final class RemoteMonitorStore {
             }
         case let .sessionArchived(sessionID):
             sessions.removeAll { $0.id == sessionID }
-        case let .sessionUnarchived(sessionID), let .sessionCreated(sessionID), let .sessionForked(sessionID):
+        case let .sessionUnarchived(sessionID), let .sessionCreated(sessionID, _), let .sessionForked(sessionID):
             _ = sessionID
             refreshSoon()
         case let .sessionViewed(sessionID, idle):

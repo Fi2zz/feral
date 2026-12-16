@@ -30,11 +30,13 @@ struct RemoteProviderMigrationTests {
     @Test("两类 provider 的能力开关固定")
     func capabilitiesByProvider() {
         #expect(RemoteCapabilities.forProvider(.opencode) == .openCode)
+        #expect(RemoteCapabilities.forProvider(.opencode).subagentSessions)
         let kimi = RemoteCapabilities.forProvider(.kimiCode)
         #expect(!kimi.readReceipts)
         #expect(!kimi.agentSwitching)
         #expect(!kimi.mcpToggle)
         #expect(!kimi.globalTextSearch)
+        #expect(!kimi.subagentSessions)
     }
 
     @Test("Kimi server 不依赖 urls 也能识别")

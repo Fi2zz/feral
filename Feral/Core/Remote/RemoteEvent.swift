@@ -9,7 +9,8 @@ nonisolated enum RemoteEvent: Equatable, Sendable {
     case reasoningDelta(sessionID: String, messageID: String, ordinal: Int, delta: String)
     case tool(
         sessionID: String, messageID: String, toolID: String,
-        name: String?, status: RemoteTool.Status, output: String?, input: String?
+        name: String?, status: RemoteTool.Status, output: String?, input: String?,
+        subagent: RemoteSubagentToolInfo? = nil
     )
     case permissionAsked(sessionID: String)
     case permissionReplied(sessionID: String, requestID: String?)
@@ -20,7 +21,7 @@ nonisolated enum RemoteEvent: Equatable, Sendable {
     case inboxDelivered(sessionID: String, inputID: String)
     case inboxCancelled(sessionID: String, inputID: String)
     case inboxDeliveryChanged(sessionID: String, inputID: String, delivery: RemoteDelivery)
-    case sessionCreated(sessionID: String)
+    case sessionCreated(sessionID: String, parentID: String? = nil)
     case sessionForked(sessionID: String)
     case sessionDeleted(sessionID: String)
     case sessionRenamed(sessionID: String, title: String)
@@ -95,9 +96,28 @@ nonisolated enum RemoteEventDecoder {
                 status = .running
                 output = nil
             }
+            let input = p.input.map {
+                RemoteSubagentToolInfo(
+                    sessionID: nil,
+                    agent: Self.nonEmpty($0.agent ?? $0.subagentType),
+                    description: Self.nonEmpty($0.description)
+                )
+            }
+            let metadata = p.metadata?.sessionID.flatMap { Self.nonEmpty($0) }
+            let subagent: RemoteSubagentToolInfo?
+            if input == nil, metadata == nil {
+                subagent = nil
+            } else {
+                subagent = RemoteSubagentToolInfo(
+                    sessionID: metadata ?? input?.sessionID,
+                    agent: input?.agent,
+                    description: input?.description
+                )
+            }
             return .tool(
                 sessionID: sessionID, messageID: messageID, toolID: toolID,
-                name: p.name, status: status, output: output, input: nil
+                name: p.name, status: status, output: output, input: nil,
+                subagent: subagent
             )
         case "permission.asked":
             guard let id = payload?.sessionID else { return .ignored }
@@ -138,7 +158,9 @@ nonisolated enum RemoteEventDecoder {
             return .inboxDeliveryChanged(sessionID: id, inputID: inputID, delivery: delivery)
         case "session.created":
             guard let id = payload?.sessionID else { return .ignored }
-            return .sessionCreated(sessionID: id)
+            return .sessionCreated(
+                sessionID: id, parentID: payload?.parentID.flatMap { Self.nonEmpty($0) }
+            )
         case "session.forked":
             guard let id = payload?.sessionID else { return .ignored }
             return .sessionForked(sessionID: id)
@@ -173,6 +195,7 @@ nonisolated enum RemoteEventDecoder {
 
         struct Payload: Decodable {
             var sessionID: String?
+            var parentID: String?
             var assistantMessageID: String?
             var ordinal: Int?
             var delta: String?
@@ -188,11 +211,23 @@ nonisolated enum RemoteEventDecoder {
             var location: Location?
             var content: [Content]?
             var error: ErrorPayload?
+            var input: ToolInput?
+            var metadata: ToolMetadata?
 
             struct Form: Decodable { var sessionID: String }
             struct Location: Decodable { var directory: String? }
             struct Content: Decodable { var text: String? }
             struct ErrorPayload: Decodable { var message: String? }
+            struct ToolInput: Decodable {
+                var description: String?
+                var agent: String?
+                var subagentType: String?
+                private enum CodingKeys: String, CodingKey {
+                    case description, agent
+                    case subagentType = "subagent_type"
+                }
+            }
+            struct ToolMetadata: Decodable { var sessionID: String? }
             struct Item: Decodable {
                 var id: String?
                 var type: String?
@@ -201,6 +236,13 @@ nonisolated enum RemoteEventDecoder {
                 struct Input: Decodable { var text: String? }
             }
         }
+    }
+}
+
+private extension RemoteEventDecoder {
+    static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
 }
 
