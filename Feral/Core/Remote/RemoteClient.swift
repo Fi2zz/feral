@@ -5,6 +5,7 @@ protocol RemoteAPI: Sendable {
     func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo
     func redeemPairing(_ link: OpenCodePairingLink) async throws -> RemoteServer
     func sessions(server: RemoteServer) async throws -> [RemoteSession]
+    func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession]
     func archivedSessions(server: RemoteServer) async throws -> [RemoteSession]
     func searchSessions(server: RemoteServer, query: String) async throws -> [RemoteSession]
     func projects(server: RemoteServer) async throws -> [RemoteProject]
@@ -85,6 +86,11 @@ extension RemoteAPI {
 
     /// 只有 OpenCode 提供递归文件查找；Kimi 走逐层 list。
     var supportsFileFind: Bool { false }
+
+    /// Kimi 不暴露子会话；默认没有子代理会话能力。
+    func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession] {
+        []
+    }
 
     func findFiles(
         server: RemoteServer, directory: String, query: String, limit: Int
@@ -223,6 +229,18 @@ nonisolated struct RemoteClient: RemoteAPI {
 
     func archivedSessions(server: RemoteServer) async throws -> [RemoteSession] {
         try await fetchSessions(server: server, archived: true, search: nil)
+    }
+
+    func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession] {
+        let query = [
+            URLQueryItem(name: "parentID", value: parentID),
+            URLQueryItem(name: "order", value: "desc"),
+            URLQueryItem(name: "limit", value: "100"),
+        ]
+        let payload: SessionsPayload = try await getRaw("/api/session", server: server, query: query)
+        return payload.data
+            .filter { $0.id != parentID }
+            .map(Self.session(from:))
     }
 
     func searchSessions(server: RemoteServer, query: String) async throws -> [RemoteSession] {
@@ -969,14 +987,25 @@ nonisolated struct RemoteClient: RemoteAPI {
                     let patches = part.state?.metadata?.files ?? []
                     let diff = patches.compactMap(\.patch).first
                     let fileNames = patches.compactMap(\.file)
+                    let toolName = part.name ?? "工具"
+                    let isSubagent = ["task", "subagent"].contains(toolName.lowercased())
+                    let subagentSessionID = isSubagent
+                        ? Self.nonEmpty(part.state?.metadata?.sessionID) : nil
+                    let subagentAgent = isSubagent
+                        ? Self.nonEmpty(part.state?.input?.agent ?? part.state?.input?.subagentType) : nil
+                    let subagentDescription = isSubagent
+                        ? Self.nonEmpty(part.state?.input?.description) : nil
                     tools.append(RemoteTool(
                         id: part.id ?? "\(payload.id)-\(tools.count)",
-                        name: part.name ?? "工具",
+                        name: toolName,
                         status: status,
                         input: nil,
                         output: output.isEmpty ? nil : String(output.prefix(2_000)),
                         diff: diff.map { String($0.prefix(20_000)) },
-                        files: Array(Set(fileNames)).sorted()
+                        files: Array(Set(fileNames)).sorted(),
+                        subagentSessionID: subagentSessionID,
+                        subagentAgent: subagentAgent,
+                        subagentDescription: subagentDescription
                     ))
                 default:
                     break
@@ -1027,6 +1056,11 @@ nonisolated struct RemoteClient: RemoteAPI {
             if let data = Data(base64Encoded: encoded), !data.isEmpty { return data }
         }
         return nil
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
 
     private static func inboxItem(from payload: InboxItemPayload) -> RemoteInboxItem? {
@@ -1307,10 +1341,23 @@ private struct ToolStatePayload: Decodable {
     var status: String?
     var content: [ToolContentPayload]?
     var metadata: ToolMetadataPayload?
+    var input: ToolInputPayload?
 }
 
 private struct ToolMetadataPayload: Decodable {
     var files: [ToolFilePatchPayload]?
+    var sessionID: String?
+}
+
+private struct ToolInputPayload: Decodable {
+    var description: String?
+    var agent: String?
+    var subagentType: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case description, agent
+        case subagentType = "subagent_type"
+    }
 }
 
 private struct ToolFilePatchPayload: Decodable {
