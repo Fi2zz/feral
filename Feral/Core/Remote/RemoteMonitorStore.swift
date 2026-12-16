@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+nonisolated enum RemoteErrorScope: Sendable {
+    case root
+    case subagent
+}
+
+/// 子代理会话的消息转录只在当前进程内存；不落盘。
+nonisolated struct RemoteSubagentTranscript: Equatable, Sendable {
+    var messages: [RemoteMessage] = []
+    var isLoaded = false
+    var isLoading = false
+    var error: String?
+    /// 服务端删除了这个子会话：保留已加载消息作为快照，但不再拉取和实时更新。
+    var isUnavailable = false
+}
+
 /// 一台已配对电脑的远程界面状态。所有远程数据只在内存里，server 是唯一真相。
 @MainActor
 @Observable
@@ -56,6 +71,11 @@ final class RemoteMonitorStore {
     private(set) var attentionSessionIDs: Set<String> = []
     private(set) var sendError: String?
     private(set) var isDetailVisible = false
+    private(set) var subagentSessions: [String: RemoteSession] = [:]
+    private(set) var subagentTranscripts: [String: RemoteSubagentTranscript] = [:]
+    /// 每次成功连接递增；打开的子代理 sheet 靠它重连后重拉最新页。
+    private(set) var connectionGeneration = 0
+    private(set) var subagentError: String?
 
     private let api: any RemoteAPI
     private let cache: RemoteCache
@@ -68,6 +88,9 @@ final class RemoteMonitorStore {
     private var retryAttempt = 0
     private var isVisible = true
     private var parentIDs: [String: String?] = [:]
+    private var subagentFamilyGeneration = 0
+    private var loadingSubagentMetadata: Set<String> = []
+    private var loadingSubagentTranscripts: Set<String> = []
     private var imageCache: [String: Data] = [:]
     private var imageCacheOrder: [String] = []
     private var loadingImageKeys: Set<String> = []
@@ -199,6 +222,7 @@ final class RemoteMonitorStore {
                 cache.saveModels(loadedModels)
             }
             phase = .connected
+            connectionGeneration += 1
             retryAttempt = 0
             isShowingCached = false
             cache.saveSessions(sessions)
@@ -242,6 +266,8 @@ final class RemoteMonitorStore {
     func disconnect() {
         isVisible = false
         suspend()
+        clearSubagentFamily()
+        parentIDs = [:]
         messages = []
         inbox = []
         pendingPermissions = []
@@ -308,6 +334,8 @@ final class RemoteMonitorStore {
         inbox = cache.loadInbox(sessionID: sessionID) ?? []
         pendingPermissions = []
         pendingForms = []
+        clearSubagentFamily()
+        parentIDs = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.parentID) })
         let loadingToken = beginDetailLoading()
         await api.focusSession(sessionID)
         await loadDetail(
@@ -720,19 +748,22 @@ final class RemoteMonitorStore {
         )
     }
 
-    /// 历史图片点按时才拉取；同一张图只请求一次。
+    /// 历史图片点按时才拉取；同一张图只请求一次。根会话入口。
     func loadRemoteImage(messageID: String, imageID: String) async {
-        guard let sessionID = selectedSessionID,
-              let messageIndex = messages.firstIndex(where: { $0.id == messageID }),
-              let imageIndex = messages[messageIndex].images.firstIndex(where: { $0.id == imageID }),
-              let ref = messages[messageIndex].images[imageIndex].remote,
-              messages[messageIndex].images[imageIndex].data == nil
-        else { return }
+        guard let sessionID = selectedSessionID else { return }
+        await loadRemoteImage(sessionID: sessionID, messageID: messageID, imageID: imageID)
+    }
 
+    /// 按会话加载历史图片：根会话写 messages，子代理写独立转录。
+    func loadRemoteImage(sessionID: String, messageID: String, imageID: String) async {
+        guard let ref = remoteImageRef(sessionID: sessionID, messageID: messageID, imageID: imageID) else {
+            return
+        }
         let key = "\(ref.sessionID)/\(ref.fileID)"
         if let cached = imageCache[key] {
-            messages[messageIndex].images[imageIndex].data = cached
-            touchCachedImage(key)
+            if setRemoteImageData(cached, sessionID: sessionID, messageID: messageID, imageID: imageID) {
+                touchCachedImage(key)
+            }
             return
         }
         guard loadingImageKeys.insert(key).inserted else { return }
@@ -742,15 +773,54 @@ final class RemoteMonitorStore {
             let data = try await api.media(
                 server: server, sessionID: ref.sessionID, fileID: ref.fileID
             )
-            guard selectedSessionID == sessionID,
-                  let index = messages.firstIndex(where: { $0.id == messageID }),
-                  let image = messages[index].images.firstIndex(where: { $0.id == imageID })
-            else { return }
-            messages[index].images[image].data = data
-            cacheImage(data, key: key)
+            if setRemoteImageData(data, sessionID: sessionID, messageID: messageID, imageID: imageID) {
+                cacheImage(data, key: key)
+            }
         } catch {
-            if let message = Self.visibleMessage(error) { sendError = message }
+            guard let message = Self.visibleMessage(error) else { return }
+            if sessionID == selectedSessionID {
+                sendError = message
+            } else {
+                subagentError = message
+            }
         }
+    }
+
+    private func remoteImageRef(
+        sessionID: String, messageID: String, imageID: String
+    ) -> RemoteImageRef? {
+        let source: [RemoteMessage]
+        if sessionID == selectedSessionID {
+            source = messages
+        } else if let transcript = subagentTranscripts[sessionID], !transcript.isUnavailable {
+            source = transcript.messages
+        } else {
+            return nil
+        }
+        guard let message = source.first(where: { $0.id == messageID }),
+              let image = message.images.first(where: { $0.id == imageID }),
+              image.data == nil
+        else { return nil }
+        return image.remote
+    }
+
+    private func setRemoteImageData(
+        _ data: Data, sessionID: String, messageID: String, imageID: String
+    ) -> Bool {
+        if sessionID == selectedSessionID {
+            guard let messageIndex = messages.firstIndex(where: { $0.id == messageID }),
+                  let imageIndex = messages[messageIndex].images.firstIndex(where: { $0.id == imageID })
+            else { return false }
+            messages[messageIndex].images[imageIndex].data = data
+            return true
+        }
+        guard var transcript = subagentTranscripts[sessionID], !transcript.isUnavailable,
+              let messageIndex = transcript.messages.firstIndex(where: { $0.id == messageID }),
+              let imageIndex = transcript.messages[messageIndex].images.firstIndex(where: { $0.id == imageID })
+        else { return false }
+        transcript.messages[messageIndex].images[imageIndex].data = data
+        subagentTranscripts[sessionID] = transcript
+        return true
     }
 
     private func touchCachedImage(_ key: String) {
@@ -911,6 +981,359 @@ final class RemoteMonitorStore {
         }
     }
 
+    // MARK: - Subagents
+
+    func clearSubagentError() {
+        subagentError = nil
+    }
+
+    var subagentBarSummary: RemoteSubagentBarSummary {
+        guard capabilities.subagentSessions else {
+            return RemoteSubagentBarSummary(active: 0, waiting: 0)
+        }
+        return RemoteSubagentPresenter.barSummary(
+            rootSessionID: selectedSessionID,
+            parentIDs: parentIDs,
+            tools: messages.flatMap(\.tools),
+            subagentSessions: subagentSessions,
+            activeSessionIDs: activeSessionIDs,
+            pendingPermissions: pendingPermissions,
+            pendingForms: pendingForms,
+            supportsSubagents: true
+        )
+    }
+
+    func subagentCards(
+        parentSessionID: String, tools: [RemoteTool]
+    ) -> [RemoteSubagentCardModel] {
+        guard capabilities.subagentSessions else { return [] }
+        guard parentSessionID == selectedSessionID
+                || subagentTranscripts[parentSessionID] != nil
+        else { return [] }
+        return RemoteSubagentPresenter.cards(
+            tools: tools,
+            subagentSessions: subagentSessions,
+            activeSessionIDs: activeSessionIDs,
+            pendingPermissions: pendingPermissions,
+            pendingForms: pendingForms,
+            supportsSubagents: true
+        )
+    }
+
+    func subagentCard(
+        parentSessionID: String, toolID: String
+    ) -> RemoteSubagentCardModel? {
+        guard capabilities.subagentSessions else { return nil }
+        let source: [RemoteMessage]
+        if parentSessionID == selectedSessionID {
+            source = messages
+        } else if let transcript = subagentTranscripts[parentSessionID] {
+            source = transcript.messages
+        } else {
+            return nil
+        }
+        guard let tool = source.flatMap(\.tools).first(where: { $0.id == toolID }) else {
+            return nil
+        }
+        return RemoteSubagentPresenter.card(
+            for: tool,
+            subagentSessions: subagentSessions,
+            activeSessionIDs: activeSessionIDs,
+            pendingPermissions: pendingPermissions,
+            pendingForms: pendingForms,
+            supportsSubagents: true
+        )
+    }
+
+    func openSubagent(_ sessionID: String) async {
+        guard capabilities.subagentSessions else { return }
+        if subagentTranscripts[sessionID]?.isUnavailable == true { return }
+        if subagentSessions[sessionID] == nil {
+            let parent = parentID(of: sessionID) ?? selectedSessionID ?? ""
+            await ensureSubagentSession(id: sessionID, parentID: parent)
+        }
+        if subagentTranscripts[sessionID]?.isUnavailable == true { return }
+        await loadSubagentTranscript(sessionID, createIfNeeded: true)
+    }
+
+    func reloadSubagentTranscript(_ sessionID: String) async {
+        guard capabilities.subagentSessions,
+              let transcript = subagentTranscripts[sessionID],
+              !transcript.isUnavailable
+        else { return }
+        await loadSubagentTranscript(sessionID, createIfNeeded: false)
+    }
+
+    func stopSubagent(_ sessionID: String) async {
+        guard capabilities.subagentSessions else { return }
+        do {
+            try await api.interrupt(server: server, sessionID: sessionID)
+        } catch {
+            if let message = Self.visibleMessage(error) { subagentError = message }
+        }
+    }
+
+    private func loadSubagentTranscript(
+        _ sessionID: String, createIfNeeded: Bool
+    ) async {
+        if subagentTranscripts[sessionID]?.isUnavailable == true { return }
+        if subagentTranscripts[sessionID] == nil {
+            guard createIfNeeded else { return }
+            subagentTranscripts[sessionID] = RemoteSubagentTranscript(isLoading: true)
+        } else {
+            subagentTranscripts[sessionID]?.isLoading = true
+            subagentTranscripts[sessionID]?.error = nil
+        }
+        guard loadingSubagentTranscripts.insert(sessionID).inserted else { return }
+        defer { loadingSubagentTranscripts.remove(sessionID) }
+
+        let root = selectedSessionID
+        let connectionGen = generation
+        let familyGen = subagentFamilyGeneration
+        do {
+            let page = try await api.messagesPage(
+                server: server, sessionID: sessionID, cursor: nil
+            )
+            guard selectedSessionID == root,
+                  generation == connectionGen,
+                  familyGen == subagentFamilyGeneration,
+                  var transcript = subagentTranscripts[sessionID],
+                  !transcript.isUnavailable
+            else { return }
+            transcript.messages = Self.mergeMessages(page.messages, into: transcript.messages)
+            transcript.isLoaded = true
+            transcript.isLoading = false
+            transcript.error = nil
+            subagentTranscripts[sessionID] = transcript
+        } catch {
+            guard selectedSessionID == root,
+                  generation == connectionGen,
+                  familyGen == subagentFamilyGeneration,
+                  var transcript = subagentTranscripts[sessionID]
+            else { return }
+            transcript.isLoading = false
+            if !transcript.isUnavailable, let message = Self.visibleMessage(error) {
+                transcript.error = message
+            }
+            subagentTranscripts[sessionID] = transcript
+        }
+    }
+
+    private func clearSubagentFamily() {
+        subagentFamilyGeneration += 1
+        subagentSessions = [:]
+        subagentTranscripts = [:]
+        loadingSubagentMetadata.removeAll()
+        loadingSubagentTranscripts.removeAll()
+        subagentError = nil
+    }
+
+    private func refreshSubagentFamily(for rootID: String) async {
+        guard capabilities.subagentSessions, phase == .connected,
+              selectedSessionID == rootID
+        else { return }
+        subagentFamilyGeneration += 1
+        let familyGen = subagentFamilyGeneration
+        let connectionGen = generation
+
+        var toolChildren: [String: String] = [:]
+        for tool in messages.flatMap(\.tools) where tool.isSubagentCall {
+            if let childID = nonEmptyString(tool.subagentSessionID) {
+                toolChildren[childID] = rootID
+            }
+        }
+        var initialQueue = [rootID]
+        for childID in toolChildren.keys.sorted() where childID != rootID {
+            initialQueue.append(childID)
+        }
+        var seenSessions: Set<String> = [rootID]
+        var expanded: Set<String> = []
+        var collected: [String: RemoteSession] = [:]
+        var discoveredParents: [String: String] = [:]
+        var cursor = 0
+
+        while cursor < initialQueue.count, collected.count < 100 {
+            guard familyGen == subagentFamilyGeneration,
+                  selectedSessionID == rootID,
+                  connectionGen == generation
+            else { return }
+            let parent = initialQueue[cursor]
+            cursor += 1
+            guard expanded.insert(parent).inserted else { continue }
+            let children: [RemoteSession]
+            do {
+                children = try await api.childSessions(server: server, parentID: parent)
+            } catch {
+                // 单个子列表失败静默跳过，不影响其他节点。
+                continue
+            }
+            guard familyGen == subagentFamilyGeneration,
+                  selectedSessionID == rootID,
+                  connectionGen == generation
+            else { return }
+            for child in children {
+                if collected.count >= 100 { break }
+                guard child.id != rootID,
+                      child.id != parent,
+                      seenSessions.insert(child.id).inserted
+                else { continue }
+                collected[child.id] = child
+                discoveredParents[child.id] = nonEmptyString(child.parentID) ?? parent
+                initialQueue.append(child.id)
+            }
+        }
+        guard familyGen == subagentFamilyGeneration,
+              selectedSessionID == rootID,
+              connectionGen == generation
+        else { return }
+
+        for (id, session) in collected {
+            subagentSessions[id] = session
+        }
+        for (id, parent) in discoveredParents {
+            parentIDs[id] = parent
+        }
+        for (id, parent) in toolChildren where parentID(of: id) == nil {
+            parentIDs[id] = parent
+        }
+        var ensured = 0
+        for childID in toolChildren.keys.sorted() where subagentSessions[childID] == nil {
+            if collected.count + ensured >= 100 { break }
+            ensured += 1
+            await ensureSubagentSession(id: childID, parentID: rootID)
+        }
+    }
+
+    private func ensureSubagentSession(id: String, parentID: String) async {
+        guard capabilities.subagentSessions, subagentSessions[id] == nil else { return }
+        guard loadingSubagentMetadata.insert(id).inserted else { return }
+        defer { loadingSubagentMetadata.remove(id) }
+
+        let familyGen = subagentFamilyGeneration
+        let root = selectedSessionID
+        let connectionGen = generation
+        do {
+            let session = try await api.session(server: server, id: id)
+            guard familyGen == subagentFamilyGeneration,
+                  selectedSessionID == root,
+                  connectionGen == generation
+            else { return }
+            subagentSessions[id] = session
+            if let actualParent = nonEmptyString(session.parentID) ?? nonEmptyString(parentID) {
+                parentIDs[id] = actualParent
+            }
+        } catch {
+            // 404 / 断网只是少一张可点开的卡片，不影响根会话。
+        }
+    }
+
+    private func registerSubagentEvent(
+        _ info: RemoteSubagentToolInfo, parentSessionID: String
+    ) {
+        guard capabilities.subagentSessions,
+              let childID = nonEmptyString(info.sessionID),
+              childID != parentSessionID
+        else { return }
+        if let parent = nonEmptyString(parentSessionID), parentID(of: childID) == nil {
+            parentIDs[childID] = parent
+        }
+        if subagentSessions[childID] == nil, !loadingSubagentMetadata.contains(childID) {
+            Task { [weak self] in
+                await self?.ensureSubagentSession(id: childID, parentID: parentSessionID)
+            }
+        }
+    }
+
+    private func parentID(of sessionID: String) -> String? {
+        parentIDs[sessionID] ?? nil
+    }
+
+    private func isDescendant(_ sessionID: String, of rootID: String) -> Bool {
+        var current: String? = sessionID
+        var visited: Set<String> = []
+        while let id = current, visited.insert(id).inserted {
+            if id == rootID { return true }
+            current = parentID(of: id)
+        }
+        return false
+    }
+
+    private func isSubagentSession(_ sessionID: String) -> Bool {
+        if sessionID == selectedSessionID { return false }
+        if subagentSessions[sessionID] != nil || subagentTranscripts[sessionID] != nil {
+            return true
+        }
+        return parentID(of: sessionID) != nil
+    }
+
+    private func descendantIDs(of sessionID: String) -> Set<String> {
+        var result: Set<String> = [sessionID]
+        var changed = true
+        while changed {
+            changed = false
+            for (child, parent) in parentIDs {
+                if let parent = nonEmptyString(parent), result.contains(parent),
+                   result.insert(child).inserted {
+                    changed = true
+                }
+            }
+            for (child, session) in subagentSessions {
+                if let parent = nonEmptyString(session.parentID), result.contains(parent),
+                   result.insert(child).inserted {
+                    changed = true
+                }
+            }
+        }
+        return result
+    }
+
+    private func updateSubagentMessage(
+        sessionID: String, messageID: String, _ update: (inout RemoteMessage) -> Void
+    ) {
+        guard var transcript = subagentTranscripts[sessionID], !transcript.isUnavailable else {
+            return
+        }
+        if let index = transcript.messages.firstIndex(where: { $0.id == messageID }) {
+            update(&transcript.messages[index])
+        } else {
+            var message = RemoteMessage(id: messageID, role: .assistant)
+            update(&message)
+            transcript.messages.append(message)
+        }
+        subagentTranscripts[sessionID] = transcript
+    }
+
+    private static func applyToolEvent(
+        to message: inout RemoteMessage,
+        toolID: String, name: String?, status: RemoteTool.Status,
+        output: String?, input: String?, subagent: RemoteSubagentToolInfo?
+    ) {
+        if let index = message.tools.firstIndex(where: { $0.id == toolID }) {
+            message.tools[index].status = status
+            if let name { message.tools[index].name = name }
+            if let output { message.tools[index].output = output }
+            if let input { message.tools[index].input = input }
+            if let subagent, message.tools[index].isSubagentCall {
+                message.tools[index].mergeSubagent(subagent)
+            }
+        } else {
+            var tool = RemoteTool(
+                id: toolID, name: name ?? "工具", status: status,
+                input: input, output: output
+            )
+            if let subagent, tool.isSubagentCall {
+                tool.mergeSubagent(subagent)
+            }
+            message.tools.append(tool)
+        }
+    }
+
+    private func nonEmptyString(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     // MARK: - Events
 
     func handle(_ event: RemoteEvent) {
@@ -928,60 +1351,141 @@ final class RemoteMonitorStore {
         case let .executionEnded(sessionID):
             activeSessionIDs.remove(sessionID)
             touch(sessionID)
-            Task { [weak self] in
-                await self?.refresh()
-                await self?.markViewedIfNeeded()
+            if sessionID == selectedSessionID {
+                Task { [weak self] in
+                    await self?.refresh()
+                    await self?.markViewedIfNeeded()
+                }
+            } else if isSubagentSession(sessionID) {
+                if subagentTranscripts[sessionID] != nil {
+                    Task { [weak self] in
+                        await self?.reloadSubagentTranscript(sessionID)
+                    }
+                }
+            } else {
+                Task { [weak self] in
+                    await self?.refresh()
+                    await self?.markViewedIfNeeded()
+                }
             }
         case let .textDelta(sessionID, messageID, _, delta):
-            guard sessionID == selectedSessionID else { return }
-            updateMessage(sessionID: sessionID, messageID: messageID) { message in
-                message.text += delta
+            if sessionID == selectedSessionID {
+                updateMessage(sessionID: sessionID, messageID: messageID) { message in
+                    message.text += delta
+                }
+            } else {
+                updateSubagentMessage(sessionID: sessionID, messageID: messageID) {
+                    $0.text += delta
+                }
             }
         case let .reasoningDelta(sessionID, messageID, _, delta):
-            guard sessionID == selectedSessionID else { return }
-            updateMessage(sessionID: sessionID, messageID: messageID) { message in
-                message.reasoning += delta
+            if sessionID == selectedSessionID {
+                updateMessage(sessionID: sessionID, messageID: messageID) { message in
+                    message.reasoning += delta
+                }
+            } else {
+                updateSubagentMessage(sessionID: sessionID, messageID: messageID) {
+                    $0.reasoning += delta
+                }
             }
-        case let .tool(sessionID, messageID, toolID, name, status, output, input, _):
-            guard sessionID == selectedSessionID else { return }
-            updateMessage(sessionID: sessionID, messageID: messageID) { message in
-                if let index = message.tools.firstIndex(where: { $0.id == toolID }) {
-                    message.tools[index].status = status
-                    if let name { message.tools[index].name = name }
-                    if let output { message.tools[index].output = output }
-                    if let input { message.tools[index].input = input }
-                } else {
-                    message.tools.append(RemoteTool(
-                        id: toolID,
-                        name: name ?? "工具",
-                        status: status,
-                        input: input,
-                        output: output
-                    ))
+        case let .tool(sessionID, messageID, toolID, name, status, output, input, subagent):
+            if sessionID == selectedSessionID {
+                updateMessage(sessionID: sessionID, messageID: messageID) { message in
+                    Self.applyToolEvent(
+                        to: &message, toolID: toolID, name: name, status: status,
+                        output: output, input: input, subagent: subagent
+                    )
+                }
+                if let subagent,
+                   let tool = messages.first(where: { $0.id == messageID })?
+                       .tools.first(where: { $0.id == toolID }),
+                   tool.isSubagentCall {
+                    registerSubagentEvent(subagent, parentSessionID: sessionID)
+                }
+            } else {
+                updateSubagentMessage(sessionID: sessionID, messageID: messageID) { message in
+                    Self.applyToolEvent(
+                        to: &message, toolID: toolID, name: name, status: status,
+                        output: output, input: input, subagent: subagent
+                    )
+                }
+                if let subagent,
+                   let tool = subagentTranscripts[sessionID]?.messages
+                       .first(where: { $0.id == messageID })?
+                       .tools.first(where: { $0.id == toolID }),
+                   tool.isSubagentCall {
+                    registerSubagentEvent(subagent, parentSessionID: sessionID)
                 }
             }
         case let .sessionRenamed(sessionID, title):
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].title = title
             }
+            if var child = subagentSessions[sessionID] {
+                child.title = title
+                subagentSessions[sessionID] = child
+            }
         case let .sessionMoved(sessionID, directory):
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].directory = directory
             }
+            if var child = subagentSessions[sessionID] {
+                child.directory = directory
+                subagentSessions[sessionID] = child
+            }
         case let .sessionDeleted(sessionID):
+            let tree = descendantIDs(of: sessionID)
             sessions.removeAll { $0.id == sessionID }
-            activeSessionIDs.remove(sessionID)
+            activeSessionIDs.subtract(tree)
+            for id in tree {
+                parentIDs.removeValue(forKey: id)
+            }
             if selectedSessionID == sessionID {
                 selectedSessionID = nil
                 cancelDetailLoading()
                 messages = []
                 inbox = []
+                pendingPermissions.removeAll { tree.contains($0.sessionID) }
+                pendingForms.removeAll { tree.contains($0.sessionID) }
+                clearSubagentFamily()
+            } else if isSubagentSession(sessionID)
+                        || tree.contains(where: {
+                            subagentSessions[$0] != nil || subagentTranscripts[$0] != nil
+                        }) {
+                for id in tree {
+                    subagentSessions.removeValue(forKey: id)
+                    if var transcript = subagentTranscripts[id] {
+                        transcript.isUnavailable = true
+                        transcript.isLoading = false
+                        transcript.error = nil
+                        subagentTranscripts[id] = transcript
+                    }
+                }
+                pendingPermissions.removeAll { tree.contains($0.sessionID) }
+                pendingForms.removeAll { tree.contains($0.sessionID) }
             }
         case let .sessionArchived(sessionID):
             sessions.removeAll { $0.id == sessionID }
-        case let .sessionUnarchived(sessionID), let .sessionCreated(sessionID, _), let .sessionForked(sessionID):
+        case let .sessionUnarchived(sessionID):
             _ = sessionID
             refreshSoon()
+        case let .sessionForked(sessionID):
+            _ = sessionID
+            refreshSoon()
+        case let .sessionCreated(sessionID, parentID):
+            guard let parentID else {
+                refreshSoon()
+                return
+            }
+            guard capabilities.subagentSessions,
+                  sessionID != parentID,
+                  let root = selectedSessionID,
+                  isDescendant(parentID, of: root)
+            else { return }
+            parentIDs[sessionID] = parentID
+            Task { [weak self] in
+                await self?.ensureSubagentSession(id: sessionID, parentID: parentID)
+            }
         case let .sessionViewed(sessionID, idle):
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].viewedMilliseconds = max(sessions[index].viewedMilliseconds ?? 0, idle)
@@ -1151,24 +1655,25 @@ final class RemoteMonitorStore {
         else { return }
         await refreshInbox(sessionID, generation: generation)
         await refreshPending(generation: generation)
+        await refreshSubagentFamily(for: sessionID)
     }
 
     /// 最新一页是权威的；已经手动加载的更早消息保留在前面。
     private func mergeDetail(_ fresh: [RemoteMessage]) {
-        guard !messages.isEmpty else {
-            messages = fresh
-            return
-        }
+        messages = Self.mergeMessages(fresh, into: messages)
+    }
+
+    private static func mergeMessages(
+        _ fresh: [RemoteMessage], into existing: [RemoteMessage]
+    ) -> [RemoteMessage] {
+        guard !existing.isEmpty else { return fresh }
         let freshIDs = Set(fresh.map(\.id))
-        let older = messages.prefix { !freshIDs.contains($0.id) }
+        let older = existing.prefix { !freshIDs.contains($0.id) }
         // 完全没有交集（历史整个翻页过去了）时以服务端为准。
-        if older.count == messages.count {
-            messages = fresh
-            return
-        }
+        if older.count == existing.count { return fresh }
         // 保留下方新到、但这一页 REST/快照还没覆盖到的消息。
-        let trailing = messages.reversed().prefix { !freshIDs.contains($0.id) }.reversed()
-        messages = Array(older) + fresh + Array(trailing)
+        let trailing = existing.reversed().prefix { !freshIDs.contains($0.id) }.reversed()
+        return Array(older) + fresh + Array(trailing)
     }
 
     /// 最新一页只负责给游标“起步”，不能把已经翻过的位置打回去。
@@ -1302,7 +1807,8 @@ final class RemoteMonitorStore {
     func replyPermission(
         _ request: RemotePermissionRequest,
         decision: RemotePermissionDecision,
-        message: String? = nil
+        message: String? = nil,
+        errorScope: RemoteErrorScope = .root
     ) async {
         do {
             try await api.replyPermission(
@@ -1312,17 +1818,21 @@ final class RemoteMonitorStore {
             pendingPermissions.removeAll { $0.id == request.id }
         } catch let error as RemoteError {
             if error.statusCode == 409 {
-                sendError = "已在别处处理。"
+                report("已在别处处理。", scope: errorScope)
                 await refreshPending(generation: generation)
             } else {
-                sendError = error.message
+                report(error.message, scope: errorScope)
             }
         } catch {
-            if let message = Self.visibleMessage(error) { sendError = message }
+            if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
         }
     }
 
-    func replyForm(_ form: RemoteFormRequest, answer: [String: RemoteFormValue]) async {
+    func replyForm(
+        _ form: RemoteFormRequest,
+        answer: [String: RemoteFormValue],
+        errorScope: RemoteErrorScope = .root
+    ) async {
         do {
             try await api.replyForm(
                 server: server, sessionID: form.sessionID, formID: form.id, answer: answer
@@ -1330,22 +1840,34 @@ final class RemoteMonitorStore {
             pendingForms.removeAll { $0.id == form.id }
         } catch let error as RemoteError {
             if error.statusCode == 409 {
-                sendError = "已在别处处理。"
+                report("已在别处处理。", scope: errorScope)
                 await refreshPending(generation: generation)
             } else {
-                sendError = error.message
+                report(error.message, scope: errorScope)
             }
         } catch {
-            if let message = Self.visibleMessage(error) { sendError = message }
+            if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
         }
     }
 
-    func cancelForm(_ form: RemoteFormRequest) async {
+    func cancelForm(
+        _ form: RemoteFormRequest,
+        errorScope: RemoteErrorScope = .root
+    ) async {
         do {
             try await api.cancelForm(server: server, sessionID: form.sessionID, formID: form.id)
             pendingForms.removeAll { $0.id == form.id }
         } catch {
-            if let message = Self.visibleMessage(error) { sendError = message }
+            if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
+        }
+    }
+
+    private func report(_ message: String, scope: RemoteErrorScope) {
+        switch scope {
+        case .root:
+            sendError = message
+        case .subagent:
+            subagentError = message
         }
     }
 
@@ -1372,7 +1894,12 @@ final class RemoteMonitorStore {
 
     private func applySessions(_ loaded: [RemoteSession]) {
         sessions = loaded.sorted(by: Self.sessionOrder(pinned: pinnedSessionIDs))
-        parentIDs = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0.parentID) })
+        var merged = parentIDs
+        for session in loaded {
+            merged[session.id] = session.parentID
+        }
+        // 保留已发现的子代理 lineage，刷新/重连后权限卡仍能归到根会话。
+        parentIDs = merged
     }
 
     private func touch(_ sessionID: String) {

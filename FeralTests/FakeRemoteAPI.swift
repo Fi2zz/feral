@@ -13,6 +13,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     var sessionsHandler: (RemoteServer) async throws -> [RemoteSession] = { _ in [] }
     var searchSessionsHandler: (RemoteServer, String) async throws -> [RemoteSession] = { _, _ in [] }
     var archivedSessionsHandler: (RemoteServer) async throws -> [RemoteSession] = { _ in [] }
+    var childSessionsHandler: (RemoteServer, String) async throws -> [RemoteSession] = { _, _ in [] }
     var projectsHandler: (RemoteServer) async throws -> [RemoteProject] = { _ in [] }
     var createSessionHandler: (RemoteServer, String) async throws -> RemoteSession = { _, _ in
         throw RemoteError("no create")
@@ -89,6 +90,8 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     private(set) var pendingCalls: [String] = []
     private(set) var sessionCalls: [String] = []
     private(set) var messagesCalls: [String] = []
+    private(set) var childSessionsCalls: [String] = []
+    private(set) var interruptCalls: [String] = []
 
     func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo {
         infoCalls.append((server, url))
@@ -105,6 +108,11 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
 
     func archivedSessions(server: RemoteServer) async throws -> [RemoteSession] {
         try await archivedSessionsHandler(server)
+    }
+
+    func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession] {
+        childSessionsCalls.append(parentID)
+        return try await childSessionsHandler(server, parentID)
     }
 
     func searchSessions(server: RemoteServer, query: String) async throws -> [RemoteSession] {
@@ -257,6 +265,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     }
 
     func interrupt(server: RemoteServer, sessionID: String) async throws {
+        interruptCalls.append(sessionID)
         try await interruptHandler(server, sessionID)
     }
 
