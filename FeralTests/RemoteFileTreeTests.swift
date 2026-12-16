@@ -59,6 +59,18 @@ struct RemoteFileTreeTests {
         #expect(!RemoteFileTree.isText(path: "archive.zip"))
     }
 
+    @Test("Markdown 类型判断")
+    func classifiesMarkdown() {
+        #expect(RemoteFileTree.isMarkdown(path: "README.md"))
+        #expect(RemoteFileTree.isMarkdown(path: "docs/guide.markdown"))
+        #expect(RemoteFileTree.isMarkdown(path: "NOTES.MD"))
+        #expect(RemoteFileTree.isMarkdown(path: "docs/Guide.Markdown"))
+        #expect(!RemoteFileTree.isMarkdown(path: "notes.txt"))
+        #expect(!RemoteFileTree.isMarkdown(path: "src/main.swift"))
+        #expect(!RemoteFileTree.isMarkdown(path: "Makefile"))
+        #expect(!RemoteFileTree.isMarkdown(path: "notes.md/README"))
+    }
+
     @Test("隐藏文件/目录判断")
     func hiddenPaths() {
         #expect(RemoteFileTree.isHidden(path: ".git"))

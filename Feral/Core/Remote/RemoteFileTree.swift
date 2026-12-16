@@ -82,6 +82,11 @@ nonisolated enum RemoteFileTree {
         return type.conforms(to: .text) || type.conforms(to: .sourceCode)
     }
 
+    static func isMarkdown(path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ext == "md" || ext == "markdown"
+    }
+
     private static let textFileNames: Set<String> = [
         "makefile", "gnumakefile", "dockerfile", "containerfile", "license", "licence",
         "copying", "notice", "readme", "changelog", "authors", "contributors", "codeowners",
