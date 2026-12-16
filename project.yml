@@ -25,6 +25,9 @@ packages:
   AlertToast:
     url: ssh://git@github.com/elai950/AlertToast.git
     exactVersion: "1.3.9"
+  Mantis:
+    url: ssh://git@github.com/guoyingtao/Mantis-spm.git
+    exactVersion: "3.1.1"
   Swiftus:
     # https 被墙时走 SSH：SPM 底层是 git，靠全局 `insteadOf` 把 https 重写成 ssh。
     url: ssh://git@github.com/Fi2zz/swiftus.git
@@ -63,6 +66,8 @@ targets:
     dependencies:
       - package: AlertToast
         product: AlertToast
+      - package: Mantis
+        product: Mantis
       # 只取按需产品，跳过伞产品 Swiftus（它会把 Yams/CYaml 和 SwiftusTasks.Task 一起带进来）。
       - package: Swiftus
         product: SwiftusCore

@@ -19,6 +19,10 @@ enum ImageLoader {
         }
     }
 
+    static func remainingSlots(existingImageCount: Int) -> Int {
+        max(0, maxImages - existingImageCount)
+    }
+
     static func load(data: Data) throws -> PendingAttachment {
         guard let image = UIImage(data: data) else { throw LoadError.invalidImage }
         return try load(image: image)

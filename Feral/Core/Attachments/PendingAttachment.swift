@@ -62,3 +62,16 @@ enum PendingAttachment: Identifiable, Equatable {
         .textFile(id: UUID(), name: name, text: text)
     }
 }
+
+extension Array where Element == PendingAttachment {
+    /// 图片重新编辑后用新压缩结果原地替换，保留附件 id 与列表顺序。
+    @discardableResult
+    mutating func replaceImage(id: UUID, with replacement: PendingAttachment) -> Bool {
+        guard let index = firstIndex(where: { $0.id == id }),
+              case .image = self[index],
+              case .image(_, let data, let mimeType) = replacement
+        else { return false }
+        self[index] = .image(id: id, data: data, mimeType: mimeType)
+        return true
+    }
+}
