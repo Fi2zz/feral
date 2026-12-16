@@ -1,7 +1,7 @@
 # 远程子代理进度与下钻设计
 
 - 日期：2026-12-15
-- 状态：待确认
+- 状态：已实现（2026-12-16）
 - 范围：`Feral/Core/Remote`、`Feral/Features/Remote`、`FeralTests`
 - 方案：下钻型（已选）
 - 规模：项目级

@@ -15,6 +15,7 @@
 - 搜索 / 置顶 / 静音 / Catch Up
 - 工具 diff / 文件 chip / 文件预览 / 链接卡片
 - slash command / @ 文件提及
+- 远程子代理卡片、运行数量条与只读子代理会话下钻（OpenCode）
 - 本地缓存 / outbox
 
 ## 可搬，按优先级
@@ -110,19 +111,14 @@
 
 工作量：中
 
-### 8. 远程子代理下钻
+### 8. 远程子代理下钻（已完成）
 
 参考：
 
 - `OpenCode/Session/AgentActivity/`
 - `OpenCode/Server/OpenCodeClient+Family.swift`
 
-价值：
-
-- 看子代理自己的思考、工具、搜索过程
-- 目前只把子代理的权限/表单归到根会话，没有独立轨迹
-
-工作量：中
+状态：OpenCode 已实现子代理卡片、运行数量条、只读子代理会话 sheet 与嵌套下钻；Kimi Code relay 不提供子会话，保持不做。设计与验收见 `docs/superpowers/specs/2026-12-15-remote-subagent-progress-design.md`。
 
 ### 9. Server switcher
 
@@ -228,7 +224,7 @@
 5. 媒体查看器
 6. 链接预览
 7. Compaction / revert
-8. 远程子代理下钻
+8. ~~远程子代理下钻~~（OpenCode 已完成）
 9. Server switcher
 10. Starter prompts
 11. 设计系统
