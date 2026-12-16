@@ -210,9 +210,11 @@ struct RemoteTranscriptView: View {
     /// 一整轮回答：子代理卡片 + 一行活动摘要 + 正文；摘要点开进底部 sheet，消息流不位移。
     private func turnRow(_ turn: RemoteTurn) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            let cards = subagentCards(turn)
-            ForEach(cards) { card in
-                RemoteSubagentCardView(card: card, onOpen: onOpenSubagent)
+            if supportsSubagentSessions {
+                let cards = subagentCards(turn)
+                ForEach(cards) { card in
+                    RemoteSubagentCardView(card: card, onOpen: onOpenSubagent)
+                }
             }
 
             if let summary = activitySummary(turn) {

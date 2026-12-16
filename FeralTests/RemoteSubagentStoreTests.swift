@@ -428,4 +428,84 @@ struct RemoteSubagentStoreTests {
 
         #expect(store.subagentBarSummary == RemoteSubagentBarSummary(active: 3, waiting: 0))
     }
+
+    @Test("转录加载中再次重拉会排队取到最新页")
+    func reloadQueuesWhileLoading() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, parent in
+            parent == "root" ? [self.session("c1", title: "Explore", parentID: "root")] : []
+        }
+        var childFetches = 0
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "c1" {
+                childFetches += 1
+                let fetch = childFetches
+                if fetch == 1 {
+                    try? await Task.sleep(for: .milliseconds(60))
+                    return RemoteMessagesPage(messages: [
+                        RemoteMessage(id: "m1", role: .assistant, text: "旧")
+                    ])
+                }
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "m1", role: .assistant, text: "新")
+                ])
+            }
+            return RemoteMessagesPage(messages: [])
+        }
+        api.sessionHandler = { _, id in
+            self.session(id, title: id, parentID: id == "c1" ? "root" : nil)
+        }
+
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+        let opening = Task { await store.openSubagent("c1") }
+        await waitUntil { api.messagesCalls.contains("c1") }
+        await store.reloadSubagentTranscript("c1")
+        await opening.value
+        await waitUntil {
+            store.subagentTranscripts["c1"]?.messages.first?.text == "新"
+        }
+
+        #expect(api.messagesCalls.filter { $0 == "c1" }.count >= 2)
+        #expect(store.subagentTranscripts["c1"]?.messages.first?.text == "新")
+        #expect(store.subagentTranscripts["c1"]?.isLoading == false)
+    }
+
+    @Test("子代理元数据加载中删除会话不会复活也不拉消息")
+    func deleteDuringMetadataLoad() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, _ in [] }
+        api.sessionHandler = { _, id in
+            if id == "c1" {
+                try? await Task.sleep(for: .milliseconds(60))
+                return self.session("c1", title: "Explore", parentID: "root")
+            }
+            throw RemoteError("missing")
+        }
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "c1" {
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "m1", role: .assistant, text: "不应加载")
+                ])
+            }
+            return RemoteMessagesPage(messages: [])
+        }
+
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+        let opening = Task { await store.openSubagent("c1") }
+        await waitUntil { api.sessionCalls.contains("c1") }
+        #expect(store.subagentTranscripts["c1"] != nil)
+
+        store.handle(.sessionDeleted(sessionID: "c1"))
+        await opening.value
+
+        #expect(store.subagentSessions["c1"] == nil)
+        #expect(store.subagentTranscripts["c1"]?.isUnavailable == true)
+        #expect(!api.messagesCalls.contains("c1"))
+    }
 }

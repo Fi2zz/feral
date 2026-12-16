@@ -96,14 +96,17 @@ nonisolated enum RemoteEventDecoder {
                 status = .running
                 output = nil
             }
-            let input = p.input.map {
-                RemoteSubagentToolInfo(
-                    sessionID: nil,
-                    agent: Self.nonEmpty($0.agent ?? $0.subagentType),
-                    description: Self.nonEmpty($0.description)
+            let inputAgent = Self.nonEmpty(p.input?.agent ?? p.input?.subagentType)
+            let inputDescription = Self.nonEmpty(p.input?.description)
+            let input: RemoteSubagentToolInfo?
+            if inputAgent == nil, inputDescription == nil {
+                input = nil
+            } else {
+                input = RemoteSubagentToolInfo(
+                    sessionID: nil, agent: inputAgent, description: inputDescription
                 )
             }
-            let metadata = p.metadata?.sessionID.flatMap { Self.nonEmpty($0) }
+            let metadata = Self.nonEmpty(p.metadata?.sessionID)
             let subagent: RemoteSubagentToolInfo?
             if input == nil, metadata == nil {
                 subagent = nil

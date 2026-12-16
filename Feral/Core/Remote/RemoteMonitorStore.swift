@@ -91,6 +91,7 @@ final class RemoteMonitorStore {
     private var subagentFamilyGeneration = 0
     private var loadingSubagentMetadata: Set<String> = []
     private var loadingSubagentTranscripts: Set<String> = []
+    private var pendingSubagentReloads: Set<String> = []
     private var imageCache: [String: Data] = [:]
     private var imageCacheOrder: [String] = []
     private var loadingImageKeys: Set<String> = []
@@ -1048,11 +1049,19 @@ final class RemoteMonitorStore {
     func openSubagent(_ sessionID: String) async {
         guard capabilities.subagentSessions else { return }
         if subagentTranscripts[sessionID]?.isUnavailable == true { return }
+        let root = selectedSessionID
+        // 先建转录占位：元数据请求/分页加载期间到来的 SSE 事件才不会丢。
+        if subagentTranscripts[sessionID] == nil {
+            subagentTranscripts[sessionID] = RemoteSubagentTranscript(isLoading: true)
+        }
         if subagentSessions[sessionID] == nil {
-            let parent = parentID(of: sessionID) ?? selectedSessionID ?? ""
+            let parent = parentID(of: sessionID) ?? root ?? ""
             await ensureSubagentSession(id: sessionID, parentID: parent)
         }
-        if subagentTranscripts[sessionID]?.isUnavailable == true { return }
+        guard selectedSessionID == root,
+              subagentTranscripts[sessionID] != nil,
+              subagentTranscripts[sessionID]?.isUnavailable != true
+        else { return }
         await loadSubagentTranscript(sessionID, createIfNeeded: true)
     }
 
@@ -1084,8 +1093,20 @@ final class RemoteMonitorStore {
             subagentTranscripts[sessionID]?.isLoading = true
             subagentTranscripts[sessionID]?.error = nil
         }
-        guard loadingSubagentTranscripts.insert(sessionID).inserted else { return }
-        defer { loadingSubagentTranscripts.remove(sessionID) }
+        guard loadingSubagentTranscripts.insert(sessionID).inserted else {
+            pendingSubagentReloads.insert(sessionID)
+            return
+        }
+        defer {
+            loadingSubagentTranscripts.remove(sessionID)
+            if pendingSubagentReloads.remove(sessionID) != nil,
+               subagentTranscripts[sessionID] != nil,
+               subagentTranscripts[sessionID]?.isUnavailable != true {
+                Task { [weak self] in
+                    await self?.loadSubagentTranscript(sessionID, createIfNeeded: false)
+                }
+            }
+        }
 
         let root = selectedSessionID
         let connectionGen = generation
@@ -1099,7 +1120,10 @@ final class RemoteMonitorStore {
                   familyGen == subagentFamilyGeneration,
                   var transcript = subagentTranscripts[sessionID],
                   !transcript.isUnavailable
-            else { return }
+            else {
+                resetStaleSubagentLoading(sessionID)
+                return
+            }
             transcript.messages = Self.mergeMessages(page.messages, into: transcript.messages)
             transcript.isLoaded = true
             transcript.isLoading = false
@@ -1110,7 +1134,10 @@ final class RemoteMonitorStore {
                   generation == connectionGen,
                   familyGen == subagentFamilyGeneration,
                   var transcript = subagentTranscripts[sessionID]
-            else { return }
+            else {
+                resetStaleSubagentLoading(sessionID)
+                return
+            }
             transcript.isLoading = false
             if !transcript.isUnavailable, let message = Self.visibleMessage(error) {
                 transcript.error = message
@@ -1119,12 +1146,21 @@ final class RemoteMonitorStore {
         }
     }
 
+    private func resetStaleSubagentLoading(_ sessionID: String) {
+        guard var transcript = subagentTranscripts[sessionID], !transcript.isUnavailable else {
+            return
+        }
+        transcript.isLoading = false
+        subagentTranscripts[sessionID] = transcript
+    }
+
     private func clearSubagentFamily() {
         subagentFamilyGeneration += 1
         subagentSessions = [:]
         subagentTranscripts = [:]
         loadingSubagentMetadata.removeAll()
         loadingSubagentTranscripts.removeAll()
+        pendingSubagentReloads.removeAll()
         subagentError = nil
     }
 
@@ -1216,7 +1252,8 @@ final class RemoteMonitorStore {
             let session = try await api.session(server: server, id: id)
             guard familyGen == subagentFamilyGeneration,
                   selectedSessionID == root,
-                  connectionGen == generation
+                  connectionGen == generation,
+                  subagentTranscripts[id]?.isUnavailable != true
             else { return }
             subagentSessions[id] = session
             if let actualParent = nonEmptyString(session.parentID) ?? nonEmptyString(parentID) {
@@ -1435,6 +1472,9 @@ final class RemoteMonitorStore {
             }
         case let .sessionDeleted(sessionID):
             let tree = descendantIDs(of: sessionID)
+            let isSubagentDeletion = isSubagentSession(sessionID) || tree.contains(where: {
+                subagentSessions[$0] != nil || subagentTranscripts[$0] != nil
+            })
             sessions.removeAll { $0.id == sessionID }
             activeSessionIDs.subtract(tree)
             for id in tree {
@@ -1448,10 +1488,7 @@ final class RemoteMonitorStore {
                 pendingPermissions.removeAll { tree.contains($0.sessionID) }
                 pendingForms.removeAll { tree.contains($0.sessionID) }
                 clearSubagentFamily()
-            } else if isSubagentSession(sessionID)
-                        || tree.contains(where: {
-                            subagentSessions[$0] != nil || subagentTranscripts[$0] != nil
-                        }) {
+            } else if isSubagentDeletion {
                 for id in tree {
                     subagentSessions.removeValue(forKey: id)
                     if var transcript = subagentTranscripts[id] {

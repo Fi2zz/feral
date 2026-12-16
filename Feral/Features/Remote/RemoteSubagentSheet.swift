@@ -75,6 +75,12 @@ struct RemoteSubagentSheet: View {
             if quickLookURL == nil { previewTemp.cleanup() }
             speaker.stop()
         }
+        .onAppear {
+            if let error = store.subagentError {
+                toast.show(error)
+                store.clearSubagentError()
+            }
+        }
         .task(id: target.sessionID) {
             await store.openSubagent(target.sessionID)
         }

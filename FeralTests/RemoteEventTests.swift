@@ -90,6 +90,15 @@ struct RemoteEventTests {
             output: "ok", input: nil,
             subagent: RemoteSubagentToolInfo(sessionID: "child", agent: nil, description: nil)
         ))
+
+        let ordinary = try event(#"""
+        {"type":"session.tool.called","data":{"sessionID":"s","assistantMessageID":"m","id":"t3","name":"bash",
+          "input":{"command":"ls"}}}
+        """#)
+        #expect(ordinary == .tool(
+            sessionID: "s", messageID: "m", toolID: "t3", name: "bash", status: .running,
+            output: nil, input: nil, subagent: nil
+        ))
     }
 
     @Test("未知事件忽略，服务器失败帧抛错")
