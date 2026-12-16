@@ -517,7 +517,8 @@ struct OpenCodeUsageTests {
             client: OpenCodeUsageClient(
                 session: mockUsageSession(),
                 credential: { "sk-test" }
-            )
+            ),
+            now: { usageDate("2026-10-16T00:00:00Z") }
         )
 
         let availability = try await source.loadSubscriptionUsage()
@@ -619,5 +620,71 @@ struct OpenCodeUsageTests {
         let usage = try decodeUsage(#"{"usage":{"rolling":{"status":"ok","percent":1}}}"#)
 
         #expect(usage.monthlyForecast(at: usageDate("2026-04-16T00:00:00Z")) == nil)
+    }
+
+    @Test("通用窗口支持超过 100 的显示百分比，默认仍由比例推导")
+    func subscriptionWindowSupportsDisplayPercentOverride() {
+        let normal = SubscriptionUsageWindow(id: "normal", title: "本月", usedFraction: 0.07)
+        #expect(normal.percent == 7)
+
+        let forecast = SubscriptionUsageWindow(
+            id: "monthly-forecast",
+            title: "预计期末",
+            usedFraction: 1,
+            resetsAt: nil,
+            displayPercent: 140
+        )
+        #expect(forecast.percent == 140)
+        #expect(forecast.usedFraction == 1)
+    }
+
+    @Test("OpenCode 订阅额度在月度后映射预计期末行")
+    func subscriptionSourceMapsForecastWindow() async throws {
+        let body = #"{"usage":{"rolling":{"status":"ok","percent":5,"resetsAt":"2026-04-10T00:00:00Z"},"weekly":{"status":"ok","percent":2,"resetsAt":"2026-04-13T00:00:00Z"},"monthly":{"status":"ok","percent":16,"resetsAt":"2026-05-01T00:00:00Z"}}}"#
+        MockUsageURLProtocol.respond(status: 200, body: body)
+        let source = OpenCodeSubscriptionSource(
+            client: OpenCodeUsageClient(
+                session: mockUsageSession(),
+                credential: { "sk-test" }
+            ),
+            now: { usageDate("2026-04-16T00:00:00Z") }
+        )
+
+        let availability = try await source.loadSubscriptionUsage()
+
+        guard case .available(let snapshot) = availability else {
+            Issue.record("应当有额度")
+            return
+        }
+        #expect(snapshot.windows.map(\.title) == ["5 小时", "本周", "本月", "预计期末"])
+        let forecast = try #require(snapshot.windows.last)
+        #expect(forecast.id == "monthly-forecast")
+        #expect(forecast.percent == 32)
+        #expect(abs(forecast.usedFraction - 0.32) < 0.0001)
+        #expect(forecast.resetsAt == usageDate("2026-05-01T00:00:00Z"))
+        #expect(forecast.status == nil)
+    }
+
+    @Test("月度缺重置时间时不追加预计期末行")
+    func subscriptionSourceOmitsForecastWithoutReset() async throws {
+        MockUsageURLProtocol.respond(
+            status: 200,
+            body: #"{"usage":{"rolling":{"status":"ok","percent":5,"resetsAt":"2026-04-10T00:00:00Z"},"monthly":{"status":"ok","percent":16}}}"#
+        )
+        let source = OpenCodeSubscriptionSource(
+            client: OpenCodeUsageClient(
+                session: mockUsageSession(),
+                credential: { "sk-test" }
+            ),
+            now: { usageDate("2026-04-16T00:00:00Z") }
+        )
+
+        let availability = try await source.loadSubscriptionUsage()
+
+        guard case .available(let snapshot) = availability else {
+            Issue.record("应当有额度")
+            return
+        }
+        #expect(snapshot.windows.map(\.id) == ["rolling", "monthly"])
     }
 }

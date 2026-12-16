@@ -46,7 +46,7 @@ struct OpenCodeUsageSection: View {
             case .subscription:
                 SubscriptionUsageSection(
                     title: "订阅用量",
-                    footer: "OpenCode Go 订阅额度，数据来自服务端。",
+                    footer: "OpenCode Go 订阅额度，数据来自服务端；预计期末按当前速度推算。",
                     reloadToken: reloadToken,
                     source: OpenCodeSubscriptionSource()
                 )

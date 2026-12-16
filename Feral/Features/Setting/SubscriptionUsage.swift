@@ -7,22 +7,25 @@ struct SubscriptionUsageWindow: Identifiable, Equatable, Sendable {
     let usedFraction: Double
     let resetsAt: Date?
     let status: String?
+    let displayPercent: Int?
 
     init(
         id: String,
         title: String,
         usedFraction: Double,
         resetsAt: Date? = nil,
-        status: String? = nil
+        status: String? = nil,
+        displayPercent: Int? = nil
     ) {
         self.id = id
         self.title = title
         self.usedFraction = min(max(usedFraction, 0), 1)
         self.resetsAt = resetsAt
         self.status = status
+        self.displayPercent = displayPercent
     }
 
-    var percent: Int { Int((usedFraction * 100).rounded()) }
+    var percent: Int { displayPercent ?? Int((usedFraction * 100).rounded()) }
 }
 
 struct SubscriptionUsageSnapshot: Equatable, Sendable {
