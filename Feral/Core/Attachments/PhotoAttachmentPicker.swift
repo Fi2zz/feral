@@ -10,6 +10,7 @@ struct PhotoAttachmentPicker: ViewModifier {
     let onError: (String) -> Void
 
     @State private var selection: [PhotosPickerItem] = []
+    @State private var editorLaunch: ImageAttachmentEditorLaunch?
 
     func body(content: Content) -> some View {
         content
@@ -21,23 +22,25 @@ struct PhotoAttachmentPicker: ViewModifier {
             )
             .onChange(of: selection) { _, items in
                 guard !items.isEmpty else { return }
-                let remaining = max(0, ImageLoader.maxImages - attachments.imageCount)
+                let remaining = ImageLoader.remainingSlots(existingImageCount: attachments.imageCount)
                 let picked = Array(items.prefix(remaining))
                 selection = []
-                _Concurrency.Task { await addImages(picked) }
+                guard !picked.isEmpty else {
+                    onError("最多只能带 \(ImageLoader.maxImages) 张图片。")
+                    return
+                }
+                editorLaunch = ImageAttachmentEditorLaunch(mode: .photos(picked))
             }
-    }
-
-    @MainActor
-    private func addImages(_ items: [PhotosPickerItem]) async {
-        for item in items {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            do {
-                attachments.append(try ImageLoader.load(data: data))
-            } catch {
-                onError(error.localizedDescription)
+            .fullScreenCover(item: $editorLaunch) { launch in
+                ImageAttachmentEditorFlowView(
+                    launch: launch,
+                    onAppend: { attachments.append($0) },
+                    onReplace: { id, attachment in
+                        attachments.replaceImage(id: id, with: attachment)
+                    },
+                    onError: onError
+                )
             }
-        }
     }
 }
 
@@ -66,7 +69,7 @@ extension Array where Element == PendingAttachment {
         _ images: [UIImage],
         onError: (String) -> Void
     ) {
-        let remaining = Swift.max(0, ImageLoader.maxImages - imageCount)
+        let remaining = ImageLoader.remainingSlots(existingImageCount: imageCount)
         guard remaining > 0 else {
             onError("最多只能带 \(ImageLoader.maxImages) 张图片。")
             return
