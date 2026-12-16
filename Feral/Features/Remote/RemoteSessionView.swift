@@ -22,7 +22,7 @@ struct RemoteSessionView: View {
     @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
     @State private var previewFile: String?
-    @State private var previewText: String?
+    @State private var previewContent: RemoteFilePreviewContent = .loading
     @State private var quickLookURL: URL?
     @State private var previewTemp = PreviewTempStore()
     @State private var scroll = ChatScrollModel()
@@ -186,10 +186,10 @@ struct RemoteSessionView: View {
         }
         .observesKeyboardVisibility($keyboardVisible)
         .sheet(item: Binding(
-            get: { previewFile.map(PreviewFile.init) },
+            get: { previewFile.map(RemoteFilePreviewRequest.init) },
             set: { if $0 == nil { previewFile = nil } }
         )) { item in
-            RemoteFilePreviewSheet(path: item.path, text: previewText) {
+            RemoteFilePreviewSheet(path: item.path, content: previewContent) {
                 previewFile = nil
             }
         }
@@ -200,11 +200,6 @@ struct RemoteSessionView: View {
         .onDisappear {
             if quickLookURL == nil { previewTemp.cleanup() }
         }
-    }
-
-    private struct PreviewFile: Identifiable {
-        let id = UUID()
-        let path: String
     }
 
     /// 只展示当前路由会话的消息，避免进入新会话的第一帧闪出上一个会话的内容。
@@ -442,7 +437,7 @@ struct RemoteSessionView: View {
         editingAttachmentID = nil
         remoteFiles = []
         previewFile = nil
-        previewText = nil
+        previewContent = .loading
         quickLookURL = nil
         previewTemp.cleanup()
         isShowingModelPicker = false
@@ -672,14 +667,14 @@ struct RemoteSessionView: View {
     private func openFile(_ file: String) {
         if !file.hasPrefix("/"), RemoteFileTree.isText(path: file) {
             previewFile = file
-            previewText = nil
+            previewContent = .loading
             _Concurrency.Task {
                 do {
-                    previewText = try await store.readFile(
+                    previewContent = .text(try await store.readFile(
                         directory: session.directory, path: file
-                    )
+                    ))
                 } catch {
-                    previewText = Self.message(error)
+                    previewContent = .failure(Self.message(error))
                 }
             }
             return

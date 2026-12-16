@@ -151,7 +151,7 @@ struct RemoteFileTreeView: View {
             Text("共 \(model.fileCount) 个文件，会逐个读取到本机再分享。")
         }
         .sheet(item: $preview) { item in
-            RemoteFilePreviewSheet(path: item.path, text: item.text) {
+            RemoteFilePreviewSheet(path: item.path, content: .text(item.text)) {
                 preview = nil
             }
         }

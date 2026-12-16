@@ -15,11 +15,6 @@ struct RemoteSubagentTarget: Identifiable, Hashable {
     var id: String { "\(parentSessionID)/\(toolID)" }
 }
 
-private struct SubagentPreviewFile: Identifiable {
-    let id = UUID()
-    let path: String
-}
-
 /// 只读子代理会话 sheet：复用远程消息流和权限/表单卡，不改变根会话选中。
 struct RemoteSubagentSheet: View {
     let store: RemoteMonitorStore
@@ -27,8 +22,8 @@ struct RemoteSubagentSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var openedChild: RemoteSubagentTarget?
-    @State private var previewFile: SubagentPreviewFile?
-    @State private var previewText: String?
+    @State private var previewFile: RemoteFilePreviewRequest?
+    @State private var previewContent: RemoteFilePreviewContent = .loading
     @State private var quickLookURL: URL?
     @State private var previewTemp = PreviewTempStore()
     @State private var toast = ChatToastModel()
@@ -50,7 +45,7 @@ struct RemoteSubagentSheet: View {
             RemoteSubagentSheet(store: store, target: child)
         }
         .sheet(item: $previewFile) { item in
-            RemoteFilePreviewSheet(path: item.path, text: previewText) {
+            RemoteFilePreviewSheet(path: item.path, content: previewContent) {
                 previewFile = nil
             }
         }
@@ -343,13 +338,15 @@ struct RemoteSubagentSheet: View {
 
     private func openFile(_ file: String) {
         if !file.hasPrefix("/"), RemoteFileTree.isText(path: file) {
-            previewFile = SubagentPreviewFile(path: file)
-            previewText = nil
+            previewFile = RemoteFilePreviewRequest(path: file)
+            previewContent = .loading
             _Concurrency.Task {
                 do {
-                    previewText = try await store.readFile(directory: directory, path: file)
+                    previewContent = .text(
+                        try await store.readFile(directory: directory, path: file)
+                    )
                 } catch {
-                    previewText = Self.message(error)
+                    previewContent = .failure(Self.message(error))
                 }
             }
             return
