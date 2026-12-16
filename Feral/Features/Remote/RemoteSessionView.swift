@@ -189,21 +189,8 @@ struct RemoteSessionView: View {
             get: { previewFile.map(PreviewFile.init) },
             set: { if $0 == nil { previewFile = nil } }
         )) { item in
-            NavigationStack {
-                ScrollView {
-                    Text(previewText ?? "读取中…")
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .textSelection(.enabled)
-                }
-                .navigationTitle(item.path)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        CloseButton { previewFile = nil }
-                    }
-                }
+            RemoteFilePreviewSheet(path: item.path, text: previewText) {
+                previewFile = nil
             }
         }
         .quickLookPreview($quickLookURL)

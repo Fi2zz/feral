@@ -151,21 +151,8 @@ struct RemoteFileTreeView: View {
             Text("共 \(model.fileCount) 个文件，会逐个读取到本机再分享。")
         }
         .sheet(item: $preview) { item in
-            NavigationStack {
-                ScrollView {
-                    Text(item.text)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .textSelection(.enabled)
-                }
-                .navigationTitle(item.path)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        CloseButton { preview = nil }
-                    }
-                }
+            RemoteFilePreviewSheet(path: item.path, text: item.text) {
+                preview = nil
             }
         }
         .sheet(item: $share) { payload in
