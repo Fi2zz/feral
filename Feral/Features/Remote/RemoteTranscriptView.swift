@@ -16,6 +16,10 @@ struct RemoteTranscriptView: View {
     var onLoadImage: (String, String) -> Void = { _, _ in }
     /// 当前钉在滚动容器顶部的消息；用于量出它能否滚到顶部。
     var pinnedID: AnyHashable? = nil
+    /// OpenCode 开启子代理卡片与过滤；Kimi 保持原普通工具展示。
+    var supportsSubagentSessions = false
+    var subagentCards: (RemoteTurn) -> [RemoteSubagentCardModel] = { _ in [] }
+    var onOpenSubagent: (RemoteSubagentCardModel) -> Void = { _ in }
 
     @State private var previewImage: RemoteImage?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
@@ -25,6 +29,17 @@ struct RemoteTranscriptView: View {
 
     private var rows: [RemoteTranscriptEntry] {
         RemoteTranscriptEntry.rows(from: messages)
+    }
+
+    /// 子代理工具不再混进普通工具摘要和工具 sheet（Kimi 关闭时原样保留）。
+    private func activityTools(_ turn: RemoteTurn) -> [RemoteTool] {
+        supportsSubagentSessions ? turn.tools.filter { !$0.isSubagentCall } : turn.tools
+    }
+
+    private func activitySummary(_ turn: RemoteTurn) -> String? {
+        RemoteActivitySummary.text(
+            tools: activityTools(turn), reasoningCount: turn.reasoning.count
+        )
     }
 
     private var activityTurn: RemoteTurn? {
@@ -92,7 +107,10 @@ struct RemoteTranscriptView: View {
                 onOpenFile(file)
             }
         ) { turn in
-            RemoteActivitySheet(turn: turn) { file in
+            RemoteActivitySheet(
+                turn: turn,
+                hidesSubagentTools: supportsSubagentSessions
+            ) { file in
                 pendingFileToOpen = file
                 activityTurnID = nil
             }
@@ -189,10 +207,15 @@ struct RemoteTranscriptView: View {
         }
     }
 
-    /// 一整轮回答：一行活动摘要 + 正文；摘要点开进底部 sheet，消息流不位移。
+    /// 一整轮回答：子代理卡片 + 一行活动摘要 + 正文；摘要点开进底部 sheet，消息流不位移。
     private func turnRow(_ turn: RemoteTurn) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let summary = turn.activitySummary {
+            let cards = subagentCards(turn)
+            ForEach(cards) { card in
+                RemoteSubagentCardView(card: card, onOpen: onOpenSubagent)
+            }
+
+            if let summary = activitySummary(turn) {
                 activityButton(turn: turn, summary: summary)
             }
 
@@ -311,16 +334,25 @@ struct RemoteTranscriptView: View {
 /// 单独放 sheet，展开长内容不会把消息流顶来顶去。
 private struct RemoteActivitySheet: View {
     let turn: RemoteTurn
+    var hidesSubagentTools = false
     let onOpenFile: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var expandedToolIDs: Set<String> = []
 
+    private var tools: [RemoteTool] {
+        hidesSubagentTools ? turn.tools.filter { !$0.isSubagentCall } : turn.tools
+    }
+
+    private var summary: String? {
+        RemoteActivitySummary.text(tools: tools, reasoningCount: turn.reasoning.count)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let summary = turn.activitySummary {
+                    if let summary {
                         Text(summary)
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -331,7 +363,7 @@ private struct RemoteActivitySheet: View {
                         ReasoningText(text: text)
                     }
 
-                    ForEach(turn.tools) { tool in
+                    ForEach(tools) { tool in
                         toolRow(tool)
                     }
                 }

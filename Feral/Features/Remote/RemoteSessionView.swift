@@ -33,6 +33,7 @@ struct RemoteSessionView: View {
     /// 手动重连时先占住菊花：连接可能瞬时成功/失败，否则 loading 一帧都看不到。
     @State private var isRetrying = false
     @State private var isShowingModelPicker = false
+    @State private var openedSubagent: RemoteSubagentTarget?
     @StateObject private var voice = VoiceInputController()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -60,7 +61,14 @@ struct RemoteSessionView: View {
                                 await store.loadRemoteImage(messageID: messageID, imageID: imageID)
                             }
                         },
-                        pinnedID: scroll.pinnedID
+                        pinnedID: scroll.pinnedID,
+                        supportsSubagentSessions: store.capabilities.subagentSessions,
+                        subagentCards: { turn in
+                            store.subagentCards(parentSessionID: session.id, tools: turn.tools)
+                        },
+                        onOpenSubagent: { card in
+                            openSubagent(card, parentSessionID: session.id)
+                        }
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -110,6 +118,9 @@ struct RemoteSessionView: View {
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $openedSubagent) { target in
+            RemoteSubagentSheet(store: store, target: target)
         }
         .sheet(isPresented: $isBrowsingProjectFiles) {
             NavigationStack {
@@ -449,6 +460,7 @@ struct RemoteSessionView: View {
         previewTemp.cleanup()
         isShowingModelPicker = false
         isShowingNewSession = false
+        openedSubagent = nil
         isRetrying = false
         voice.cancel()
         speaker.stop()
@@ -543,6 +555,14 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        if store.capabilities.subagentSessions {
+            let summary = store.subagentBarSummary
+            if summary.waiting > 0 || summary.active > 0 {
+                RemoteSubagentBarView(summary: summary)
+                    .padding(.horizontal, 12)
+            }
+        }
+
         ForEach(store.pendingPermissions) { request in
             RemotePermissionCard(request: request, isSubagent: request.sessionID != store.selectedSessionID) { decision in
                 _Concurrency.Task {
@@ -691,6 +711,20 @@ struct RemoteSessionView: View {
                 showToast(Self.message(error))
             }
         }
+    }
+
+    private func openSubagent(_ card: RemoteSubagentCardModel, parentSessionID: String) {
+        guard let childID = card.sessionID, !childID.isEmpty else { return }
+        let directory = store.subagentSessions[childID]?.directory ?? session.directory
+        openedSubagent = RemoteSubagentTarget(
+            parentSessionID: parentSessionID,
+            toolID: card.id,
+            sessionID: childID,
+            fallbackTitle: card.title,
+            fallbackDetail: card.detail,
+            fallbackAgent: card.agent,
+            fallbackDirectory: directory
+        )
     }
 
     private func insertRemoteMention(_ path: String) {
