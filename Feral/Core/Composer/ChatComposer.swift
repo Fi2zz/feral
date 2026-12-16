@@ -14,6 +14,7 @@ struct ChatComposer: View {
     var placeholder = "尽管问，或做个任务…"
     let voice: VoiceInputController
     let onRemoveAttachment: (UUID) -> Void
+    var onEditAttachment: (UUID) -> Void = { _ in }
     let onPickPhotos: () -> Void
     let onPickFiles: () -> Void
     let onSend: () -> Void
@@ -626,12 +627,24 @@ struct ChatComposer: View {
     @ViewBuilder
     private func attachmentChip(_ item: PendingAttachment) -> some View {
         if let image = item.image {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 58, height: 58)
-                .clipShape(.rect(cornerRadius: 10))
-                .overlay(alignment: .topTrailing) { removeBadge(item.id) }
+            ZStack(alignment: .topTrailing) {
+                Button {
+                    onEditAttachment(item.id)
+                } label: {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 58, height: 58)
+                        .clipShape(.rect(cornerRadius: 10))
+                        .contentShape(.rect(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("编辑图片")
+                .accessibilityHint("裁剪或旋转图片")
+                .accessibilityIdentifier("composer.editImageAttachment")
+
+                removeBadge(item.id)
+            }
         } else {
             HStack(spacing: 6) {
                 Image(systemName: "doc.text")

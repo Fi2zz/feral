@@ -23,6 +23,7 @@ struct ChatComposerHost: View {
 
     @State private var draft = ""
     @State private var attachments: [PendingAttachment] = []
+    @State private var editingAttachmentID: UUID?
     @State private var isPickingPhotos = false
     @State private var isPickingFiles = false
     @StateObject private var voice = VoiceInputController()
@@ -39,6 +40,7 @@ struct ChatComposerHost: View {
             placeholder: placeholder,
             voice: voice,
             onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+            onEditAttachment: { editingAttachmentID = $0 },
             onPickPhotos: { isPickingPhotos = true },
             onPickFiles: { isPickingFiles = true },
             onSend: { send() },
@@ -59,6 +61,7 @@ struct ChatComposerHost: View {
         .photoAttachmentPicker(
             isPresented: $isPickingPhotos,
             attachments: $attachments,
+            editingAttachmentID: $editingAttachmentID,
             onError: onError
         )
         .fileImporter(

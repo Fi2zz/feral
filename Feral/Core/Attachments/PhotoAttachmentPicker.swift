@@ -7,6 +7,7 @@ import UIKit
 struct PhotoAttachmentPicker: ViewModifier {
     @Binding var isPresented: Bool
     @Binding var attachments: [PendingAttachment]
+    @Binding var editingAttachmentID: UUID?
     let onError: (String) -> Void
 
     @State private var selection: [PhotosPickerItem] = []
@@ -31,6 +32,14 @@ struct PhotoAttachmentPicker: ViewModifier {
                 }
                 editorLaunch = ImageAttachmentEditorLaunch(mode: .photos(picked))
             }
+            .onChange(of: editingAttachmentID) { _, id in
+                guard let id else { return }
+                editingAttachmentID = nil
+                guard editorLaunch == nil,
+                      let image = attachments.first(where: { $0.id == id })?.image
+                else { return }
+                editorLaunch = ImageAttachmentEditorLaunch(mode: .existing(id: id, image: image))
+            }
             .fullScreenCover(item: $editorLaunch) { launch in
                 ImageAttachmentEditorFlowView(
                     launch: launch,
@@ -49,11 +58,13 @@ extension View {
     func photoAttachmentPicker(
         isPresented: Binding<Bool>,
         attachments: Binding<[PendingAttachment]>,
+        editingAttachmentID: Binding<UUID?>,
         onError: @escaping (String) -> Void
     ) -> some View {
         modifier(PhotoAttachmentPicker(
             isPresented: isPresented,
             attachments: attachments,
+            editingAttachmentID: editingAttachmentID,
             onError: onError
         ))
     }

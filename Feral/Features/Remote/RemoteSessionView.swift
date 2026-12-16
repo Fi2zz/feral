@@ -13,6 +13,7 @@ struct RemoteSessionView: View {
     @State private var draft = ""
     @State private var delivery: RemoteDelivery = .steer
     @State private var attachments: [PendingAttachment] = []
+    @State private var editingAttachmentID: UUID?
     @State private var remoteFiles: [RemoteFileAttachment] = []
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
@@ -87,6 +88,7 @@ struct RemoteSessionView: View {
         .photoAttachmentPicker(
             isPresented: $isPickingPhotos,
             attachments: $attachments,
+            editingAttachmentID: $editingAttachmentID,
             onError: showToast
         )
         .sheet(isPresented: $isPickingRemoteFiles) {
@@ -439,6 +441,7 @@ struct RemoteSessionView: View {
         uploadTasks.removeAll()
         draft = ""
         attachments = []
+        editingAttachmentID = nil
         remoteFiles = []
         previewFile = nil
         previewText = nil
@@ -600,6 +603,7 @@ struct RemoteSessionView: View {
             imagesAllowed: true,
             voice: voice,
             onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+            onEditAttachment: { editingAttachmentID = $0 },
             onPickPhotos: { isPickingPhotos = true },
             onPickFiles: {},
             onSend: { send(nil) },
