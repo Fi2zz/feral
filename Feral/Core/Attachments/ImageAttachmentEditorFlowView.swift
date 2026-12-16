@@ -24,12 +24,12 @@ struct ImageAttachmentEditorFlowView: View {
     let launch: ImageAttachmentEditorLaunch
     let onAppend: (PendingAttachment) -> Void
     let onReplace: (UUID, PendingAttachment) -> Void
-    let onError: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var queue: ImageEditorQueue<PhotosPickerItem>
     @State private var current: EditorItem?
     @State private var isLoading = false
+    @State private var notice: ImageEditorNotice
 
     private struct EditorItem: Identifiable {
         let id = UUID()
@@ -46,7 +46,7 @@ struct ImageAttachmentEditorFlowView: View {
         self.launch = launch
         self.onAppend = onAppend
         self.onReplace = onReplace
-        self.onError = onError
+        _notice = State(initialValue: ImageEditorNotice(onError: onError))
         switch launch.mode {
         case .photos(let items):
             _queue = State(initialValue: ImageEditorQueue(items))
@@ -71,7 +71,7 @@ struct ImageAttachmentEditorFlowView: View {
                     .onCrop { finish($0.croppedImage) }
                     .onCancel { skipCurrent() }
                     .onCropFailed { _ in
-                        onError("图片裁剪失败。")
+                        notice.show("图片裁剪失败。")
                         skipCurrent()
                     }
                     .id(current.id)
@@ -85,8 +85,29 @@ struct ImageAttachmentEditorFlowView: View {
                     .tint(.white)
             }
         }
+        .overlay(alignment: .top) {
+            if let message = notice.message {
+                Text(message)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.red.opacity(0.92), in: .capsule)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("imageEditor.error")
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: notice.message)
         .task(id: current?.id) {
             await loadCurrentPhotoIfNeeded()
+        }
+        .task(id: notice.message) {
+            guard notice.message != nil else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            notice.dismiss()
         }
     }
 
@@ -106,7 +127,7 @@ struct ImageAttachmentEditorFlowView: View {
                 return
             }
             isLoading = false
-            onError(ImageLoader.LoadError.invalidImage.localizedDescription)
+            notice.show(ImageLoader.LoadError.invalidImage.localizedDescription)
             queue.advance()
         }
         dismiss()
@@ -125,7 +146,7 @@ struct ImageAttachmentEditorFlowView: View {
                 onReplace(id, attachment)
             }
         } catch {
-            onError(error.localizedDescription)
+            notice.show(error.localizedDescription)
         }
         advanceOrDismiss()
     }

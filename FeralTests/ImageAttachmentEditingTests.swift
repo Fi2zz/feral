@@ -75,3 +75,21 @@ struct ImageLoaderCapacityTests {
         #expect(ImageLoader.remainingSlots(existingImageCount: 6) == 0)
     }
 }
+
+@MainActor
+@Suite("图片编辑错误提示")
+struct ImageEditorNoticeTests {
+    @Test("编辑中失败会记录在编辑器内提示，并转发给宿主")
+    func showsInlineErrorAndForwards() {
+        var forwarded: [String] = []
+        let notice = ImageEditorNotice(onError: { forwarded.append($0) })
+        #expect(notice.message == nil)
+
+        notice.show("这张图片读不出来。")
+        #expect(notice.message == "这张图片读不出来。")
+        #expect(forwarded == ["这张图片读不出来。"])
+
+        notice.dismiss()
+        #expect(notice.message == nil)
+    }
+}
