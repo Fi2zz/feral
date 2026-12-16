@@ -1,5 +1,11 @@
 import Foundation
 
+struct OpenCodeUsageForecast: Equatable, Sendable {
+    let percent: Int
+    let fraction: Double
+    let resetsAt: Date
+}
+
 /// OpenCode Go 订阅额度。接口只给百分比，美元换算不在客户端做。
 struct OpenCodeUsage: Decodable, Equatable, Sendable {
     struct Window: Decodable, Equatable, Sendable {
@@ -62,6 +68,41 @@ struct OpenCodeUsage: Decodable, Equatable, Sendable {
 
     static func date(from string: String) -> Date? {
         fractionalFormatter.date(from: string) ?? plainFormatter.date(from: string)
+    }
+}
+
+extension OpenCodeUsage {
+    private static let forecastCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }()
+
+    func monthlyForecast(at now: Date) -> OpenCodeUsageForecast? {
+        guard let monthly else { return nil }
+        return Self.monthlyForecast(percent: monthly.percent, resetsAt: monthly.resetsAt, now: now)
+    }
+
+    static func monthlyForecast(
+        percent: Double,
+        resetsAt: Date?,
+        now: Date
+    ) -> OpenCodeUsageForecast? {
+        guard let resetsAt,
+              let start = forecastCalendar.date(byAdding: .month, value: -1, to: resetsAt) else {
+            return nil
+        }
+        let total = resetsAt.timeIntervalSince(start)
+        let elapsed = now.timeIntervalSince(start)
+        guard total > 0, elapsed >= 86_400, elapsed < total else { return nil }
+
+        let projected = max(0, percent) / (elapsed / total)
+        guard projected.isFinite, projected < Double(Int.max / 2) else { return nil }
+        return OpenCodeUsageForecast(
+            percent: Int(projected.rounded()),
+            fraction: min(max(projected / 100, 0), 1),
+            resetsAt: resetsAt
+        )
     }
 }
 

@@ -98,6 +98,10 @@ private func decodeUsage(_ body: String = fullUsageBody) throws -> OpenCodeUsage
     try JSONDecoder().decode(UsagePayload.self, from: Data(body.utf8)).usage
 }
 
+private func usageDate(_ raw: String) -> Date {
+    OpenCodeUsage.date(from: raw)!
+}
+
 private func queryItems(from url: URL?) -> [String: String] {
     guard let url,
           let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
@@ -538,5 +542,82 @@ struct OpenCodeUsageTests {
         )
 
         #expect(try await source.loadSubscriptionUsage() == .unavailable)
+    }
+
+    @Test("周期过半时 16% 预计期末 32%")
+    func monthlyForecastProjectsMidCycle() {
+        let resetsAt = usageDate("2026-05-01T00:00:00Z")
+        let now = usageDate("2026-04-16T00:00:00Z")
+
+        let forecast = OpenCodeUsage.monthlyForecast(percent: 16, resetsAt: resetsAt, now: now)
+
+        #expect(forecast?.percent == 32)
+        #expect(abs((forecast?.fraction ?? 0) - 0.32) < 0.0001)
+        #expect(forecast?.resetsAt == resetsAt)
+    }
+
+    @Test("零用量预计期末为零")
+    func monthlyForecastProjectsZeroUsage() {
+        let forecast = OpenCodeUsage.monthlyForecast(
+            percent: 0,
+            resetsAt: usageDate("2026-05-01T00:00:00Z"),
+            now: usageDate("2026-04-16T00:00:00Z")
+        )
+
+        #expect(forecast?.percent == 0)
+        #expect(forecast?.fraction == 0)
+    }
+
+    @Test("预计超过 100% 时保留实际值，进度比例裁剪到 1")
+    func monthlyForecastKeepsOverrunPercent() {
+        let forecast = OpenCodeUsage.monthlyForecast(
+            percent: 70,
+            resetsAt: usageDate("2026-05-01T00:00:00Z"),
+            now: usageDate("2026-04-16T00:00:00Z")
+        )
+
+        #expect(forecast?.percent == 140)
+        #expect(forecast?.fraction == 1)
+    }
+
+    @Test("缺重置时间、已过期或未开始时不出预测")
+    func monthlyForecastRequiresActiveWindow() {
+        let reset = usageDate("2026-05-01T00:00:00Z")
+
+        #expect(OpenCodeUsage.monthlyForecast(percent: 16, resetsAt: nil, now: usageDate("2026-04-16T00:00:00Z")) == nil)
+        #expect(OpenCodeUsage.monthlyForecast(percent: 16, resetsAt: reset, now: reset) == nil)
+        #expect(OpenCodeUsage.monthlyForecast(percent: 16, resetsAt: reset, now: usageDate("2026-03-31T00:00:00Z")) == nil)
+    }
+
+    @Test("周期开始不足 1 天不出预测")
+    func monthlyForecastWaitsOneDay() {
+        let reset = usageDate("2026-05-01T00:00:00Z")
+
+        #expect(OpenCodeUsage.monthlyForecast(percent: 1, resetsAt: reset, now: usageDate("2026-04-01T23:59:59Z")) == nil)
+        #expect(OpenCodeUsage.monthlyForecast(percent: 1, resetsAt: reset, now: usageDate("2026-04-02T00:00:00Z"))?.percent == 30)
+    }
+
+    @Test("月度起点按 UTC 自然月回退并收敛月末")
+    func monthlyForecastClampsMonthEnd() {
+        let forecast2026 = OpenCodeUsage.monthlyForecast(
+            percent: 16,
+            resetsAt: usageDate("2026-03-31T00:00:00Z"),
+            now: usageDate("2026-03-15T12:00:00Z")
+        )
+        #expect(forecast2026?.percent == 32)
+
+        let forecast2024 = OpenCodeUsage.monthlyForecast(
+            percent: 16,
+            resetsAt: usageDate("2024-03-31T00:00:00Z"),
+            now: usageDate("2024-03-15T12:00:00Z")
+        )
+        #expect(forecast2024?.percent == 32)
+    }
+
+    @Test("没有 monthly 时不出预测")
+    func monthlyForecastRequiresMonthlyWindow() throws {
+        let usage = try decodeUsage(#"{"usage":{"rolling":{"status":"ok","percent":1}}}"#)
+
+        #expect(usage.monthlyForecast(at: usageDate("2026-04-16T00:00:00Z")) == nil)
     }
 }
