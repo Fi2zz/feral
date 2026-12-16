@@ -112,6 +112,10 @@ struct RemoteSubagentStoreTests {
         let store = makeStore(api)
         await store.connect()
         await store.select("root")
+        await waitUntil {
+            let keys: Set<String> = ["c1", "c2", "g1", "c-meta"]
+            return Set(store.subagentSessions.keys) == keys
+        }
 
         #expect(store.phase == .connected)
         #expect(store.sendError == nil)
@@ -124,7 +128,11 @@ struct RemoteSubagentStoreTests {
         api.childSessionsHandler = { _, _ in throw RemoteError("offline") }
         api.sessionHandler = { _, _ in throw RemoteError("offline") }
         let sessionCallsBefore = api.sessionCalls.count
+        let rootCallsBefore = api.childSessionsCalls.filter { $0 == "root" }.count
         await store.refresh()
+        await waitUntil {
+            api.childSessionsCalls.filter { $0 == "root" }.count > rootCallsBefore
+        }
         #expect(await store.rootSessionID(for: "g1") == "root")
         #expect(api.sessionCalls.count == sessionCallsBefore)
     }
@@ -139,9 +147,11 @@ struct RemoteSubagentStoreTests {
         api.sessionsHandler = { _ in
             [self.session("root", title: "Root"), self.session("other", title: "Other")]
         }
+        var staleCompleted = false
         api.childSessionsHandler = { _, parent in
             if parent == "root" {
                 try? await Task.sleep(for: .milliseconds(80))
+                staleCompleted = true
                 return [self.session("stale", title: "Stale", parentID: "root")]
             }
             return []
@@ -153,6 +163,7 @@ struct RemoteSubagentStoreTests {
         await waitUntil { api.childSessionsCalls.contains("root") }
         await store.select("other")
         await first.value
+        await waitUntil { staleCompleted }
 
         #expect(store.selectedSessionID == "other")
         #expect(store.subagentSessions.isEmpty)
@@ -197,6 +208,7 @@ struct RemoteSubagentStoreTests {
         let store = makeStore(api)
         await store.connect()
         await store.select("root")
+        await waitUntil { store.subagentSessions["c1"] != nil }
         await store.openSubagent("c1")
 
         #expect(store.subagentTranscripts["c1"]?.isLoaded == true)
@@ -243,7 +255,9 @@ struct RemoteSubagentStoreTests {
         api.messagesHandler = { _, sessionID, _ in
             if sessionID == "c1" {
                 return RemoteMessagesPage(messages: [
-                    RemoteMessage(id: "m1", role: .assistant, text: "子代理内容")
+                    RemoteMessage(id: "m1", role: .assistant, text: "子代理内容", tools: [
+                        self.taskTool("t1", agent: "explore")
+                    ])
                 ])
             }
             if sessionID == "root" {
@@ -259,6 +273,7 @@ struct RemoteSubagentStoreTests {
             switch id {
             case "c1": return self.session("c1", title: "Explore", parentID: "root")
             case "g1": return self.session("g1", title: "Nested", parentID: "c1")
+            case "late-grand": return self.session("late-grand", title: "Late", parentID: "c1")
             default: throw RemoteError("missing")
             }
         }
@@ -266,6 +281,7 @@ struct RemoteSubagentStoreTests {
         let store = makeStore(api)
         await store.connect()
         await store.select("root")
+        await waitUntil { store.subagentSessions["c1"] != nil }
         await store.openSubagent("c1")
         #expect(store.pendingPermissions.map(\.id) == ["p1"])
         #expect(store.subagentTranscripts["c1"]?.messages.map(\.id) == ["m1"])
@@ -286,7 +302,15 @@ struct RemoteSubagentStoreTests {
 
         let fetches = api.messagesCalls.filter { $0 == "c1" }.count
         store.handle(.textDelta(sessionID: "c1", messageID: "m1", ordinal: 0, delta: "不应写入"))
+        store.handle(.tool(
+            sessionID: "c1", messageID: "m1", toolID: "t1", name: "task",
+            status: .running, output: nil, input: nil,
+            subagent: RemoteSubagentToolInfo(sessionID: "late-grand", agent: "explore", description: "不应")
+        ))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(store.subagentSessions["late-grand"] == nil)
         #expect(store.subagentTranscripts["c1"]?.messages.first?.text == "子代理内容")
+        #expect(store.subagentTranscripts["c1"]?.messages.first?.tools.first?.subagentSessionID == nil)
         store.handle(.executionEnded(sessionID: "c1"))
         await store.openSubagent("c1")
         try? await Task.sleep(for: .milliseconds(20))
@@ -317,6 +341,7 @@ struct RemoteSubagentStoreTests {
         let store = makeStore(api)
         await store.connect()
         await store.select("root")
+        await waitUntil { store.subagentSessions["c1"] != nil }
         await store.openSubagent("c1")
         #expect(store.subagentTranscripts["c1"]?.error == "会话读取失败")
         #expect(store.subagentTranscripts["c1"]?.isLoaded == false)
@@ -376,6 +401,7 @@ struct RemoteSubagentStoreTests {
         let store = makeStore(api)
         await store.connect()
         await store.select("root")
+        await waitUntil { store.subagentSessions["c1"] != nil }
         await store.openSubagent("c1")
         await store.loadRemoteImage(sessionID: "c1", messageID: "u1", imageID: "img")
 
@@ -425,8 +451,44 @@ struct RemoteSubagentStoreTests {
         let store = makeStore(api)
         await store.connect()
         await store.select("root")
+        await waitUntil { store.subagentSessions["g1"] != nil }
 
         #expect(store.subagentBarSummary == RemoteSubagentBarSummary(active: 3, waiting: 0))
+    }
+
+    @Test("同一工具多次事件合并时保留 agent 与 description")
+    func mergesSubagentToolEvents() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, _ in [] }
+        api.sessionHandler = { _, id in
+            self.session(id, title: "Child", parentID: "root")
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+
+        store.handle(.tool(
+            sessionID: "root", messageID: "root-message", toolID: "t1", name: "task",
+            status: .running, output: nil, input: nil,
+            subagent: RemoteSubagentToolInfo(sessionID: nil, agent: "explore", description: "查登录")
+        ))
+        store.handle(.tool(
+            sessionID: "root", messageID: "root-message", toolID: "t1", name: nil,
+            status: .running, output: nil, input: nil,
+            subagent: RemoteSubagentToolInfo(sessionID: "child", agent: nil, description: nil)
+        ))
+        store.handle(.tool(
+            sessionID: "root", messageID: "root-message", toolID: "t1", name: nil,
+            status: .succeeded, output: "done", input: nil,
+            subagent: RemoteSubagentToolInfo(sessionID: "child", agent: nil, description: nil)
+        ))
+
+        let tool = store.messages.first?.tools.first
+        #expect(tool?.subagentSessionID == "child")
+        #expect(tool?.subagentAgent == "explore")
+        #expect(tool?.subagentDescription == "查登录")
+        #expect(tool?.status == .succeeded)
     }
 
     @Test("转录加载中再次重拉会排队取到最新页")
@@ -471,6 +533,128 @@ struct RemoteSubagentStoreTests {
         #expect(api.messagesCalls.filter { $0 == "c1" }.count >= 2)
         #expect(store.subagentTranscripts["c1"]?.messages.first?.text == "新")
         #expect(store.subagentTranscripts["c1"]?.isLoading == false)
+    }
+
+    @Test("根会话刷新不会丢弃进行中的子代理转录加载")
+    func refreshDuringTranscriptLoadKeepsResult() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, parent in
+            parent == "root" ? [self.session("c1", title: "Explore", parentID: "root")] : []
+        }
+        var childFetchStarted = false
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "c1" {
+                childFetchStarted = true
+                try? await Task.sleep(for: .milliseconds(80))
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "m1", role: .assistant, text: "内容")
+                ])
+            }
+            return RemoteMessagesPage(messages: [])
+        }
+        api.sessionHandler = { _, id in
+            self.session(id, title: id, parentID: id == "c1" ? "root" : nil)
+        }
+
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+        await waitUntil { store.subagentSessions["c1"] != nil }
+        let opening = Task { await store.openSubagent("c1") }
+        await waitUntil { childFetchStarted }
+        await store.refresh()
+        await opening.value
+        await waitUntil { store.subagentTranscripts["c1"]?.isLoaded == true }
+
+        #expect(store.subagentTranscripts["c1"]?.isLoaded == true)
+        #expect(store.subagentTranscripts["c1"]?.messages.first?.text == "内容")
+        #expect(store.subagentTranscripts["c1"]?.isLoading == false)
+    }
+
+    @Test("根会话刷新不会丢弃进行中的子代理元数据加载")
+    func refreshDuringMetadataLoadKeepsMetadata() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, _ in [] }
+        api.sessionHandler = { _, id in
+            if id == "late" {
+                try? await Task.sleep(for: .milliseconds(60))
+                return self.session("late", title: "Late", parentID: "root")
+            }
+            throw RemoteError("missing")
+        }
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "late" {
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "m1", role: .assistant, text: "内容")
+                ])
+            }
+            return RemoteMessagesPage(messages: [])
+        }
+
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+        let opening = Task { await store.openSubagent("late") }
+        await waitUntil { api.sessionCalls.contains("late") }
+        await store.refresh()
+        await opening.value
+
+        #expect(store.subagentSessions["late"]?.title == "Late")
+        #expect(store.subagentTranscripts["late"]?.isLoaded == true)
+        #expect(store.subagentTranscripts["late"]?.messages.first?.text == "内容")
+    }
+
+    @Test("选中会话不等待子代理家族发现")
+    func selectDoesNotWaitForFamilyDiscovery() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, parent in
+            if parent == "root" {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            return []
+        }
+        let store = makeStore(api)
+        await store.connect()
+        let started = ContinuousClock.now
+        await store.select("root")
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .milliseconds(150))
+    }
+
+    @Test("删除后迟到的元数据与发现结果不会复活子代理")
+    func deletionBlocksLateMetadataAndDiscovery() async {
+        let api = FakeRemoteAPI()
+        configureBase(api)
+        api.childSessionsHandler = { _, parent in
+            if parent == "root" {
+                try? await Task.sleep(for: .milliseconds(60))
+                return [self.session("ghost", title: "Ghost", parentID: "root")]
+            }
+            return []
+        }
+        api.sessionHandler = { _, id in
+            if id == "late" {
+                try? await Task.sleep(for: .milliseconds(80))
+                return self.session("late", title: "Late", parentID: "root")
+            }
+            throw RemoteError("missing")
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+        await waitUntil { api.childSessionsCalls.contains("root") }
+
+        store.handle(.sessionCreated(sessionID: "late", parentID: "root"))
+        await waitUntil { api.sessionCalls.contains("late") }
+        store.handle(.sessionDeleted(sessionID: "ghost"))
+        store.handle(.sessionDeleted(sessionID: "late"))
+        try? await Task.sleep(for: .milliseconds(160))
+
+        #expect(store.subagentSessions["ghost"] == nil)
+        #expect(store.subagentSessions["late"] == nil)
     }
 
     @Test("子代理元数据加载中删除会话不会复活也不拉消息")

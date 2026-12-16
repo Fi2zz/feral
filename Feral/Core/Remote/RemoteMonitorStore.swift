@@ -89,6 +89,9 @@ final class RemoteMonitorStore {
     private var isVisible = true
     private var parentIDs: [String: String?] = [:]
     private var subagentFamilyGeneration = 0
+    private var subagentRefreshToken = 0
+    private var deletedSubagentIDs: Set<String> = []
+    private var subagentDiscoveryTask: Task<Void, Never>?
     private var loadingSubagentMetadata: Set<String> = []
     private var loadingSubagentTranscripts: Set<String> = []
     private var pendingSubagentReloads: Set<String> = []
@@ -299,6 +302,8 @@ final class RemoteMonitorStore {
         eventTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        subagentDiscoveryTask?.cancel()
+        subagentDiscoveryTask = nil
         cancelDetailLoading()
         phase = .idle
         activeSessionIDs = []
@@ -1048,6 +1053,12 @@ final class RemoteMonitorStore {
 
     func openSubagent(_ sessionID: String) async {
         guard capabilities.subagentSessions else { return }
+        if deletedSubagentIDs.contains(sessionID) {
+            if subagentTranscripts[sessionID] == nil {
+                subagentTranscripts[sessionID] = RemoteSubagentTranscript(isUnavailable: true)
+            }
+            return
+        }
         if subagentTranscripts[sessionID]?.isUnavailable == true { return }
         let root = selectedSessionID
         // 先建转录占位：元数据请求/分页加载期间到来的 SSE 事件才不会丢。
@@ -1067,6 +1078,7 @@ final class RemoteMonitorStore {
 
     func reloadSubagentTranscript(_ sessionID: String) async {
         guard capabilities.subagentSessions,
+              !deletedSubagentIDs.contains(sessionID),
               let transcript = subagentTranscripts[sessionID],
               !transcript.isUnavailable
         else { return }
@@ -1156,25 +1168,43 @@ final class RemoteMonitorStore {
 
     private func clearSubagentFamily() {
         subagentFamilyGeneration += 1
+        subagentRefreshToken += 1
+        subagentDiscoveryTask?.cancel()
+        subagentDiscoveryTask = nil
         subagentSessions = [:]
         subagentTranscripts = [:]
+        deletedSubagentIDs.removeAll()
         loadingSubagentMetadata.removeAll()
         loadingSubagentTranscripts.removeAll()
         pendingSubagentReloads.removeAll()
         subagentError = nil
     }
 
+    private func scheduleSubagentFamilyRefresh(for rootID: String) {
+        guard capabilities.subagentSessions, phase == .connected,
+              selectedSessionID == rootID
+        else { return }
+        subagentDiscoveryTask?.cancel()
+        subagentDiscoveryTask = Task { [weak self] in
+            await self?.refreshSubagentFamily(for: rootID)
+        }
+    }
+
     private func refreshSubagentFamily(for rootID: String) async {
         guard capabilities.subagentSessions, phase == .connected,
               selectedSessionID == rootID
         else { return }
-        subagentFamilyGeneration += 1
+        subagentRefreshToken += 1
+        let refreshToken = subagentRefreshToken
         let familyGen = subagentFamilyGeneration
         let connectionGen = generation
+        let maxChildSessions = 100
+        let maxRequests = 100
 
         var toolChildren: [String: String] = [:]
         for tool in messages.flatMap(\.tools) where tool.isSubagentCall {
-            if let childID = nonEmptyString(tool.subagentSessionID) {
+            if let childID = nonEmptyString(tool.subagentSessionID),
+               !deletedSubagentIDs.contains(childID) {
                 toolChildren[childID] = rootID
             }
         }
@@ -1187,30 +1217,43 @@ final class RemoteMonitorStore {
         var collected: [String: RemoteSession] = [:]
         var discoveredParents: [String: String] = [:]
         var cursor = 0
+        var requests = 0
 
-        while cursor < initialQueue.count, collected.count < 100 {
+        while cursor < initialQueue.count,
+              collected.count < maxChildSessions,
+              requests < maxRequests {
+            if Task.isCancelled { return }
             guard familyGen == subagentFamilyGeneration,
+                  refreshToken == subagentRefreshToken,
                   selectedSessionID == rootID,
                   connectionGen == generation
             else { return }
             let parent = initialQueue[cursor]
             cursor += 1
-            guard expanded.insert(parent).inserted else { continue }
+            guard !deletedSubagentIDs.contains(parent),
+                  expanded.insert(parent).inserted
+            else { continue }
+            requests += 1
             let children: [RemoteSession]
             do {
                 children = try await api.childSessions(server: server, parentID: parent)
             } catch {
+                if Task.isCancelled || Self.isCancellation(error) { return }
                 // 单个子列表失败静默跳过，不影响其他节点。
                 continue
             }
+            if Task.isCancelled { return }
             guard familyGen == subagentFamilyGeneration,
+                  refreshToken == subagentRefreshToken,
                   selectedSessionID == rootID,
-                  connectionGen == generation
+                  connectionGen == generation,
+                  !deletedSubagentIDs.contains(parent)
             else { return }
             for child in children {
-                if collected.count >= 100 { break }
+                if collected.count >= maxChildSessions { break }
                 guard child.id != rootID,
                       child.id != parent,
+                      !deletedSubagentIDs.contains(child.id),
                       seenSessions.insert(child.id).inserted
                 else { continue }
                 collected[child.id] = child
@@ -1219,29 +1262,35 @@ final class RemoteMonitorStore {
             }
         }
         guard familyGen == subagentFamilyGeneration,
+              refreshToken == subagentRefreshToken,
               selectedSessionID == rootID,
               connectionGen == generation
         else { return }
 
-        for (id, session) in collected {
+        for (id, session) in collected where !deletedSubagentIDs.contains(id) {
             subagentSessions[id] = session
         }
-        for (id, parent) in discoveredParents {
+        for (id, parent) in discoveredParents where !deletedSubagentIDs.contains(id) {
             parentIDs[id] = parent
         }
-        for (id, parent) in toolChildren where parentID(of: id) == nil {
+        for (id, parent) in toolChildren
+            where !deletedSubagentIDs.contains(id) && parentID(of: id) == nil {
             parentIDs[id] = parent
         }
         var ensured = 0
-        for childID in toolChildren.keys.sorted() where subagentSessions[childID] == nil {
-            if collected.count + ensured >= 100 { break }
+        for childID in toolChildren.keys.sorted()
+            where !deletedSubagentIDs.contains(childID) && subagentSessions[childID] == nil {
+            if collected.count + ensured >= maxChildSessions { break }
             ensured += 1
             await ensureSubagentSession(id: childID, parentID: rootID)
         }
     }
 
     private func ensureSubagentSession(id: String, parentID: String) async {
-        guard capabilities.subagentSessions, subagentSessions[id] == nil else { return }
+        guard capabilities.subagentSessions,
+              !deletedSubagentIDs.contains(id),
+              subagentSessions[id] == nil
+        else { return }
         guard loadingSubagentMetadata.insert(id).inserted else { return }
         defer { loadingSubagentMetadata.remove(id) }
 
@@ -1253,6 +1302,7 @@ final class RemoteMonitorStore {
             guard familyGen == subagentFamilyGeneration,
                   selectedSessionID == root,
                   connectionGen == generation,
+                  !deletedSubagentIDs.contains(id),
                   subagentTranscripts[id]?.isUnavailable != true
             else { return }
             subagentSessions[id] = session
@@ -1269,7 +1319,9 @@ final class RemoteMonitorStore {
     ) {
         guard capabilities.subagentSessions,
               let childID = nonEmptyString(info.sessionID),
-              childID != parentSessionID
+              childID != parentSessionID,
+              !deletedSubagentIDs.contains(childID),
+              !deletedSubagentIDs.contains(parentSessionID)
         else { return }
         if let parent = nonEmptyString(parentSessionID), parentID(of: childID) == nil {
             parentIDs[childID] = parent
@@ -1440,6 +1492,7 @@ final class RemoteMonitorStore {
                     registerSubagentEvent(subagent, parentSessionID: sessionID)
                 }
             } else {
+                guard subagentTranscripts[sessionID]?.isUnavailable != true else { return }
                 updateSubagentMessage(sessionID: sessionID, messageID: messageID) { message in
                     Self.applyToolEvent(
                         to: &message, toolID: toolID, name: name, status: status,
@@ -1488,18 +1541,21 @@ final class RemoteMonitorStore {
                 pendingPermissions.removeAll { tree.contains($0.sessionID) }
                 pendingForms.removeAll { tree.contains($0.sessionID) }
                 clearSubagentFamily()
-            } else if isSubagentDeletion {
-                for id in tree {
-                    subagentSessions.removeValue(forKey: id)
-                    if var transcript = subagentTranscripts[id] {
-                        transcript.isUnavailable = true
-                        transcript.isLoading = false
-                        transcript.error = nil
-                        subagentTranscripts[id] = transcript
+            } else {
+                deletedSubagentIDs.formUnion(tree)
+                if isSubagentDeletion {
+                    for id in tree {
+                        subagentSessions.removeValue(forKey: id)
+                        if var transcript = subagentTranscripts[id] {
+                            transcript.isUnavailable = true
+                            transcript.isLoading = false
+                            transcript.error = nil
+                            subagentTranscripts[id] = transcript
+                        }
                     }
+                    pendingPermissions.removeAll { tree.contains($0.sessionID) }
+                    pendingForms.removeAll { tree.contains($0.sessionID) }
                 }
-                pendingPermissions.removeAll { tree.contains($0.sessionID) }
-                pendingForms.removeAll { tree.contains($0.sessionID) }
             }
         case let .sessionArchived(sessionID):
             sessions.removeAll { $0.id == sessionID }
@@ -1516,6 +1572,8 @@ final class RemoteMonitorStore {
             }
             guard capabilities.subagentSessions,
                   sessionID != parentID,
+                  !deletedSubagentIDs.contains(sessionID),
+                  !deletedSubagentIDs.contains(parentID),
                   let root = selectedSessionID,
                   isDescendant(parentID, of: root)
             else { return }
@@ -1692,7 +1750,7 @@ final class RemoteMonitorStore {
         else { return }
         await refreshInbox(sessionID, generation: generation)
         await refreshPending(generation: generation)
-        await refreshSubagentFamily(for: sessionID)
+        scheduleSubagentFamilyRefresh(for: sessionID)
     }
 
     /// 最新一页是权威的；已经手动加载的更早消息保留在前面。
