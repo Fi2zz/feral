@@ -19,9 +19,11 @@ struct RemoteSubagentCacheTests {
                 RemoteTool(
                     id: "t1", name: "task", status: .succeeded,
                     input: nil, output: "ok",
+                    files: ["out/a.pdf"],
                     subagentSessionID: "child",
                     subagentAgent: "explore",
-                    subagentDescription: "查登录流程"
+                    subagentDescription: "查登录流程",
+                    changedFiles: ["out/a.pdf"]
                 )
             ]
         )
@@ -33,6 +35,7 @@ struct RemoteSubagentCacheTests {
         #expect(tool.subagentSessionID == "child")
         #expect(tool.subagentAgent == "explore")
         #expect(tool.subagentDescription == "查登录流程")
+        #expect(tool.changedFiles == ["out/a.pdf"])
         #expect(tool.isSubagentCall)
     }
 
@@ -54,5 +57,6 @@ struct RemoteSubagentCacheTests {
         #expect(tool.subagentSessionID == nil)
         #expect(tool.subagentAgent == nil)
         #expect(tool.subagentDescription == nil)
+        #expect(tool.changedFiles.isEmpty)
     }
 }

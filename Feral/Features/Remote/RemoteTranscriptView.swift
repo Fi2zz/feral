@@ -20,6 +20,11 @@ struct RemoteTranscriptView: View {
     var supportsSubagentSessions = false
     var subagentCards: (RemoteTurn) -> [RemoteSubagentCardModel] = { _ in [] }
     var onOpenSubagent: (RemoteSubagentCardModel) -> Void = { _ in }
+    /// 已结束轮次产出的文档卡片；默认为空（子代理 sheet 不展示）。
+    var turnDocuments: (RemoteTurn) -> [RemoteDocumentFile] = { _ in [] }
+    var onLoadTurnDocuments: (RemoteTurn) -> Void = { _ in }
+    var onOpenDocument: (RemoteDocumentFile) -> Void = { _ in }
+    var onOpenAllFiles: () -> Void = {}
 
     @State private var previewImage: RemoteImage?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
@@ -207,9 +212,10 @@ struct RemoteTranscriptView: View {
         }
     }
 
-    /// 一整轮回答：子代理卡片 + 一行活动摘要 + 正文；摘要点开进底部 sheet，消息流不位移。
+    /// 一整轮回答：子代理卡片 + 一行活动摘要 + 正文 + 产出文档；摘要点开进底部 sheet，消息流不位移。
     private func turnRow(_ turn: RemoteTurn) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let documents = turn.isFinished ? turnDocuments(turn) : []
+        return VStack(alignment: .leading, spacing: 10) {
             if supportsSubagentSessions {
                 let cards = subagentCards(turn)
                 ForEach(cards) { card in
@@ -243,6 +249,14 @@ struct RemoteTranscriptView: View {
                 }
             }
 
+            if !documents.isEmpty {
+                RemoteTurnDocumentsView(
+                    documents: documents,
+                    onPreview: onOpenDocument,
+                    onOpenAllFiles: onOpenAllFiles
+                )
+            }
+
             // 一轮结束后才显示这一行模型信息。
             if turn.isFinished, let label = turnLabel(turn) {
                 Text(label)
@@ -252,6 +266,11 @@ struct RemoteTranscriptView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: "\(turn.id)|\(turn.isFinished)") {
+            if turn.isFinished {
+                onLoadTurnDocuments(turn)
+            }
+        }
     }
 
     private func linkCard(_ url: URL) -> some View {

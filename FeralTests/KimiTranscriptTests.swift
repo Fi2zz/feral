@@ -90,8 +90,27 @@ struct KimiTranscriptTests {
         let turn = try JSONDecoder().decode(KimiTurnDTO.self, from: Data(json.utf8))
         let tool = try #require(KimiMapping.messages(turn: turn, sessionID: "s1").first?.tools.first)
         #expect(tool.files == ["src/A.swift"])
+        #expect(tool.changedFiles == ["src/A.swift"])
         #expect(tool.diff?.contains("-old") == true)
         #expect(tool.diff?.contains("+new") == true)
+    }
+
+    @Test("只读文件保留展示路径，但不算本轮产出")
+    func mapsReadOnlyFile() throws {
+        let json = #"""
+        {"turn_id":"t5","ordinal":7,"kind":"agent","status":"ended","outcome":"completed",
+         "items":[
+          {"type":"tool_call","item_id":"tool5","step_index":0,"name":"Read",
+           "status":"ended","outcome":"completed",
+           "display":{"kind":"file_io","operation":"read","path":"docs/a.md"},
+           "input":{"path":"docs/a.md"},"output":"# A",
+           "started_at":"2026-12-09T01:00:00.000Z","ended_at":"2026-12-09T01:00:00.100Z"}
+         ]}
+        """#
+        let turn = try JSONDecoder().decode(KimiTurnDTO.self, from: Data(json.utf8))
+        let tool = try #require(KimiMapping.messages(turn: turn, sessionID: "s1").first?.tools.first)
+        #expect(tool.files == ["docs/a.md"])
+        #expect(tool.changedFiles.isEmpty)
     }
 
     @Test("对象形式的工具输出与缺失时间戳")

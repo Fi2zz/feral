@@ -111,6 +111,13 @@ extension KimiMapping {
         let output = item.output?.text ?? item.error?.text
         let diff = displayDiff(display)
         let files = [display?.path].compactMap { $0 }
+        let changedFiles: [String]
+        if let display, display.kind == "diff"
+            || (display.kind == "file_io" && isFileMutation(display.operation)) {
+            changedFiles = [display.path].compactMap { $0 }
+        } else {
+            changedFiles = []
+        }
 
         return RemoteTool(
             id: item.itemID,
@@ -119,8 +126,19 @@ extension KimiMapping {
             input: input,
             output: output,
             diff: diff,
-            files: files
+            files: files,
+            changedFiles: changedFiles
         )
+    }
+
+    private static let fileMutationOperations: Set<String> = [
+        "write", "edit", "create", "update", "append", "patch",
+        "delete", "remove", "move", "rename",
+    ]
+
+    private static func isFileMutation(_ operation: String?) -> Bool {
+        guard let operation else { return false }
+        return fileMutationOperations.contains(operation.lowercased())
     }
 
     private static func userMessage(_ item: KimiItemDTO, sessionID: String) -> RemoteMessage {

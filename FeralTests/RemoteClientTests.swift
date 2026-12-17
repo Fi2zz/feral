@@ -249,6 +249,29 @@ struct RemoteClientTests {
         #expect(byID["m3"]?.images.map(\.data) == [Data([1, 2, 3])])
     }
 
+    @Test("session diff 带 from 和 context，过滤已删除文件")
+    func sessionDiffFiles() async throws {
+        MockRemoteServer.json(#"""
+        {"data":[
+          {"file":"out/report.pdf","patch":"","additions":1,"deletions":0,"status":"added"},
+          {"file":"out/old.png","patch":"","additions":0,"deletions":1,"status":"deleted"},
+          {"file":"out/deck.pptx","status":"modified"}
+        ]}
+        """#)
+        let server = RemoteServer(name: "Mac", url: "http://192.168.1.2:4096", token: "tok")
+
+        let files = try await client().sessionDiffFiles(
+            server: server, sessionID: "s1", from: "u1"
+        )
+
+        #expect(files == ["out/report.pdf", "out/deck.pptx"])
+        let request = try #require(MockRemoteServer.lastRequest)
+        #expect(request.url?.path == "/api/session/s1/diff")
+        let query = request.url?.query ?? ""
+        #expect(query.contains("from=u1"))
+        #expect(query.contains("context=0"))
+    }
+
     @Test("URLSession 取消抛 CancellationError，不包装成网络错误")
     func cancellationIsNotNetworkError() async {
         MockRemoteServer.respond { _ in throw URLError(.cancelled) }

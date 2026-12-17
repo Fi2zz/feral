@@ -99,6 +99,16 @@ final class RemoteMonitorStore {
     private var imageCacheOrder: [String] = []
     private var loadingImageKeys: Set<String> = []
     private let imageCacheLimit = 32 * 1024 * 1024
+    private enum TurnDiffSupport {
+        case unknown
+        case supported
+        case unsupported
+    }
+
+    private var turnDiffSupport: TurnDiffSupport = .unknown
+    private var turnDiffFiles: [String: [String]] = [:]
+    private var turnDiffAttempted: Set<String> = []
+    private var turnDiffProbe: Task<Bool, Never>?
 
     init(
         server: RemoteServer,
@@ -722,12 +732,73 @@ final class RemoteMonitorStore {
 
     var supportsFileFind: Bool { api.supportsFileFind }
 
+    /// 当前轮次产出的文档：成功工具的改动路径 + 已加载的本轮 diff 文件。
+    func turnDocuments(
+        sessionID: String, directory: String, turn: RemoteTurn
+    ) -> [RemoteDocumentFile] {
+        let diffPaths = turn.userMessageID.map {
+            turnDiffFiles[Self.turnDiffKey(sessionID, $0)] ?? []
+        } ?? []
+        return RemoteTurnDocuments.documents(
+            for: turn, directory: directory, diffPaths: diffPaths
+        )
+    }
+
+    /// 按需加载一轮的 OpenCode diff 文件；失败按轮次负缓存，旧服务 404 后停用。
+    func loadTurnDiff(sessionID: String, userMessageID: String) async {
+        guard api.supportsTurnDiff, turnDiffSupport != .unsupported else { return }
+        let key = Self.turnDiffKey(sessionID, userMessageID)
+        guard turnDiffAttempted.insert(key).inserted else { return }
+
+        if let probe = turnDiffProbe {
+            guard await probe.value, turnDiffSupport != .unsupported else { return }
+            await fetchTurnDiff(sessionID: sessionID, userMessageID: userMessageID, key: key)
+            return
+        }
+        if turnDiffSupport == .supported {
+            await fetchTurnDiff(sessionID: sessionID, userMessageID: userMessageID, key: key)
+            return
+        }
+
+        let probe = Task { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.fetchTurnDiff(
+                sessionID: sessionID, userMessageID: userMessageID, key: key
+            )
+        }
+        turnDiffProbe = probe
+        _ = await probe.value
+        turnDiffProbe = nil
+    }
+
+    private func fetchTurnDiff(
+        sessionID: String, userMessageID: String, key: String
+    ) async -> Bool {
+        do {
+            turnDiffFiles[key] = try await api.sessionDiffFiles(
+                server: server, sessionID: sessionID, from: userMessageID
+            )
+            turnDiffSupport = .supported
+            return true
+        } catch let error as RemoteError where error.statusCode == 404 {
+            turnDiffSupport = .unsupported
+            return false
+        } catch {
+            // 失败时静默回退到工具路径；同一轮不再重复请求。
+            return false
+        }
+    }
+
+    private static func turnDiffKey(_ sessionID: String, _ userMessageID: String) -> String {
+        "\(sessionID)|\(userMessageID)"
+    }
+
     var supportsFileUpload: Bool {
         guard let tmp = serverInfo?.paths?.tmp else { return false }
         return !tmp.isEmpty
     }
 
-    var supportsRawDownload: Bool { api.supportsFileFind }
+    var supportsRawDownload: Bool { api.supportsRawDownload }
 
     func findFiles(directory: String, limit: Int = 5000) async throws -> [RemoteFileEntry] {
         try await api.findFiles(server: server, directory: directory, query: "", limit: limit)

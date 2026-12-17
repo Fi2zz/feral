@@ -96,6 +96,29 @@ struct RemoteTurnGroupingTests {
         #expect(!turn.isFinished)
     }
 
+    @Test("每轮记录前置用户消息 ID")
+    func recordsPromptID() {
+        let rows = RemoteTranscriptEntry.rows(from: [
+            user("u1"),
+            step("a1"),
+            step("a2"),
+            user("u2"),
+            step("a3"),
+        ])
+        guard case let .turn(first) = rows[1],
+              case let .turn(second) = rows[3] else {
+            Issue.record("第 2、4 行应当是整轮回答")
+            return
+        }
+
+        #expect(first.userMessageID == "u1")
+        #expect(second.userMessageID == "u2")
+
+        let orphanRows = RemoteTranscriptEntry.rows(from: [step("a1")])
+        guard case let .turn(orphan) = orphanRows.first else { return }
+        #expect(orphan.userMessageID == nil)
+    }
+
     @Test("整轮结束后才带模型信息")
     func finishedTurnShowsLabel() {
         let rows = RemoteTranscriptEntry.rows(from: [

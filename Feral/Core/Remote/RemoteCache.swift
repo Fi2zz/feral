@@ -53,16 +53,19 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
     var subagentSessionID: String? = nil
     var subagentAgent: String? = nil
     var subagentDescription: String? = nil
+    var changedFiles: [String] = []
 
     private enum CodingKeys: String, CodingKey {
         case id, name, status, input, output, diff, files
         case subagentSessionID, subagentAgent, subagentDescription
+        case changedFiles
     }
 
     init(
         id: String, name: String, status: String, input: String?, output: String?,
         diff: String?, files: [String], subagentSessionID: String? = nil,
-        subagentAgent: String? = nil, subagentDescription: String? = nil
+        subagentAgent: String? = nil, subagentDescription: String? = nil,
+        changedFiles: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -74,6 +77,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         self.subagentSessionID = subagentSessionID
         self.subagentAgent = subagentAgent
         self.subagentDescription = subagentDescription
+        self.changedFiles = changedFiles
     }
 
     init(from decoder: any Decoder) throws {
@@ -88,6 +92,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         subagentSessionID = try container.decodeIfPresent(String.self, forKey: .subagentSessionID)
         subagentAgent = try container.decodeIfPresent(String.self, forKey: .subagentAgent)
         subagentDescription = try container.decodeIfPresent(String.self, forKey: .subagentDescription)
+        changedFiles = try container.decodeIfPresent([String].self, forKey: .changedFiles) ?? []
     }
 }
 
@@ -114,7 +119,8 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                 input: $0.input, output: $0.output, diff: $0.diff, files: $0.files,
                 subagentSessionID: $0.subagentSessionID,
                 subagentAgent: $0.subagentAgent,
-                subagentDescription: $0.subagentDescription
+                subagentDescription: $0.subagentDescription,
+                changedFiles: $0.changedFiles
             )
         }
         files = message.files
@@ -143,7 +149,8 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                     input: $0.input, output: $0.output, diff: $0.diff, files: $0.files,
                     subagentSessionID: $0.subagentSessionID,
                     subagentAgent: $0.subagentAgent,
-                    subagentDescription: $0.subagentDescription
+                    subagentDescription: $0.subagentDescription,
+                    changedFiles: $0.changedFiles
                 )
             },
             files: files

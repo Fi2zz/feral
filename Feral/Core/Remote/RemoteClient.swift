@@ -26,6 +26,8 @@ protocol RemoteAPI: Sendable {
     func setMCPConnected(server: RemoteServer, name: String, connected: Bool) async throws
     func listDirectory(server: RemoteServer, directory: String, path: String?) async throws -> RemoteFileListing
     func readFile(server: RemoteServer, directory: String, path: String) async throws -> String
+    var supportsFileFind: Bool { get }
+    var supportsRawDownload: Bool { get }
     func findFiles(
         server: RemoteServer, directory: String, query: String, limit: Int
     ) async throws -> [RemoteFileEntry]
@@ -43,6 +45,10 @@ protocol RemoteAPI: Sendable {
     func session(server: RemoteServer, id: String) async throws -> RemoteSession
     func activeSessionIDs(server: RemoteServer) async throws -> Set<String>
     func messagesPage(server: RemoteServer, sessionID: String, cursor: String?) async throws -> RemoteMessagesPage
+    var supportsTurnDiff: Bool { get }
+    func sessionDiffFiles(
+        server: RemoteServer, sessionID: String, from userMessageID: String
+    ) async throws -> [String]
     func inbox(server: RemoteServer, sessionID: String) async throws -> [RemoteInboxItem]
     func cancelInbox(server: RemoteServer, sessionID: String, inputID: String) async throws
     func prompt(
@@ -86,6 +92,16 @@ extension RemoteAPI {
 
     /// 只有 OpenCode 提供递归文件查找；Kimi 走逐层 list。
     var supportsFileFind: Bool { false }
+
+    /// 默认跟随递归查找能力；Kimi 可单独支持原始文件读取。
+    var supportsRawDownload: Bool { supportsFileFind }
+
+    /// 只有新版 OpenCode 提供按轮次查询变更文件；旧服务 404 时由调用方静默降级。
+    var supportsTurnDiff: Bool { false }
+
+    func sessionDiffFiles(
+        server: RemoteServer, sessionID: String, from userMessageID: String
+    ) async throws -> [String] { [] }
 
     /// Kimi 不暴露子会话；默认没有子代理会话能力。
     func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession] {
@@ -585,6 +601,23 @@ nonisolated struct RemoteClient: RemoteAPI {
         return Set(payload.data.keys)
     }
 
+    var supportsTurnDiff: Bool { true }
+
+    func sessionDiffFiles(
+        server: RemoteServer, sessionID: String, from userMessageID: String
+    ) async throws -> [String] {
+        let payload: DataPayload<[SessionDiffFilePayload]> = try await getRaw(
+            "/api/session/\(sessionID)/diff", server: server,
+            query: [
+                URLQueryItem(name: "from", value: userMessageID),
+                URLQueryItem(name: "context", value: "0"),
+            ]
+        )
+        return payload.data
+            .filter { $0.status?.lowercased() != "deleted" }
+            .map(\.file)
+    }
+
     func messagesPage(
         server: RemoteServer, sessionID: String, cursor: String?
     ) async throws -> RemoteMessagesPage {
@@ -986,7 +1019,7 @@ nonisolated struct RemoteClient: RemoteAPI {
                         .joined(separator: "\n")
                     let patches = part.state?.metadata?.files ?? []
                     let diff = patches.compactMap(\.patch).first
-                    let fileNames = patches.compactMap(\.file)
+                    let fileNames = Array(Set(patches.compactMap(\.file))).sorted()
                     let toolName = part.name ?? "工具"
                     let isSubagent = ["task", "subagent"].contains(toolName.lowercased())
                     let subagentSessionID = isSubagent
@@ -1002,10 +1035,11 @@ nonisolated struct RemoteClient: RemoteAPI {
                         input: nil,
                         output: output.isEmpty ? nil : String(output.prefix(2_000)),
                         diff: diff.map { String($0.prefix(20_000)) },
-                        files: Array(Set(fileNames)).sorted(),
+                        files: fileNames,
                         subagentSessionID: subagentSessionID,
                         subagentAgent: subagentAgent,
-                        subagentDescription: subagentDescription
+                        subagentDescription: subagentDescription,
+                        changedFiles: fileNames
                     ))
                 default:
                     break
@@ -1274,6 +1308,11 @@ private struct MessagesPayload: Decodable {
 
     var data: [MessagePayload]
     var cursor: Cursor?
+}
+
+private struct SessionDiffFilePayload: Decodable {
+    var file: String
+    var status: String?
 }
 
 private struct MessagePayload: Decodable {

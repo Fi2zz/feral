@@ -88,6 +88,36 @@ struct KimiFilesTasksTests {
         #expect(query == "/repo/README.md")
     }
 
+    @Test("二进制文件读取走 fs:content 原始字节")
+    func readsBinaryFile() async throws {
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+        MockRemoteServer.respond { _ in (200, bytes) }
+
+        let data = try await client().readFileData(
+            server: testKimiServer(), directory: "/repo", path: "/repo/assets/a.png"
+        )
+
+        #expect(data == bytes)
+        let url = try #require(MockRemoteServer.lastRequest?.url)
+        #expect(url.path.hasSuffix("/api/v1/fs:content"))
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "path" })?.value
+        #expect(query == "/repo/assets/a.png")
+        #expect(client().supportsRawDownload)
+    }
+
+    @Test("读取二进制文件前拦住越界路径")
+    func rejectsOutsideBinaryPath() async {
+        do {
+            _ = try await client().readFileData(
+                server: testKimiServer(), directory: "/repo", path: "/etc/hosts"
+            )
+            Issue.record("越界不该成功")
+        } catch {
+            #expect(error.localizedDescription.contains("超出"))
+        }
+    }
+
     @Test("任务列表进 shell/job，停止发 task.stop")
     func tasks() async throws {
         let transport = FakeKimiTransport()

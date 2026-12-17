@@ -435,6 +435,8 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     var subagentSessionID: String? = nil
     var subagentAgent: String? = nil
     var subagentDescription: String? = nil
+    /// 本轮实际写入/修改的文件；只读工具不填，用于文档卡片识别。
+    var changedFiles: [String] = []
 
     var isSubagentCall: Bool {
         let name = name.lowercased()
@@ -548,6 +550,8 @@ nonisolated struct RemoteTurn: Identifiable, Equatable, Sendable {
     /// 这一轮第一条 assistant 消息的 id；后续步骤追加时保持不变。
     var id: String
     var assistants: [RemoteMessage]
+    /// 触发这一轮的用户消息 id；用于查询本轮 diff。
+    var userMessageID: String? = nil
 
     var text: String {
         assistants
@@ -609,18 +613,26 @@ nonisolated enum RemoteTranscriptEntry: Identifiable, Equatable, Sendable {
     static func rows(from messages: [RemoteMessage]) -> [RemoteTranscriptEntry] {
         var rows: [RemoteTranscriptEntry] = []
         var turn: RemoteTurn?
+        var lastUserMessageID: String?
         for message in messages {
             if message.role == .assistant {
                 if turn != nil {
                     turn?.assistants.append(message)
                 } else {
-                    turn = RemoteTurn(id: message.id, assistants: [message])
+                    turn = RemoteTurn(
+                        id: message.id,
+                        assistants: [message],
+                        userMessageID: lastUserMessageID
+                    )
                 }
                 continue
             }
             if let grouped = turn {
                 rows.append(.turn(grouped))
                 turn = nil
+            }
+            if message.role == .user {
+                lastUserMessageID = message.id
             }
             rows.append(.message(message))
         }

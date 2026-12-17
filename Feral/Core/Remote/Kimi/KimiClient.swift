@@ -25,6 +25,8 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
 
     var cursorIsNumericOrdinal: Bool { true }
 
+    var supportsRawDownload: Bool { true }
+
     func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo {
         let meta: KimiMeta = try await envelope("/api/v1/meta", origin: url)
         guard let product = meta.product,

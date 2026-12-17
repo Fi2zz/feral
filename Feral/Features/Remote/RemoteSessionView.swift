@@ -68,6 +68,27 @@ struct RemoteSessionView: View {
                         },
                         onOpenSubagent: { card in
                             openSubagent(card, parentSessionID: session.id)
+                        },
+                        turnDocuments: { turn in
+                            store.turnDocuments(
+                                sessionID: session.id,
+                                directory: session.directory,
+                                turn: turn
+                            )
+                        },
+                        onLoadTurnDocuments: { turn in
+                            guard let userMessageID = turn.userMessageID else { return }
+                            _Concurrency.Task {
+                                await store.loadTurnDiff(
+                                    sessionID: session.id, userMessageID: userMessageID
+                                )
+                            }
+                        },
+                        onOpenDocument: { document in
+                            openDocument(document)
+                        },
+                        onOpenAllFiles: {
+                            isBrowsingProjectFiles = true
                         }
                     )
                     .padding(.horizontal, 16)
@@ -127,6 +148,7 @@ struct RemoteSessionView: View {
                 RemoteFileTreeView(
                     store: store, directory: session.directory, mode: .browse
                 )
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -666,23 +688,45 @@ struct RemoteSessionView: View {
 
     private func openFile(_ file: String) {
         if !file.hasPrefix("/"), RemoteFileTree.isText(path: file) {
-            previewFile = file
-            previewContent = .loading
-            _Concurrency.Task {
-                do {
-                    previewContent = .text(try await store.readFile(
-                        directory: session.directory, path: file
-                    ))
-                } catch {
-                    previewContent = .failure(Self.message(error))
-                }
-            }
-            return
+            openTextFile(file)
+        } else {
+            openQuickLookFile(file)
         }
+    }
+
+    private func openDocument(_ document: RemoteDocumentFile) {
+        if document.prefersTextPreview {
+            openTextFile(document.path)
+        } else {
+            openQuickLookFile(document.path)
+        }
+    }
+
+    private func openTextFile(_ file: String) {
+        previewFile = file
+        previewContent = .loading
+        let readPath = Self.resolvedReadPath(
+            file, directory: session.directory, provider: store.server.provider
+        )
+        _Concurrency.Task {
+            do {
+                previewContent = .text(try await store.readFile(
+                    directory: session.directory, path: readPath
+                ))
+            } catch {
+                previewContent = .failure(Self.message(error))
+            }
+        }
+    }
+
+    private func openQuickLookFile(_ file: String) {
+        let readPath = Self.resolvedReadPath(
+            file, directory: session.directory, provider: store.server.provider
+        )
         _Concurrency.Task {
             do {
                 let data = try await store.readFileData(
-                    directory: session.directory, path: file
+                    directory: session.directory, path: readPath
                 )
                 previewTemp.cleanup()
                 let url = try previewTemp.write(
@@ -693,6 +737,16 @@ struct RemoteSessionView: View {
                 showToast(Self.message(error))
             }
         }
+    }
+
+    /// Kimi 的 fs:content 接口需要项目内绝对路径；OpenCode 保持相对路径。
+    static func resolvedReadPath(
+        _ file: String, directory: String, provider: RemoteProvider
+    ) -> String {
+        guard !file.hasPrefix("/"), provider == .kimiCode else {
+            return file
+        }
+        return (directory as NSString).appendingPathComponent(file)
     }
 
     private func openSubagent(_ card: RemoteSubagentCardModel, parentSessionID: String) {

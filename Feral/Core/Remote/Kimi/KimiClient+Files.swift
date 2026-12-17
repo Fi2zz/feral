@@ -22,19 +22,27 @@ extension KimiClient {
     }
 
     func readFile(server: RemoteServer, directory: String, path: String) async throws -> String {
-        let root = URL(fileURLWithPath: directory).standardizedFileURL.path
-        let file = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard file == root || file.hasPrefix(root + "/") else {
-            throw RemoteError("这个文件超出项目目录。")
-        }
-        let data = try await raw(
-            "/api/v1/fs:content",
-            query: [URLQueryItem(name: "path", value: file)]
+        let data = try await readFileData(
+            server: server, directory: directory, path: path
         )
         guard let text = String(data: data, encoding: .utf8) else {
             throw RemoteError("这个文件不是文本。")
         }
         return text
+    }
+
+    func readFileData(
+        server: RemoteServer, directory: String, path: String
+    ) async throws -> Data {
+        let root = URL(fileURLWithPath: directory).standardizedFileURL.path
+        let file = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard file == root || file.hasPrefix(root + "/") else {
+            throw RemoteError("这个文件超出项目目录。")
+        }
+        return try await raw(
+            "/api/v1/fs:content",
+            query: [URLQueryItem(name: "path", value: file)]
+        )
     }
 
     func runningShells(server: RemoteServer, directory: String) async throws -> [RemoteShell] {

@@ -37,6 +37,9 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     }
     var readFileHandler: (RemoteServer, String, String) async throws -> String = { _, _, _ in "" }
     var supportsFileFind = false
+    var supportsRawDownload = false
+    var supportsTurnDiff = false
+    var sessionDiffHandler: (RemoteServer, String, String) async throws -> [String] = { _, _, _ in [] }
     var findFilesHandler: (RemoteServer, String, String, Int) async throws -> [RemoteFileEntry] = { _, _, _, _ in [] }
     var fileSizeHandler: (RemoteServer, String, String) async throws -> Int64? = { _, _, _ in nil }
     var readFileDataHandler: (RemoteServer, String, String) async throws -> Data = { _, _, _ in Data() }
@@ -90,6 +93,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     private(set) var pendingCalls: [String] = []
     private(set) var sessionCalls: [String] = []
     private(set) var messagesCalls: [String] = []
+    private(set) var sessionDiffCalls: [(sessionID: String, from: String)] = []
     private(set) var childSessionsCalls: [String] = []
     private(set) var interruptCalls: [String] = []
 
@@ -240,6 +244,13 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     func messagesPage(server: RemoteServer, sessionID: String, cursor: String?) async throws -> RemoteMessagesPage {
         messagesCalls.append(sessionID)
         return try await messagesHandler(server, sessionID, cursor)
+    }
+
+    func sessionDiffFiles(
+        server: RemoteServer, sessionID: String, from userMessageID: String
+    ) async throws -> [String] {
+        sessionDiffCalls.append((sessionID, userMessageID))
+        return try await sessionDiffHandler(server, sessionID, userMessageID)
     }
 
     func inbox(server: RemoteServer, sessionID: String) async throws -> [RemoteInboxItem] {
