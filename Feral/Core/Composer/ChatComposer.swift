@@ -44,6 +44,9 @@ struct ChatComposer: View {
     /// 只有用户点过占位区才在输入框出现时聚焦；只消费一次，视图重建不会抢焦点。
     @State private var shouldFocusOnAppear = false
     @State private var isVoiceMode = false
+    /// 内联输入框的排版宽度；用来判断内容是否超过两行。
+    @State private var editorWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// 放大到全屏编辑；草稿仍绑定同一份 `text`。
     @State private var isExpandedEditorPresented = false
     @State private var expandedFocused = false
@@ -219,7 +222,8 @@ struct ChatComposer: View {
     // MARK: - 文本
 
     private var editingField: some View {
-        ZStack(alignment: .topLeading) {
+        let showsExpand = showsExpandButton
+        return ZStack(alignment: .topLeading) {
             if text.isEmpty {
                 Text(placeholder)
                     .font(.body)
@@ -233,13 +237,20 @@ struct ChatComposer: View {
                 allowsImages: imagesAllowed,
                 onSend: send,
                 onPasteImages: onPasteImages,
-                avoidsTopTrailingControl: true,
+                avoidsTopTrailingControl: showsExpand,
                 accessibilityIdentifier: "composer.input.field"
             )
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .overlay(alignment: .topTrailing) {
-            expandButton
+            if showsExpand {
+                expandButton
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            editorWidth = width
         }
         .onAppear {
             guard shouldFocusOnAppear else { return }
@@ -251,6 +262,13 @@ struct ChatComposer: View {
                 isEditingText = false
             }
         }
+    }
+
+    private var showsExpandButton: Bool {
+        // 读取环境字号，Dynamic Type 变化时重新按新字体重算行数。
+        _ = dynamicTypeSize
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        return ComposerTextMetrics.exceedsTwoLines(text, width: editorWidth, font: font)
     }
 
     private var isVoiceFieldEmpty: Bool {
@@ -325,7 +343,7 @@ struct ChatComposer: View {
                         text: $text,
                         isFocused: $expandedFocused,
                         allowsImages: imagesAllowed,
-                        onSend: {},
+                        onSend: sendFromExpandedEditor,
                         onPasteImages: onPasteImages,
                         maxLines: nil,
                         fixedHeight: max(0, proxy.size.height - 20),
@@ -354,6 +372,8 @@ struct ChatComposer: View {
     }
 
     private func sendFromExpandedEditor() {
+        // 空草稿或正在生成/搜索时保持全屏页，避免回车误关页面。
+        guard canSend, !isSending, !isSearching else { return }
         // 发送后保持“继续输入”的体验，但焦点等 cover 消失后再还，避免键盘闪动。
         shouldRefocusInlineAfterDismiss = true
         closeExpandedEditor()

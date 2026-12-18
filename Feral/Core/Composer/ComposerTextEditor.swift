@@ -1,6 +1,46 @@
 import SwiftUI
 import UIKit
 
+/// 按输入框实际排版宽度估算文本行数，用于决定是否显示放大入口。
+enum ComposerTextMetrics {
+    static func exceedsTwoLines(_ text: String, width: CGFloat, font: UIFont) -> Bool {
+        guard !text.isEmpty, width > 0 else { return false }
+
+        let storage = NSTextStorage(
+            string: text,
+            attributes: [.font: font]
+        )
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+
+        let container = NSTextContainer(
+            size: CGSize(width: width, height: .greatestFiniteMagnitude)
+        )
+        container.lineFragmentPadding = 0
+        container.maximumNumberOfLines = 0
+        container.lineBreakMode = .byWordWrapping
+        layoutManager.addTextContainer(container)
+        layoutManager.ensureLayout(for: container)
+
+        let glyphRange = layoutManager.glyphRange(for: container)
+        var lineCount = 0
+        var glyphIndex = glyphRange.location
+        let glyphEnd = NSMaxRange(glyphRange)
+        while glyphIndex < glyphEnd {
+            var lineRange = NSRange()
+            layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &lineRange)
+            lineCount += 1
+            if lineCount > 2 { return true }
+            guard lineRange.length > 0 else { break }
+            glyphIndex = NSMaxRange(lineRange)
+        }
+        if layoutManager.extraLineFragmentRect.height > 0 {
+            lineCount += 1
+        }
+        return lineCount > 2
+    }
+}
+
 /// 输入框的多行文本编辑：粘贴板里是图片时交给附件逻辑，其余粘贴照常。
 ///
 /// SwiftUI 的 `TextField` 拿不到粘贴事件（图片会被丢掉），所以这里用 `UITextView`
@@ -33,8 +73,8 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.isScrollEnabled = fixedHeight != nil
         view.avoidsTopTrailingControl = avoidsTopTrailingControl
         view.accessibilityIdentifier = accessibilityIdentifier
-        view.returnKeyType = .default
-        // 回车是换行，不靠键盘上的回车发送，所以不让系统在空文本时置灰。
+        view.returnKeyType = .send
+        // 发送校验交给 onSend（附件也可以单独发送），不在空文本时让系统禁用回车。
         view.enablesReturnKeyAutomatically = false
         view.text = text
         return view
@@ -45,6 +85,7 @@ struct ComposerTextEditor: UIViewRepresentable {
         if view.text != text {
             view.text = text
         }
+        view.returnKeyType = .send
         view.onPasteImages = allowsImages ? onPasteImages : nil
         if fixedHeight != nil {
             view.isScrollEnabled = true
@@ -88,6 +129,7 @@ struct ComposerTextEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextEditor
+        private var isInsertingNewline = false
 
         init(_ parent: ComposerTextEditor) {
             self.parent = parent
@@ -112,20 +154,51 @@ struct ComposerTextEditor: UIViewRepresentable {
             if parent.isFocused { parent.isFocused = false }
         }
 
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            guard text == "\n", !isInsertingNewline else { return true }
+            parent.onSend()
+            return false
+        }
+
         /// 系统在「只有图片」的粘贴板上不一定给「粘贴」；这里直接加一个明确的条目。
+        /// 长按菜单同时提供「换行」，键盘回车则用于发送。
         func textView(
             _ textView: UITextView,
             editMenuForTextIn range: NSRange,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            guard parent.allowsImages, UIPasteboard.general.hasImages else { return nil }
-            let pasteImage = UIAction(
-                title: "粘贴图片",
-                image: UIImage(systemName: "photo.on.rectangle")
-            ) { _ in
-                textView.paste(nil)
+            var actions: [UIMenuElement] = []
+            if parent.allowsImages, UIPasteboard.general.hasImages {
+                let pasteImage = UIAction(
+                    title: "粘贴图片",
+                    image: UIImage(systemName: "photo.on.rectangle")
+                ) { _ in
+                    textView.paste(nil)
+                }
+                actions.append(pasteImage)
             }
-            return UIMenu(children: [pasteImage] + suggestedActions)
+            let insertNewline = UIAction(
+                title: "换行",
+                image: UIImage(systemName: "return")
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                self.insertNewline(in: textView)
+            }
+            actions.append(insertNewline)
+            return UIMenu(children: actions + suggestedActions)
+        }
+
+        private func insertNewline(in textView: UITextView) {
+            // 长按通常会选中一个词；在选区末尾插入换行，避免把原文本替换掉。
+            let location = NSMaxRange(textView.selectedRange)
+            textView.selectedRange = NSRange(location: location, length: 0)
+            isInsertingNewline = true
+            defer { isInsertingNewline = false }
+            textView.insertText("\n")
         }
     }
 }

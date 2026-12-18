@@ -24,7 +24,7 @@ final class ComposerUITests: XCTestCase {
         attach("composer-3-content")
     }
 
-    func testReturnInsertsNewlineInsteadOfSending() {
+    func testKeyboardReturnSendsAndClearsInput() {
         let app = XCUIApplication()
         app.launchArguments = ["-feral.home.mode", "chat"]
         app.launch()
@@ -32,14 +32,122 @@ final class ComposerUITests: XCTestCase {
         let input = app.buttons["composer.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap()
-        let field = app.textViews.firstMatch
+        let field = app.textViews["composer.input.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
 
-        field.typeText("line-one\nline-two")
-        // 回车没有发送：仍停在列表页，发送按钮还在。
-        XCTAssertTrue(app.buttons["composer.send"].waitForExistence(timeout: 2))
-        XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists)
+        let text = "return-\(UUID().uuidString.prefix(4))"
+        field.typeText(text)
+        field.typeText("\n")
+
+        // 键盘回车发送：进入会话详情并看到刚发出的消息。
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 3))
+        let clearedField = app.textViews["composer.input.field"]
+        if clearedField.exists {
+            XCTAssertEqual((clearedField.value as? String) ?? "", "")
+        }
+    }
+
+    func testExpandButtonAppearsOnlyAfterTwoLines() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-feral.home.mode", "chat"]
+        app.launch()
+
+        let input = app.buttons["composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        let field = app.textViews["composer.input.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["composer.expand"].exists, "空输入框不应常驻放大按钮")
+
+        // 30 个大写 M 在手机宽度下占两行，仍不显示放大按钮。
+        field.typeText(String(repeating: "M", count: 30))
+        XCTAssertTrue(app.buttons["composer.send"].waitForExistence(timeout: 3))
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertFalse(app.buttons["composer.expand"].exists, "两行以内不应显示放大按钮")
+
+        // 超过两行后才出现。
+        field.typeText(String(repeating: "M", count: 30))
+        XCTAssertTrue(app.buttons["composer.expand"].waitForExistence(timeout: 3), "超过两行应显示放大按钮")
+
+        // 删回两行后收起。
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 30))
+        XCTAssertTrue(app.buttons["composer.expand"].waitForNonExistence(timeout: 3))
+    }
+
+    func testLongPressMenuInsertsNewline() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-feral.home.mode", "chat"]
+        app.launch()
+
+        let input = app.buttons["composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        let field = app.textViews["composer.input.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("line-one")
+
+        field.press(forDuration: 1.0)
+        let newlineButton = app.buttons["换行"]
+        let newlineMenuItem = app.menuItems["换行"]
+        XCTAssertTrue(
+            newlineButton.waitForExistence(timeout: 2) || newlineMenuItem.waitForExistence(timeout: 2),
+            "长按菜单应出现换行按钮"
+        )
+        (newlineButton.exists ? newlineButton : newlineMenuItem).tap()
+
+        XCTAssertEqual(field.value as? String, "line-one\n")
+        field.typeText("line-two")
         XCTAssertEqual(field.value as? String, "line-one\nline-two")
+    }
+
+    func testExpandedEditorKeyboardReturnSends() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-feral.home.mode", "chat"]
+        app.launch()
+
+        let input = app.buttons["composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        let field = app.textViews["composer.input.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        let draft = "expanded-return-" + String(repeating: "M", count: 60)
+        field.typeText(draft)
+
+        let expand = app.buttons["composer.expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 3))
+        expand.tap()
+        let expandedField = app.textViews["composer.expanded.input"]
+        XCTAssertTrue(expandedField.waitForExistence(timeout: 3))
+
+        expandedField.typeText("\n")
+
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts[draft].waitForExistence(timeout: 3))
+    }
+
+    func testLongPressMenuOnEmptyFieldInsertsNewline() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-feral.home.mode", "chat"]
+        app.launch()
+
+        let input = app.buttons["composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        let field = app.textViews["composer.input.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertEqual((field.value as? String) ?? "", "")
+
+        field.press(forDuration: 1.0)
+        let newlineButton = app.buttons["换行"]
+        let newlineMenuItem = app.menuItems["换行"]
+        XCTAssertTrue(
+            newlineButton.waitForExistence(timeout: 2) || newlineMenuItem.waitForExistence(timeout: 2),
+            "空输入框长按也应出现换行按钮"
+        )
+        (newlineButton.exists ? newlineButton : newlineMenuItem).tap()
+
+        XCTAssertEqual(field.value as? String, "\n")
     }
 
     func testExpandEditorKeepsDraftAndSends() {
@@ -52,7 +160,8 @@ final class ComposerUITests: XCTestCase {
         input.tap()
         let field = app.textViews["composer.input.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
-        field.typeText("expand-draft")
+        let draft = "expand-draft-" + String(repeating: "M", count: 60)
+        field.typeText(draft)
 
         let expand = app.buttons["composer.expand"]
         XCTAssertTrue(expand.waitForExistence(timeout: 3))
@@ -60,12 +169,12 @@ final class ComposerUITests: XCTestCase {
 
         let expandedField = app.textViews["composer.expanded.input"]
         XCTAssertTrue(expandedField.waitForExistence(timeout: 3))
-        XCTAssertEqual(expandedField.value as? String, "expand-draft")
+        XCTAssertEqual(expandedField.value as? String, draft)
 
         expandedField.typeText("-more")
         app.buttons["composer.expand.close"].tap()
 
-        XCTAssertEqual(field.value as? String, "expand-draft-more")
+        XCTAssertEqual(field.value as? String, draft + "-more")
 
         app.buttons["composer.expand"].tap()
         let send = app.buttons["composer.expanded.send"]
@@ -73,7 +182,7 @@ final class ComposerUITests: XCTestCase {
         send.tap()
 
         XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["expand-draft-more"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts[draft + "-more"].waitForExistence(timeout: 3))
     }
 
     private func attach(_ name: String) {
