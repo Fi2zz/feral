@@ -41,6 +41,33 @@ enum ComposerTextMetrics {
     }
 }
 
+/// 过滤系统编辑菜单里不需要的入口，避免 AI/自动填充项混进聊天输入框。
+enum ComposerEditMenu {
+    static func systemActions(from suggestedActions: [UIMenuElement]) -> [UIMenuElement] {
+        suggestedActions.compactMap(sanitized)
+    }
+
+    private static func sanitized(_ element: UIMenuElement) -> UIMenuElement? {
+        if let command = element as? UICommand,
+           command.action == #selector(UIResponder.showWritingTools(_:)) {
+            return nil
+        }
+        guard let menu = element as? UIMenu else { return element }
+        if menu.identifier == .autoFill {
+            return nil
+        }
+        let children = menu.children.compactMap(sanitized)
+        guard !children.isEmpty else { return nil }
+        return UIMenu(
+            title: menu.title,
+            image: menu.image,
+            identifier: menu.identifier,
+            options: menu.options,
+            children: children
+        )
+    }
+}
+
 /// 输入框的多行文本编辑：粘贴板里是图片时交给附件逻辑，其余粘贴照常。
 ///
 /// SwiftUI 的 `TextField` 拿不到粘贴事件（图片会被丢掉），所以这里用 `UITextView`
@@ -76,6 +103,7 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.returnKeyType = .send
         // 发送校验交给 onSend（附件也可以单独发送），不在空文本时让系统禁用回车。
         view.enablesReturnKeyAutomatically = false
+        view.writingToolsBehavior = .none
         view.text = text
         return view
     }
@@ -86,6 +114,7 @@ struct ComposerTextEditor: UIViewRepresentable {
             view.text = text
         }
         view.returnKeyType = .send
+        view.writingToolsBehavior = .none
         view.onPasteImages = allowsImages ? onPasteImages : nil
         if fixedHeight != nil {
             view.isScrollEnabled = true
@@ -189,7 +218,7 @@ struct ComposerTextEditor: UIViewRepresentable {
                 self.insertNewline(in: textView)
             }
             actions.append(insertNewline)
-            return UIMenu(children: actions + suggestedActions)
+            return UIMenu(children: actions + ComposerEditMenu.systemActions(from: suggestedActions))
         }
 
         private func insertNewline(in textView: UITextView) {
@@ -227,6 +256,9 @@ final class PasteInterceptingTextView: UITextView {
 
     /// 系统默认只在粘贴板有文本时给「粘贴」；只有图片时也要让菜单出现。
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponder.showWritingTools(_:)) {
+            return false
+        }
         if action == #selector(paste(_:)),
            onPasteImages != nil,
            UIPasteboard.general.hasImages {

@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class ComposerUITests: XCTestCase {
     func testComposerStates() {
@@ -87,6 +88,7 @@ final class ComposerUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.typeText("line-one")
 
+        UIPasteboard.general.string = "clipboard"
         field.press(forDuration: 1.0)
         let newlineButton = app.buttons["换行"]
         let newlineMenuItem = app.menuItems["换行"]
@@ -94,6 +96,13 @@ final class ComposerUITests: XCTestCase {
             newlineButton.waitForExistence(timeout: 2) || newlineMenuItem.waitForExistence(timeout: 2),
             "长按菜单应出现换行按钮"
         )
+        let labels = app.menuItems.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(labels.contains("粘贴"), "系统菜单项应显示中文：\(labels)")
+        XCTAssertTrue(labels.contains("选择"), "系统菜单项应显示中文：\(labels)")
+        XCTAssertTrue(labels.contains("全选"), "系统菜单项应显示中文：\(labels)")
+        for forbidden in ["Writing Tools", "写作工具", "AutoFill", "自动填充"] {
+            XCTAssertFalse(labels.contains(forbidden), "不应出现\(forbidden)：\(labels)")
+        }
         (newlineButton.exists ? newlineButton : newlineMenuItem).tap()
 
         XCTAssertEqual(field.value as? String, "line-one\n")
@@ -145,6 +154,10 @@ final class ComposerUITests: XCTestCase {
             newlineButton.waitForExistence(timeout: 2) || newlineMenuItem.waitForExistence(timeout: 2),
             "空输入框长按也应出现换行按钮"
         )
+        let labels = app.menuItems.allElementsBoundByIndex.map(\.label)
+        for forbidden in ["Writing Tools", "写作工具", "AutoFill", "自动填充"] {
+            XCTAssertFalse(labels.contains(forbidden), "空输入框菜单不应出现\(forbidden)：\(labels)")
+        }
         (newlineButton.exists ? newlineButton : newlineMenuItem).tap()
 
         XCTAssertEqual(field.value as? String, "\n")

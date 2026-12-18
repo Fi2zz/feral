@@ -6,6 +6,7 @@ include:
 
 options:
   bundleIdPrefix: com.fi2zz
+  developmentLanguage: zh-Hans
   createIntermediateGroups: true
   deploymentTarget:
     iOS: "26.0"
