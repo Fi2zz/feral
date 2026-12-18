@@ -83,6 +83,10 @@ struct ChatComposer: View {
                 isEditingText = false
             }
         }
+        .onChange(of: isCompact) { _, compact in
+            // 收起为紧凑条时清掉焦点，避免重新展开（如电脑重连）后自动聚焦输入框。
+            if compact && focused { focused = false }
+        }
         .fullScreenCover(
             isPresented: $isExpandedEditorPresented,
             onDismiss: refocusInlineAfterExpandedEditor
