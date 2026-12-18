@@ -9,7 +9,7 @@ Computer 会话详情页里，每轮 assistant 任务结束后，如果这一轮
 
 ## 目标
 
-- 每个已结束的轮次（包括历史轮次）只要产出文档就显示卡片；未产出文档的轮次不显示入口。
+- 只有最新一轮（消息流里最后一条 assistant 轮次，且后面没有新的用户消息）已结束且产出文档时才显示卡片；历史轮次不显示入口，未产出文档时不显示入口。
 - 每张文档卡片显示：
   - 文档轮廓图标 + 按类型叠加的小图标（图片 / 演示 / 表格 / 文档）。
   - 标题为去掉扩展名的文件名（去扩展名为空时保留原名），副标题为大写扩展名（如 `PNG`、`PPTX`、`PDF`、`MD`）。
@@ -57,6 +57,6 @@ Computer 会话详情页里，每轮 assistant 任务结束后，如果这一轮
 - `RemoteTool` 新增 `changedFiles`，保留现有 `files` 含义；`RemoteTurn` 记录前置用户消息 ID `userMessageID`，供 turn diff 使用。
 - `RemoteTurnDocuments` 纯函数负责：路径规范化（绝对路径落在项目目录内才转为相对路径，越界和隐藏路径丢弃）、扩展名分类、标题/类型标签生成、去重合并。
 - `RemoteAPI` 增加 `supportsTurnDiff` 与 `sessionDiffFiles(server:sessionID:from:)`；`RemoteClient` 调用 OpenCode 的 session diff 接口并过滤删除项；`RemoteMonitorStore` 按 `sessionID + userMessageID` 缓存结果，404 后禁用后续 diff 请求，其他失败静默降级。
-- `RemoteTranscriptView` 在已结束轮次中读取 `store.turnDocuments(...)`：有文档时在正文/复制按钮之后、模型信息行之前插入 `RemoteTurnDocumentsView`。通过带 `isFinished` 的 task id 在轮次结束时触发一次 diff 加载。
+- `RemoteTranscriptView` 用 `RemoteTranscriptEntry.latestTurnID(in:)` 判断最新一轮（新的用户消息会让上一轮不再算最新），只有最新一轮已结束且有文档时，才在正文/复制按钮之后、模型信息行之前插入 `RemoteTurnDocumentsView`；也只有最新一轮结束时触发 diff 加载。
 - `RemoteSessionView` 注入闭包：预览调用现有 `openFile`（Kimi 路径补全为项目内绝对路径），全部文件设置 `isBrowsingProjectFiles = true` 打开现有文件树 sheet。
 - `RemoteTurnDocumentsView` 是独立 SwiftUI 文件，负责文档卡片和「全部文件」卡片的视觉与点击行为；图标用 SF Symbols 的 `doc` 叠加类型小图标，文件夹用 `folder`。

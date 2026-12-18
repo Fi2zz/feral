@@ -14,7 +14,7 @@
 
 - 不新增第三方依赖；复用 `RemoteFilePreviewSheet`、QuickLook、`RemoteFileTreeView`。
 - 仅成功工具计入产出；只支持 spec 中列出的文档扩展名；隐藏路径、项目外路径、源码/配置、删除文件、仅读取文件不计入。
-- 每轮都展示卡片（含历史轮次），未产出文档的轮次不显示占位。
+- 只有最新一轮已结束且产出文档时展示卡片；历史轮次、后面已有新用户消息的上一轮、未产出文档的轮次都不显示占位。
 - 旧 OpenCode 的 turn diff 返回 404 后禁用后续请求；其他失败静默降级到工具路径，不弹错误。
 - 工作区已有无关未提交修改（`LinkDetector`、`RemoteFilePreviewSheet`、`RemoteSubagentSheet` 等），不得回退、覆盖或暂存；本次不执行 git commit。
 - 所有路径用项目相对路径作为卡片预览参数；Kimi 读取文件前转换为项目内绝对路径。
@@ -233,8 +233,7 @@ Expected: 两组测试全部通过。
 - [ ] **Step 2: 接入消息流和会话页**
 
 - `RemoteTranscriptView.turnRow`：
-  - 在 `VStack` 上挂 `.task(id: "\(turn.id)|\(turn.isFinished)") { if turn.isFinished { onLoadTurnDocuments(turn) } }`，保证流式结束时触发一次。
-  - 在正文/复制按钮之后、模型信息标签之前计算 `let documents = turn.isFinished ? turnDocuments(turn) : []`，非空时插入 `RemoteTurnDocumentsView(documents: documents, onPreview: onOpenDocument, onOpenAllFiles: onOpenAllFiles)`。
+  - 用 `RemoteTranscriptEntry.latestTurnID(in:)` 找出最新一轮（遇到更新的用户消息时返回 nil）；只在 `isLatestTurn && turn.isFinished` 时挂 `.task` 触发一次 diff 加载，并在正文/复制按钮之后、模型信息标签之前显示非空的 `RemoteTurnDocumentsView`。
 - `RemoteSessionView` 调用 `RemoteTranscriptView` 时传入：
   - `turnDocuments: { store.turnDocuments(sessionID: session.id, directory: session.directory, turn: $0) }`
   - `onLoadTurnDocuments`: 取 `turn.userMessageID` 后启动 Task 调用 `store.loadTurnDiff(sessionID: session.id, userMessageID:)`

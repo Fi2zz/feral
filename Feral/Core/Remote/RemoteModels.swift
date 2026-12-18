@@ -609,6 +609,21 @@ nonisolated enum RemoteTranscriptEntry: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// 消息流里最新一轮的 ID；后面已经出现新的用户消息时，上一轮不再算最新。
+    static func latestTurnID(in rows: [RemoteTranscriptEntry]) -> String? {
+        for entry in rows.reversed() {
+            switch entry {
+            case let .turn(turn):
+                return turn.id
+            case let .message(message) where message.role == .user:
+                return nil
+            case .message:
+                continue
+            }
+        }
+        return nil
+    }
+
     /// 连续的 assistant 消息合并成一整轮；其他消息各自一行。
     static func rows(from messages: [RemoteMessage]) -> [RemoteTranscriptEntry] {
         var rows: [RemoteTranscriptEntry] = []

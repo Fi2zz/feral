@@ -36,6 +36,10 @@ struct RemoteTranscriptView: View {
         RemoteTranscriptEntry.rows(from: messages)
     }
 
+    private var latestTurnID: String? {
+        RemoteTranscriptEntry.latestTurnID(in: rows)
+    }
+
     /// 子代理工具不再混进普通工具摘要和工具 sheet（Kimi 关闭时原样保留）。
     private func activityTools(_ turn: RemoteTurn) -> [RemoteTool] {
         supportsSubagentSessions ? turn.tools.filter { !$0.isSubagentCall } : turn.tools
@@ -81,7 +85,7 @@ struct RemoteTranscriptView: View {
             }
 
             ForEach(rows) { entry in
-                rowView(entry)
+                rowView(entry, isLatestTurn: entry.id == latestTurnID)
                     .id(entry.id)
                     .reportingPinnedRow(
                         id: AnyHashable(entry.id),
@@ -123,12 +127,12 @@ struct RemoteTranscriptView: View {
     }
 
     @ViewBuilder
-    private func rowView(_ entry: RemoteTranscriptEntry) -> some View {
+    private func rowView(_ entry: RemoteTranscriptEntry, isLatestTurn: Bool) -> some View {
         switch entry {
         case let .message(message):
             messageRow(message)
         case let .turn(turn):
-            turnRow(turn)
+            turnRow(turn, isLatestTurn: isLatestTurn)
         }
     }
 
@@ -212,9 +216,9 @@ struct RemoteTranscriptView: View {
         }
     }
 
-    /// 一整轮回答：子代理卡片 + 一行活动摘要 + 正文 + 产出文档；摘要点开进底部 sheet，消息流不位移。
-    private func turnRow(_ turn: RemoteTurn) -> some View {
-        let documents = turn.isFinished ? turnDocuments(turn) : []
+    /// 一整轮回答：子代理卡片 + 一行活动摘要 + 正文 + 最新一轮的产出文档；摘要点开进底部 sheet，消息流不位移。
+    private func turnRow(_ turn: RemoteTurn, isLatestTurn: Bool) -> some View {
+        let documents = isLatestTurn && turn.isFinished ? turnDocuments(turn) : []
         return VStack(alignment: .leading, spacing: 10) {
             if supportsSubagentSessions {
                 let cards = subagentCards(turn)
@@ -266,8 +270,8 @@ struct RemoteTranscriptView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(turn.id)|\(turn.isFinished)") {
-            if turn.isFinished {
+        .task(id: "\(turn.id)|\(turn.isFinished)|\(isLatestTurn)") {
+            if isLatestTurn, turn.isFinished {
                 onLoadTurnDocuments(turn)
             }
         }

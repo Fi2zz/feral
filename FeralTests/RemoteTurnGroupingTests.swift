@@ -119,6 +119,25 @@ struct RemoteTurnGroupingTests {
         #expect(orphan.userMessageID == nil)
     }
 
+    @Test("只把最新一轮视为最新，新的用户消息会顶掉上一轮")
+    func findsLatestTurn() {
+        let rows = RemoteTranscriptEntry.rows(from: [
+            user("u1"),
+            step("a1", completed: 2_000),
+            user("u2"),
+            step("a2", completed: 3_000),
+        ])
+        #expect(RemoteTranscriptEntry.latestTurnID(in: rows) == "a2")
+
+        let waitingRows = RemoteTranscriptEntry.rows(from: [
+            user("u1"),
+            step("a1", completed: 2_000),
+            user("u2"),
+        ])
+        #expect(RemoteTranscriptEntry.latestTurnID(in: waitingRows) == nil)
+        #expect(RemoteTranscriptEntry.latestTurnID(in: []) == nil)
+    }
+
     @Test("整轮结束后才带模型信息")
     func finishedTurnShowsLabel() {
         let rows = RemoteTranscriptEntry.rows(from: [
