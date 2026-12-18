@@ -3,6 +3,24 @@ import Testing
 
 @testable import Feral
 
+private actor CreateSessionGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var opened = false
+    private(set) var started = false
+
+    func wait() async {
+        started = true
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
 @Suite("远程会话管理 API", .serialized)
 struct RemoteSessionManagementClientTests {
     private let server = RemoteServer(name: "Mac", url: "http://192.168.1.2:4096", token: "tok")
@@ -97,6 +115,46 @@ struct RemoteSessionManagementStoreTests {
 
         #expect(created?.id == "s-new")
         #expect(store.sessions.first?.id == "s-new")
+    }
+
+    @Test("新建期间刷新先带回同一会话时不会重复插入")
+    func createDedupesAgainstConcurrentRefresh() async {
+        let api = FakeRemoteAPI()
+        let gate = CreateSessionGate()
+        var serverSessions = [self.session("s1")]
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "1", pid: 1, urls: nil) }
+        api.sessionsHandler = { _ in serverSessions }
+        api.activeHandler = { _ in [] }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.createSessionHandler = { _, directory in
+            let created = self.session("s-new", title: directory)
+            serverSessions.insert(created, at: 0)
+            await gate.wait()
+            return created
+        }
+        let store = RemoteMonitorStore(
+            server: server, api: api, persistServer: { _ in }, sleep: { _ in }
+        )
+        await store.connect()
+
+        let creating = _Concurrency.Task { await store.createSession(directory: "/new") }
+        for _ in 0..<200 {
+            if await gate.started { break }
+            await _Concurrency.Task.yield()
+        }
+        #expect(await gate.started)
+
+        store.handle(.sessionCreated(sessionID: "s-new", parentID: nil))
+        for _ in 0..<200 {
+            if store.sessions.contains(where: { $0.id == "s-new" }) { break }
+            await _Concurrency.Task.yield()
+        }
+        #expect(store.sessions.map(\.id) == ["s-new", "s1"])
+
+        await gate.open()
+        _ = await creating.value
+
+        #expect(store.sessions.map(\.id) == ["s-new", "s1"])
     }
 
     @Test("重命名、删除、归档、fork 更新列表")

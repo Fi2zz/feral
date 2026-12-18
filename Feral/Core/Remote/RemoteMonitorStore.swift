@@ -403,7 +403,7 @@ final class RemoteMonitorStore {
                     // 创建已经成功，模型沿用服务器的默认值。
                 }
             }
-            sessions.insert(created, at: 0)
+            upsertSession(created)
             sessionActionError = nil
             return created
         } catch {
@@ -518,6 +518,12 @@ final class RemoteMonitorStore {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// 事件触发的刷新可能已经把刚创建的会话带回列表，按 id 覆盖而不是重复插入。
+    private func upsertSession(_ session: RemoteSession) {
+        sessions.removeAll { $0.id == session.id }
+        sessions.insert(session, at: 0)
     }
 
     private func removeLocal(_ id: String) {
