@@ -57,6 +57,27 @@ final class KimiDeviceStore {
         phase = .idle
     }
 
+    /// 按扫码得到的 device id 刷新设备列表并校验设备属于当前账号且在线。
+    func connectableDevice(deviceID: String) async throws -> KimiDevice {
+        phase = .loading
+        do {
+            devices = try await client.devices().devices
+            syncSavedServers()
+            phase = .loaded
+        } catch {
+            let message = (error as? RemoteError)?.message ?? error.localizedDescription
+            phase = .failed(message)
+            throw RemoteError(message)
+        }
+        guard let device = devices.first(where: { $0.deviceID == deviceID }) else {
+            throw RemoteError("这台电脑不在当前 Kimi 账号下。确认手机和电脑登录的是同一个 Kimi 账号。")
+        }
+        guard device.isOnline else {
+            throw RemoteError("这台电脑离线了。确认电脑上的 `kimi rc` 还在运行并保持联网。")
+        }
+        return device
+    }
+
     /// relay 设备列表是权威来源：改名跟着更新，被移除的设备从钥匙串里清掉。
     private func syncSavedServers() {
         let saved = loadServers()

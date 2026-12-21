@@ -131,6 +131,62 @@ struct KimiDeviceStoreTests {
         #expect(store.devices.isEmpty)
         #expect(store.phase == .idle)
     }
+
+    @Test("扫码设备匹配在线设备并刷新列表")
+    func resolvesScannedDevice() async throws {
+        let loader = FakeKimiDeviceLoader()
+        loader.result = .success(KimiDeviceList(devices: [
+            KimiDevice(deviceID: "dev-1", alias: "MacBook", status: "online"),
+            KimiDevice(deviceID: "dev-2", alias: "Other", status: "online"),
+        ]))
+        let store = KimiDeviceStore(client: loader)
+
+        let device = try await store.connectableDevice(deviceID: "dev-1")
+
+        #expect(device.alias == "MacBook")
+        #expect(store.phase == .loaded)
+        #expect(store.devices.map(\.id) == ["dev-1", "dev-2"])
+        #expect(loader.calls == 1)
+    }
+
+    @Test("扫码设备不存在或离线时给出明确错误")
+    func rejectsMissingOrOfflineScannedDevice() async {
+        let loader = FakeKimiDeviceLoader()
+        loader.result = .success(KimiDeviceList(devices: [
+            KimiDevice(deviceID: "dev-1", alias: "Mac", status: "offline"),
+        ]))
+        let store = KimiDeviceStore(client: loader)
+
+        do {
+            _ = try await store.connectableDevice(deviceID: "other")
+            Issue.record("应该失败")
+        } catch {
+            #expect((error as? RemoteError)?.message.contains("不在当前 Kimi 账号下") == true)
+        }
+        do {
+            _ = try await store.connectableDevice(deviceID: "dev-1")
+            Issue.record("应该失败")
+        } catch {
+            #expect((error as? RemoteError)?.message.contains("离线") == true)
+        }
+        #expect(store.phase == .loaded)
+        #expect(store.devices.map(\.id) == ["dev-1"])
+    }
+
+    @Test("扫码拉取设备列表失败时映射登录失效")
+    func scannedDeviceFetchFailure() async {
+        let loader = FakeKimiDeviceLoader()
+        loader.result = .failure(RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401))
+        let store = KimiDeviceStore(client: loader)
+
+        do {
+            _ = try await store.connectableDevice(deviceID: "dev-1")
+            Issue.record("应该失败")
+        } catch {
+            #expect((error as? RemoteError)?.message == "Kimi 登录已失效，请重新登录。")
+        }
+        #expect(store.phase == .failed("Kimi 登录已失效，请重新登录。"))
+    }
 }
 
 private final class ServerBox {
