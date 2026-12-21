@@ -125,7 +125,7 @@ opencode pair --remote
 
 ### 连接 Kimi Code
 
-Kimi Code 走官方 Remote Control relay（`code-rc.kimi.com`），需要 Kimi 付费会员（具体档位以官方为准）和 Kimi Code 2.7 及以上（KAP 1.x）。手机登录与电脑相同的 Kimi 账号（OAuth 设备码），电脑上运行 `kimi rc` 或打开桌面版的「远程控制」，保持唤醒联网即可；手机用蜂窝网络也能连，不要求同一局域网。
+Kimi Code 走官方 Remote Control relay（`code-rc.kimi.com`），需要 Kimi 付费会员（具体档位以官方为准）和 Kimi Code 2.7 及以上（KAP 1.x）。手机登录与电脑相同的 Kimi 账号（OAuth 设备码），电脑上运行 `kimi rc` 或打开桌面版的「远程控制」，保持唤醒联网即可；手机用蜂窝网络也能连，不要求同一局域网。在「添加电脑」→ Kimi Code 里可以登录后从设备列表选择电脑，也可以点「扫描二维码」扫描终端或 `~/.kimi-code/rc-qrcode.png` 里的二维码直接连接（仍需已登录同一个 Kimi 账号）。
 
 ### 在手机上能做什么
 
@@ -200,7 +200,7 @@ make run     # 编译、安装到已连接的 iPhone、启动
 
 **OpenCode**：优先在同一网络或 Tailscale 内手动填地址和 token；需要外网配对时再运行 `opencode pair --remote` 扫码。`--remote` 会通过 OpenTunnel 临时暴露 server，配对完成后按 [远程访问安全部署](docs/remote-opencode-security.md) 关掉公网入口。
 
-**Kimi Code**：设置 → Kimi Code 登录；电脑上运行 `kimi rc` 或开启桌面版「远程控制」；然后在「添加电脑」里选 Kimi Code 和在线设备。
+**Kimi Code**：设置 → Kimi Code 登录；电脑上运行 `kimi rc` 或开启桌面版「远程控制」；然后在「添加电脑」里选 Kimi Code，扫描 `kimi rc` 的二维码，或从在线设备列表里选择电脑。
 
 ## 技术架构
 

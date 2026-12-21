@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import VisionKit
 
-/// 添加电脑：扫码、粘贴 `opencode pair --remote` 的链接，或手动填地址。
+/// 添加电脑：扫码、粘贴 `opencode pair --remote` 的链接，手动填地址，或扫描 Kimi Code 二维码。
 struct RemotePairingView: View {
     let onPaired: (RemoteServer) -> Void
 
@@ -10,7 +10,9 @@ struct RemotePairingView: View {
     @State private var provider: RemoteProvider
     @State private var kimiStore = KimiDeviceStore()
     @State private var kimiLoggedIn = false
-    @State private var kimiSaveError: String?
+    @State private var kimiError: String?
+    @State private var qrSession = KimiQRPairingSession()
+    @State private var kimiConnecting = false
     @State private var linkText = ""
     @State private var manualAddress = ""
     @State private var manualToken = ""
@@ -113,7 +115,13 @@ struct RemotePairingView: View {
             .task(id: provider) {
                 guard provider == .kimiCode else { return }
                 kimiLoggedIn = await KimiAuthStore.shared.isLoggedIn
-                if kimiLoggedIn { await kimiStore.load() }
+                if kimiLoggedIn {
+                    if let deviceID = qrSession.takePendingAfterLogin() {
+                        connectKimiScanned(deviceID: deviceID)
+                    } else {
+                        await kimiStore.load()
+                    }
+                }
             }
             .navigationTitle("添加电脑")
             .navigationBarTitleDisplayMode(.inline)
@@ -126,12 +134,10 @@ struct RemotePairingView: View {
                 NavigationStack {
                     if DataScannerViewController.isSupported {
                         RemoteQRScanner { code in
-                            linkText = code
-                            isScanning = false
-                            connectWithLink()
+                            handleScannedCode(code)
                         }
                         .ignoresSafeArea()
-                        .navigationTitle("扫描配对码")
+                        .navigationTitle(provider == .kimiCode ? "扫描 Kimi 二维码" : "扫描配对码")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
@@ -142,7 +148,11 @@ struct RemotePairingView: View {
                         ContentUnavailableView(
                             "这台设备不能扫码",
                             systemImage: "camera.fill",
-                            description: Text("把电脑上的配对链接复制到剪贴板，再回来粘贴。")
+                            description: Text(
+                                provider == .kimiCode
+                                    ? "在电脑上运行 `kimi rc` 查看二维码；也可以登录后从设备列表里选择电脑。"
+                                    : "把电脑上的配对链接复制到剪贴板，再回来粘贴。"
+                            )
                         )
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
@@ -158,43 +168,55 @@ struct RemotePairingView: View {
     @ViewBuilder
     private var kimiSections: some View {
         Section {
-            Text("登录 Kimi 后，可以远程控制账号下开着「远程控制」的电脑。")
+            Text("登录 Kimi 后，可以远程控制账号下开着「远程控制」的电脑；也可以扫描电脑上 `kimi rc` 显示的二维码直接连接。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
         Section("Kimi 账号") {
-            KimiLoginView(onChanged: {
-                _Concurrency.Task {
-                    kimiLoggedIn = await KimiAuthStore.shared.isLoggedIn
-                    if kimiLoggedIn {
-                        await kimiStore.load()
-                    } else {
-                        kimiStore.reset()
-                        kimiSaveError = nil
-                    }
-                }
-            })
+            KimiLoginView(onChanged: handleKimiLoginChanged)
+        }
+        if let kimiError {
+            Section {
+                Text(kimiError)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
         }
         if kimiLoggedIn {
             Section("电脑") {
-                switch kimiStore.phase {
-                case .idle, .loading:
+                Button {
+                    kimiError = nil
+                    isScanning = true
+                } label: {
+                    Label("扫描二维码", systemImage: "qrcode.viewfinder")
+                }
+                .disabled(kimiConnecting)
+
+                if kimiConnecting {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("正在读取设备…").foregroundStyle(.secondary)
+                        Text("正在连接电脑…").foregroundStyle(.secondary)
                     }
-                case let .failed(message):
-                    Text(message).font(.callout).foregroundStyle(.red)
-                case .loaded where kimiStore.devices.isEmpty:
-                    Text("没有在线设备。先在电脑上运行 `kimi rc`，并保持联网。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                case .loaded where !kimiStore.hasOnlineDevice:
-                    Text("没有在线设备。下面这些电脑现在都离线，确认它们开着并联网。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                case .loaded:
-                    EmptyView()
+                } else {
+                    switch kimiStore.phase {
+                    case .idle, .loading:
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取设备…").foregroundStyle(.secondary)
+                        }
+                    case let .failed(message):
+                        Text(message).font(.callout).foregroundStyle(.red)
+                    case .loaded where kimiStore.devices.isEmpty:
+                        Text("没有在线设备。先在电脑上运行 `kimi rc`，并保持联网。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    case .loaded where !kimiStore.hasOnlineDevice:
+                        Text("没有在线设备。下面这些电脑现在都离线，确认它们开着并联网。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    case .loaded:
+                        EmptyView()
+                    }
                 }
 
                 ForEach(kimiStore.devices) { device in
@@ -203,7 +225,7 @@ struct RemotePairingView: View {
                             onPaired(try device.savedServer())
                             dismiss()
                         } catch {
-                            kimiSaveError = "保存到钥匙串失败：\(error.localizedDescription)"
+                            kimiError = "保存到钥匙串失败：\(error.localizedDescription)"
                         }
                     } label: {
                         HStack {
@@ -220,25 +242,104 @@ struct RemotePairingView: View {
                             }
                         }
                     }
-                    .disabled(!device.isOnline)
-                }
-
-                if let kimiSaveError {
-                    Text(kimiSaveError)
-                        .font(.callout)
-                        .foregroundStyle(.red)
+                    .disabled(!device.isOnline || kimiConnecting)
                 }
 
                 Button("刷新设备") {
-                    kimiSaveError = nil
+                    kimiError = nil
                     _Concurrency.Task { await kimiStore.load() }
                 }
+                .disabled(kimiConnecting)
             }
         } else {
             Section("电脑") {
-                Text("登录 Kimi 后，这里会列出账号下的电脑。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if qrSession.pendingDeviceID != nil {
+                    Text("已扫描到电脑，请先登录 Kimi；登录完成后会自动连接。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("登录 Kimi 后，这里会列出账号下的电脑；也可以先扫描电脑上 `kimi rc` 的二维码。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    kimiError = nil
+                    isScanning = true
+                } label: {
+                    Label("扫描二维码", systemImage: "qrcode.viewfinder")
+                }
+            }
+        }
+    }
+
+    private func handleScannedCode(_ code: String) {
+        switch provider {
+        case .opencode:
+            linkText = code
+            isScanning = false
+            connectWithLink()
+        case .kimiCode:
+            isScanning = false
+            switch qrSession.handleScan(code, loggedIn: kimiLoggedIn) {
+            case .invalid:
+                kimiError = KimiRemoteQR.invalidMessage
+            case let .connect(deviceID):
+                kimiError = nil
+                connectKimiScanned(deviceID: deviceID)
+            case .waitForLogin:
+                kimiError = nil
+            }
+        }
+    }
+
+    private func connectKimiScanned(deviceID: String) {
+        guard !kimiConnecting else { return }
+        kimiConnecting = true
+        kimiError = nil
+        _Concurrency.Task {
+            do {
+                let device = try await kimiStore.connectableDevice(deviceID: deviceID)
+                do {
+                    let server = try device.savedServer()
+                    await MainActor.run {
+                        kimiConnecting = false
+                        onPaired(server)
+                        dismiss()
+                    }
+                } catch {
+                    await MainActor.run {
+                        kimiConnecting = false
+                        kimiError = "保存到钥匙串失败：\(error.localizedDescription)"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    kimiConnecting = false
+                    if case .failed = kimiStore.phase {
+                        kimiError = nil
+                    } else {
+                        kimiError = (error as? RemoteError)?.message ?? error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleKimiLoginChanged() {
+        _Concurrency.Task {
+            let loggedIn = await KimiAuthStore.shared.isLoggedIn
+            kimiLoggedIn = loggedIn
+            if loggedIn {
+                kimiError = nil
+                if let deviceID = qrSession.takePendingAfterLogin() {
+                    connectKimiScanned(deviceID: deviceID)
+                } else {
+                    await kimiStore.load()
+                }
+            } else {
+                kimiStore.reset()
+                kimiError = nil
+                qrSession.reset()
             }
         }
     }
@@ -332,6 +433,7 @@ private struct RemoteQRScanner: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onCode: (String) -> Void
+        private var didEmit = false
 
         init(onCode: @escaping (String) -> Void) {
             self.onCode = onCode
@@ -342,9 +444,11 @@ private struct RemoteQRScanner: UIViewControllerRepresentable {
             didAdd addedItems: [RecognizedItem],
             allItems: [RecognizedItem]
         ) {
+            guard !didEmit else { return }
             for item in addedItems {
                 if case let .barcode(barcode) = item,
                    let value = barcode.payloadStringValue {
+                    didEmit = true
                     onCode(value)
                     return
                 }

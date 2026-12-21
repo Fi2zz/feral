@@ -30,7 +30,7 @@ Feral ──HTTPS/WSS──► code-rc.kimi.com（Kimi relay）──► 电脑�
 - 不做本地 `kimi web` / `--host` / `server.token` 的直连方式。
 - 不做 API Key、无会员、自建 relay。
 - 不在 App 内嵌官方 Web UI / WebView。
-- 不接 `kimi rc` 的网页地址做配对；不用扫码/粘贴链接。
+- 不接 `kimi rc` 的网页地址做配对；v1 不做扫码/粘贴链接（2026-12-21 已新增扫码连接，见 `2026-12-21-kimi-code-qr-pairing-design.md`）。
 - 不做通知 / APNs、Share extension、语音通话、Live Activity。
 - 不做子代理独立轨迹（OpenCode 侧也还没做）。
 - 不做 Kimi 没有的东西：未读/已读回执与 Catch Up、Agent/profile 切换、MCP 启停、斜杠命令、跨会话全文搜索、成本、Shell 任务历史。
@@ -388,7 +388,7 @@ store 只在 `sessionID == selectedSessionID` 时把正文/工具增量写进 `m
 
 - 设置页新增「Kimi Code」区：未登录显示「登录 Kimi」；已登录显示账号名/设备数 + 「退出登录」。
 - 登录过程：加载 → 打开系统授权页 → 等待确认 → 成功/失败；取消要能回到未登录态。
-- 不做扫码、不显示 user code（`verification_uri_complete` 自带）。
+- 不显示 user code（`verification_uri_complete` 自带）；扫码连接见 `2026-12-21-kimi-code-qr-pairing-design.md`。
 
 ### 设备选择
 

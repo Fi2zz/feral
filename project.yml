@@ -105,7 +105,7 @@ targets:
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         NSMicrophoneUsageDescription: 按住说话需要录音，音频会发送给 DeepSeek 转写成文字。
-        NSCameraUsageDescription: 扫描电脑上的 OpenCode 配对二维码需要相机。
+        NSCameraUsageDescription: 扫描电脑上的 OpenCode 配对码或 Kimi Code 二维码需要相机。
         NSLocalNetworkUsageDescription: 连接同一网络里的 OpenCode 电脑。
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

@@ -28,7 +28,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>扫描电脑上的 OpenCode 配对二维码需要相机。</string>
+	<string>扫描电脑上的 OpenCode 配对码或 Kimi Code 二维码需要相机。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接同一网络里的 OpenCode 电脑。</string>
 	<key>NSMicrophoneUsageDescription</key>
