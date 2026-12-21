@@ -12,7 +12,7 @@ struct RemotePairingView: View {
     @State private var kimiLoggedIn = false
     @State private var kimiError: String?
     @State private var qrSession = KimiQRPairingSession()
-    @State private var kimiConnecting = false
+    @State private var kimiConnection = KimiQRConnection()
     @State private var linkText = ""
     @State private var manualAddress = ""
     @State private var manualToken = ""
@@ -175,7 +175,7 @@ struct RemotePairingView: View {
         Section("Kimi 账号") {
             KimiLoginView(onChanged: handleKimiLoginChanged)
         }
-        if let kimiError {
+        if let kimiError = kimiError ?? kimiConnection.error {
             Section {
                 Text(kimiError)
                     .font(.callout)
@@ -185,14 +185,14 @@ struct RemotePairingView: View {
         if kimiLoggedIn {
             Section("电脑") {
                 Button {
-                    kimiError = nil
+                    clearKimiErrors()
                     isScanning = true
                 } label: {
                     Label("扫描二维码", systemImage: "qrcode.viewfinder")
                 }
-                .disabled(kimiConnecting)
+                .disabled(kimiConnection.isConnecting)
 
-                if kimiConnecting {
+                if kimiConnection.isConnecting {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("正在连接电脑…").foregroundStyle(.secondary)
@@ -242,14 +242,14 @@ struct RemotePairingView: View {
                             }
                         }
                     }
-                    .disabled(!device.isOnline || kimiConnecting)
+                    .disabled(!device.isOnline || kimiConnection.isConnecting)
                 }
 
                 Button("刷新设备") {
-                    kimiError = nil
+                    clearKimiErrors()
                     _Concurrency.Task { await kimiStore.load() }
                 }
-                .disabled(kimiConnecting)
+                .disabled(kimiConnection.isConnecting)
             }
         } else {
             Section("电脑") {
@@ -263,13 +263,18 @@ struct RemotePairingView: View {
                         .foregroundStyle(.secondary)
                 }
                 Button {
-                    kimiError = nil
+                    clearKimiErrors()
                     isScanning = true
                 } label: {
                     Label("扫描二维码", systemImage: "qrcode.viewfinder")
                 }
             }
         }
+    }
+
+    private func clearKimiErrors() {
+        kimiError = nil
+        kimiConnection.clearError()
     }
 
     private func handleScannedCode(_ code: String) {
@@ -282,47 +287,36 @@ struct RemotePairingView: View {
             isScanning = false
             switch qrSession.handleScan(code, loggedIn: kimiLoggedIn) {
             case .invalid:
+                kimiConnection.cancel()
                 kimiError = KimiRemoteQR.invalidMessage
             case let .connect(deviceID):
-                kimiError = nil
                 connectKimiScanned(deviceID: deviceID)
             case .waitForLogin:
-                kimiError = nil
+                clearKimiErrors()
             }
         }
     }
 
     private func connectKimiScanned(deviceID: String) {
-        guard !kimiConnecting else { return }
-        kimiConnecting = true
-        kimiError = nil
-        _Concurrency.Task {
-            do {
-                let device = try await kimiStore.connectableDevice(deviceID: deviceID)
-                do {
-                    let server = try device.savedServer()
-                    await MainActor.run {
-                        kimiConnecting = false
-                        onPaired(server)
-                        dismiss()
-                    }
-                } catch {
-                    await MainActor.run {
-                        kimiConnecting = false
-                        kimiError = "保存到钥匙串失败：\(error.localizedDescription)"
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    kimiConnecting = false
-                    if case .failed = kimiStore.phase {
-                        kimiError = nil
-                    } else {
-                        kimiError = (error as? RemoteError)?.message ?? error.localizedDescription
-                    }
-                }
+        clearKimiErrors()
+        kimiConnection.connect(
+            deviceID: deviceID,
+            isStillLoggedIn: { await KimiAuthStore.shared.isLoggedIn },
+            resolve: { deviceID in
+                try await kimiStore.connectableDevice(deviceID: deviceID)
+            },
+            save: { device in
+                try device.savedServer()
+            },
+            storeFailed: {
+                if case .failed = kimiStore.phase { return true }
+                return false
+            },
+            onPaired: { server in
+                onPaired(server)
+                dismiss()
             }
-        }
+        )
     }
 
     private func handleKimiLoginChanged() {
@@ -330,13 +324,14 @@ struct RemotePairingView: View {
             let loggedIn = await KimiAuthStore.shared.isLoggedIn
             kimiLoggedIn = loggedIn
             if loggedIn {
-                kimiError = nil
+                clearKimiErrors()
                 if let deviceID = qrSession.takePendingAfterLogin() {
                     connectKimiScanned(deviceID: deviceID)
                 } else {
                     await kimiStore.load()
                 }
             } else {
+                kimiConnection.cancel()
                 kimiStore.reset()
                 kimiError = nil
                 qrSession.reset()
