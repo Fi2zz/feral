@@ -98,6 +98,19 @@ extension KimiClient {
         try await send("/api/v1/sessions/\(sessionID)/profile", body: body)
     }
 
+    func setSwarmMode(
+        server: RemoteServer, sessionID: String, enabled: Bool
+    ) async throws -> RemoteSwarmModeState? {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "agent_config": ["swarm_mode": enabled],
+        ])
+        let response: KimiSwarmProfileResponse = try await envelope(
+            "/api/v1/sessions/\(sessionID)/profile", method: "POST", body: body
+        )
+        guard let agent = response.agent else { return nil }
+        return RemoteSwarmModeState(enabled: agent.swarmMode, revision: agent.profileRevision)
+    }
+
     func mcpServers(server: RemoteServer) async throws -> [RemoteMCPServer] {
         let servers: [KimiMCPServerDTO] = try await envelope("/api/v1/mcp/servers")
         return servers.map(KimiMapping.mcp)
@@ -173,6 +186,20 @@ private nonisolated struct ExportBody: Encodable {
     private enum CodingKeys: String, CodingKey {
         case webLog = "web_log"
         case desktop
+    }
+}
+
+private nonisolated struct KimiSwarmProfileResponse: Decodable {
+    var agent: KimiSwarmAgentState?
+}
+
+private nonisolated struct KimiSwarmAgentState: Decodable {
+    var swarmMode: Bool
+    var profileRevision: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case swarmMode = "swarm_mode"
+        case profileRevision = "profile_revision"
     }
 }
 

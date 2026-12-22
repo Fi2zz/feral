@@ -94,6 +94,11 @@ final class RemoteMonitorStore {
     private(set) var subagentSessions: [String: RemoteSession] = [:]
     private(set) var subagentTranscripts: [String: RemoteSubagentTranscript] = [:]
     private(set) var subagentActivity: [String: String] = [:]
+    private(set) var swarmModeEnabled = false
+    private var swarmProfileRevision: Int?
+    private var swarmModeSwitching = false
+
+    var swarmModeSupported: Bool { server.provider == .kimiCode }
     /// 每次成功连接递增；打开的子代理 sheet 靠它重连后重拉最新页。
     private(set) var connectionGeneration = 0
     private(set) var subagentError: String?
@@ -406,6 +411,7 @@ final class RemoteMonitorStore {
         cancelDetailLoading()
         phase = .idle
         activeSessionIDs = []
+        swarmProfileRevision = nil
     }
 
     func refresh() async {
@@ -435,6 +441,8 @@ final class RemoteMonitorStore {
         contextUsage = nil
         sendError = nil
         pendingError = nil
+        swarmModeEnabled = false
+        swarmProfileRevision = nil
         messages = cache.loadMessages(sessionID: sessionID)?.map(\.message) ?? []
         inbox = cache.loadInbox(sessionID: sessionID) ?? []
         pendingPermissions = []
@@ -753,6 +761,28 @@ final class RemoteMonitorStore {
         } catch {
             if let message = Self.visibleMessage(error) { controlError = message }
         }
+    }
+
+    func setSwarmMode(_ enabled: Bool) async {
+        guard swarmModeSupported, !swarmModeSwitching, let sessionID = selectedSessionID else { return }
+        swarmModeSwitching = true
+        defer { swarmModeSwitching = false }
+        do {
+            if let state = try await api.setSwarmMode(server: server, sessionID: sessionID, enabled: enabled) {
+                applySwarmMode(state.enabled, revision: state.revision)
+            } else {
+                swarmModeEnabled = enabled
+            }
+            sendError = nil
+        } catch {
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    private func applySwarmMode(_ enabled: Bool, revision: Int?) {
+        if let revision, let current = swarmProfileRevision, revision < current { return }
+        swarmModeEnabled = enabled
+        if let revision { swarmProfileRevision = revision }
     }
 
     func switchAgent(_ agent: RemoteAgentInfo) async {
@@ -1270,7 +1300,7 @@ final class RemoteMonitorStore {
     }
 
     func subagentCard(
-        parentSessionID: String, toolID: String
+        parentSessionID: String, toolID: String, childSessionID: String? = nil
     ) -> RemoteSubagentCardModel? {
         guard capabilities.subagentSessions else { return nil }
         let source: [RemoteMessage]
@@ -1291,7 +1321,8 @@ final class RemoteMonitorStore {
             pendingPermissions: pendingPermissions,
             pendingForms: pendingForms,
             supportsSubagents: true,
-            subagentActivity: subagentActivity
+            subagentActivity: subagentActivity,
+            childSessionID: childSessionID
         )
     }
 
@@ -1448,8 +1479,10 @@ final class RemoteMonitorStore {
 
         var toolChildren: [String: String] = [:]
         for tool in messages.flatMap(\.tools) where tool.isSubagentCall {
-            if let childID = nonEmptyString(tool.subagentSessionID),
-               !deletedSubagentIDs.contains(childID) {
+            let childIDs = tool.subagentSessionIDs.isEmpty
+                ? [tool.subagentSessionID].compactMap { $0 } : tool.subagentSessionIDs
+            for childID in childIDs where nonEmptyString(childID) != nil
+                && !deletedSubagentIDs.contains(childID) {
                 toolChildren[childID] = rootID
             }
         }
@@ -1556,6 +1589,22 @@ final class RemoteMonitorStore {
             }
         } catch {
             // 404 / 断网只是少一张可点开的卡片，不影响根会话。
+        }
+    }
+
+    private func registerSubagentChildren(
+        messageID: String, toolID: String, parentSessionID: String
+    ) {
+        let source = parentSessionID == selectedSessionID
+            ? messages : (subagentTranscripts[parentSessionID]?.messages ?? [])
+        guard let tool = source.first(where: { $0.id == messageID })?.tools
+            .first(where: { $0.id == toolID }), tool.isSubagentCall else { return }
+        let ids = tool.subagentSessionIDs.isEmpty
+            ? [tool.subagentSessionID].compactMap { $0 } : tool.subagentSessionIDs
+        for childID in ids where childID != parentSessionID {
+            registerSubagentEvent(
+                RemoteSubagentToolInfo(sessionID: childID), parentSessionID: parentSessionID
+            )
         }
     }
 
@@ -1733,12 +1782,7 @@ final class RemoteMonitorStore {
                         output: output, input: input, subagent: subagent
                     )
                 }
-                if let subagent,
-                   let tool = messages.first(where: { $0.id == messageID })?
-                       .tools.first(where: { $0.id == toolID }),
-                   tool.isSubagentCall {
-                    registerSubagentEvent(subagent, parentSessionID: sessionID)
-                }
+                registerSubagentChildren(messageID: messageID, toolID: toolID, parentSessionID: sessionID)
             } else {
                 guard subagentTranscripts[sessionID]?.isUnavailable != true else { return }
                 noteSubagentToolActivity(
@@ -1750,13 +1794,7 @@ final class RemoteMonitorStore {
                         output: output, input: input, subagent: subagent
                     )
                 }
-                if let subagent,
-                   let tool = subagentTranscripts[sessionID]?.messages
-                       .first(where: { $0.id == messageID })?
-                       .tools.first(where: { $0.id == toolID }),
-                   tool.isSubagentCall {
-                    registerSubagentEvent(subagent, parentSessionID: sessionID)
-                }
+                registerSubagentChildren(messageID: messageID, toolID: toolID, parentSessionID: sessionID)
             }
         case let .sessionRenamed(sessionID, title):
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
@@ -1881,6 +1919,9 @@ final class RemoteMonitorStore {
         case let .agentState(sessionID, model, _, _):
             guard let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
             sessions[index].model = model
+        case let .swarmModeUpdated(sessionID, enabled, revision):
+            guard sessionID == selectedSessionID else { return }
+            applySwarmMode(enabled, revision: revision)
         case .ignored:
             break
         }

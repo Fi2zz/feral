@@ -10,12 +10,12 @@ nonisolated enum RemoteSubagentPhase: Equatable, Sendable {
 }
 
 nonisolated struct RemoteSubagentCardModel: Identifiable, Equatable, Sendable {
-    let id: String
-    let sessionID: String?
-    let title: String
-    let detail: String?
-    let agent: String?
-    let phase: RemoteSubagentPhase
+    var id: String
+    var sessionID: String?
+    var title: String
+    var detail: String?
+    var agent: String?
+    var phase: RemoteSubagentPhase
     var activity: String? = nil
 }
 
@@ -24,8 +24,17 @@ nonisolated struct RemoteSubagentBarSummary: Equatable, Sendable {
     var waiting: Int
 }
 
-/// 把根/子会话消息里的子代理工具调用映射为卡片和数量条。
+/// 把根/子会话消息里的子代理工具调用映射为卡片。
 nonisolated enum RemoteSubagentPresenter {
+    private struct Scope {
+        var sessions: [String: RemoteSession]
+        var active: Set<String>
+        var permissions: [RemotePermissionRequest]
+        var forms: [RemoteFormRequest]
+        var activity: [String: String]
+        var enabled: Bool
+    }
+
     static func card(
         for tool: RemoteTool,
         subagentSessions: [String: RemoteSession],
@@ -33,33 +42,15 @@ nonisolated enum RemoteSubagentPresenter {
         pendingPermissions: [RemotePermissionRequest],
         pendingForms: [RemoteFormRequest],
         supportsSubagents: Bool,
-        subagentActivity: [String: String] = [:]
+        subagentActivity: [String: String] = [:],
+        childSessionID: String? = nil
     ) -> RemoteSubagentCardModel? {
-        guard supportsSubagents, tool.isSubagentCall else { return nil }
-        let child = tool.subagentSessionID.flatMap { subagentSessions[$0] }
-        let agent = nonEmpty(tool.subagentAgent) ?? nonEmpty(child?.agent)
-        let childTitle = nonEmpty(child?.title)
-        let agentTitle = RemoteTurnLabel.capitalized(agent)
-        let title = childTitle ?? agentTitle ?? "子代理"
-        let description = nonEmpty(tool.subagentDescription)
-        let detail = description ?? (
-            agentTitle != nil && agentTitle != title ? agentTitle : nil
+        let scope = Scope(
+            sessions: subagentSessions, active: activeSessionIDs,
+            permissions: pendingPermissions, forms: pendingForms,
+            activity: subagentActivity, enabled: supportsSubagents
         )
-        let phase = phase(
-            of: tool, childID: tool.subagentSessionID,
-            activeSessionIDs: activeSessionIDs,
-            pendingPermissions: pendingPermissions, pendingForms: pendingForms
-        )
-        return RemoteSubagentCardModel(
-            id: tool.id,
-            sessionID: tool.subagentSessionID,
-            title: title,
-            detail: detail,
-            agent: agent,
-            phase: phase,
-            activity: phase == .running
-                ? tool.subagentSessionID.flatMap { subagentActivity[$0] } : nil
-        )
+        return makeCard(tool: tool, childID: childSessionID ?? tool.subagentSessionID, scope: scope)
     }
 
     static func cards(
@@ -71,61 +62,71 @@ nonisolated enum RemoteSubagentPresenter {
         supportsSubagents: Bool,
         subagentActivity: [String: String] = [:]
     ) -> [RemoteSubagentCardModel] {
-        guard supportsSubagents else { return [] }
-        return tools.compactMap {
-            card(
-                for: $0, subagentSessions: subagentSessions,
-                activeSessionIDs: activeSessionIDs,
-                pendingPermissions: pendingPermissions,
-                pendingForms: pendingForms, supportsSubagents: true,
-                subagentActivity: subagentActivity
-            )
+        let scope = Scope(
+            sessions: subagentSessions, active: activeSessionIDs,
+            permissions: pendingPermissions, forms: pendingForms,
+            activity: subagentActivity, enabled: supportsSubagents
+        )
+        return tools.flatMap { cardsForTool($0, scope: scope) }
+    }
+
+    private static func cardsForTool(_ tool: RemoteTool, scope: Scope) -> [RemoteSubagentCardModel] {
+        guard scope.enabled, tool.isSubagentCall else { return [] }
+        let ids = childIDs(for: tool)
+        guard ids.count > 1 else {
+            return makeCard(tool: tool, childID: ids.first, scope: scope).map { [$0] } ?? []
+        }
+        return ids.enumerated().compactMap { index, childID in
+            guard var card = makeCard(tool: tool, childID: childID, scope: scope) else { return nil }
+            card.id = "\(tool.id)#\(childID)"
+            card.title = nonEmpty(scope.sessions[childID]?.title) ?? "成员 \(index + 1)"
+            let items = tool.subagentItemSummaries
+            card.detail = (items.indices.contains(index) ? items[index] : nil)
+                ?? nonEmpty(tool.subagentDescription) ?? card.detail
+            return card
         }
     }
 
-    static func barSummary(
-        rootSessionID: String?,
-        parentIDs: [String: String?],
-        tools: [RemoteTool],
-        subagentSessions: [String: RemoteSession],
-        activeSessionIDs: Set<String>,
-        pendingPermissions: [RemotePermissionRequest],
-        pendingForms: [RemoteFormRequest],
-        supportsSubagents: Bool
-    ) -> RemoteSubagentBarSummary {
-        guard supportsSubagents, let rootSessionID else {
-            return RemoteSubagentBarSummary(active: 0, waiting: 0)
+    private static func childIDs(for tool: RemoteTool) -> [String] {
+        if !tool.subagentSessionIDs.isEmpty {
+            var seen: Set<String> = []
+            return tool.subagentSessionIDs.filter { seen.insert($0).inserted }
         }
-        let candidates = descendants(of: rootSessionID, parentIDs: parentIDs, sessions: subagentSessions)
-        let waitingIDs = Set(
-            candidates.filter { id in
-                pendingPermissions.contains { $0.sessionID == id }
-                    || pendingForms.contains { $0.sessionID == id && !$0.isGlobal }
-            }
+        return nonEmpty(tool.subagentSessionID).map { [$0] } ?? []
+    }
+
+    private static func makeCard(tool: RemoteTool, childID: String?, scope: Scope) -> RemoteSubagentCardModel? {
+        guard scope.enabled, tool.isSubagentCall else { return nil }
+        let child = childID.flatMap { scope.sessions[$0] }
+        let agent = nonEmpty(tool.subagentAgent) ?? nonEmpty(child?.agent)
+        let childTitle = nonEmpty(child?.title)
+        let agentTitle = RemoteTurnLabel.capitalized(agent)
+        let title = childTitle ?? agentTitle ?? "子代理"
+        let description = nonEmpty(tool.subagentDescription)
+        let detail = description ?? (agentTitle != nil && agentTitle != title ? agentTitle : nil)
+        let phase = phase(
+            of: tool, childID: childID, activeSessionIDs: scope.active,
+            pendingPermissions: scope.permissions, pendingForms: scope.forms
         )
-        let activeIDs = Set(
-            candidates.filter { activeSessionIDs.contains($0) && !waitingIDs.contains($0) }
-        )
-        let startingTools = Set(
-            tools.compactMap { tool -> String? in
-                guard tool.isSubagentCall, tool.status == .running,
-                      nonEmpty(tool.subagentSessionID) == nil
-                else { return nil }
-                return tool.id
-            }
-        )
-        return RemoteSubagentBarSummary(
-            active: activeIDs.count + startingTools.count,
-            waiting: waitingIDs.count
+        return RemoteSubagentCardModel(
+            id: tool.id, sessionID: childID, title: title, detail: detail,
+            agent: agent, phase: phase,
+            activity: phase == .running ? childID.flatMap { scope.activity[$0] } : nil
         )
     }
 
+    static func nonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "未命名会话" else { return nil }
+        return trimmed
+    }
+}
+
+extension RemoteSubagentPresenter {
     private static func phase(
-        of tool: RemoteTool,
-        childID: String?,
-        activeSessionIDs: Set<String>,
-        pendingPermissions: [RemotePermissionRequest],
-        pendingForms: [RemoteFormRequest]
+        of tool: RemoteTool, childID: String?, activeSessionIDs: Set<String>,
+        pendingPermissions: [RemotePermissionRequest], pendingForms: [RemoteFormRequest]
     ) -> RemoteSubagentPhase {
         if tool.status == .failed { return .failed }
         if let childID {
@@ -137,41 +138,5 @@ nonisolated enum RemoteSubagentPresenter {
         if tool.status == .succeeded { return .done }
         if tool.status == .running, nonEmpty(childID) == nil { return .starting }
         return .running
-    }
-
-    private static func descendants(
-        of rootID: String,
-        parentIDs: [String: String?],
-        sessions: [String: RemoteSession]
-    ) -> Set<String> {
-        var links: [String: String] = [:]
-        for (child, parent) in parentIDs {
-            if let parent = nonEmpty(parent) {
-                links[child] = parent
-            }
-        }
-        // 元数据里带了 parentID 但 lineage 表暂缺时补齐；已有 lineage 不被覆盖。
-        for (id, session) in sessions where links[id] == nil {
-            if let parent = nonEmpty(session.parentID) {
-                links[id] = parent
-            }
-        }
-        var result: Set<String> = [rootID]
-        var changed = true
-        while changed {
-            changed = false
-            for (child, parent) in links where result.contains(parent) {
-                if result.insert(child).inserted { changed = true }
-            }
-        }
-        result.remove(rootID)
-        return result
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "未命名会话" else { return nil }
-        return trimmed
     }
 }

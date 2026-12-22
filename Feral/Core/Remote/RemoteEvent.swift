@@ -33,6 +33,7 @@ nonisolated enum RemoteEvent: Equatable, Sendable {
     case contextUsage(RemoteContextUsage)
     case tasks(sessionID: String, shells: [RemoteShell], jobs: [RemoteJob])
     case agentState(sessionID: String, model: String?, thinking: String?, permissionMode: String?)
+    case swarmModeUpdated(sessionID: String, enabled: Bool, revision: Int?)
     case ignored
 }
 

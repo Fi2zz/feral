@@ -223,7 +223,8 @@ nonisolated struct KimiFrameRouter {
             ? RemoteSubagentToolInfo(
                 sessionID: tool.subagentSessionID,
                 agent: tool.subagentAgent,
-                description: tool.subagentDescription
+                description: tool.subagentDescription,
+                sessionIDs: tool.subagentSessionIDs
             )
             : nil
         return [.tool(
@@ -250,12 +251,20 @@ nonisolated struct KimiFrameRouter {
         guard let rawSession = sessionID(object), isFocused(rawSession),
               KimiSubagentKey.mainAgentID(object["agent_id"] as? String)
         else { return [] }
-        return [.agentState(
+        var events: [RemoteEvent] = [.agentState(
             sessionID: rawSession,
             model: object["model"] as? String,
             thinking: object["thinking"] as? String,
             permissionMode: object["permission_mode"] as? String
         )]
+        if let swarm = object["swarm_mode"] as? Bool {
+            events.append(.swarmModeUpdated(
+                sessionID: rawSession,
+                enabled: swarm,
+                revision: object["profile_revision"] as? Int
+            ))
+        }
+        return events
     }
 
     private func handleContext(_ object: [String: Any]) -> [RemoteEvent] {

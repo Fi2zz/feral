@@ -41,13 +41,25 @@ nonisolated enum KimiSubagentSupport {
     static func subagentToolName(_ name: String?) -> Bool {
         let lowered = (name ?? "").lowercased()
         return lowered == "task" || lowered == "subagent" || lowered == "agent"
+            || lowered == "agentswarm"
     }
 
-    static func childAgentID(from refs: [KimiAgentRefDTO]?) -> String? {
-        guard let refs, !refs.isEmpty else { return nil }
-        let picked = refs.first { $0.role == "child" } ?? refs.first
-        guard let agentID = picked?.agentID, !agentID.isEmpty, agentID != "main" else { return nil }
-        return agentID
+    static func childAgentIDs(from refs: [KimiAgentRefDTO]?) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for ref in refs ?? [] where !ref.agentID.isEmpty && ref.agentID != "main" {
+            if seen.insert(ref.agentID).inserted { result.append(ref.agentID) }
+        }
+        return result
+    }
+
+    static func swarmItems(from input: KimiJSON?) -> [String] {
+        guard case let .object(fields) = input,
+              case let .array(items) = fields["items"] else { return [] }
+        return items.compactMap { item -> String? in
+            guard case let .string(text) = item else { return nil }
+            return nonEmpty(text)
+        }
     }
 
     static func nonEmpty(_ value: String?) -> String? {

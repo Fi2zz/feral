@@ -81,7 +81,11 @@ struct RemoteSubagentSheet: View {
     }
 
     private var liveCard: RemoteSubagentCardModel? {
-        store.subagentCard(parentSessionID: target.parentSessionID, toolID: target.toolID)
+        store.subagentCard(
+            parentSessionID: target.parentSessionID,
+            toolID: target.toolID,
+            childSessionID: target.sessionID
+        )
     }
 
     private var title: String {

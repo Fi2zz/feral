@@ -22,6 +22,7 @@ protocol RemoteAPI: Sendable {
         server: RemoteServer, sessionID: String, model: RemoteModelInfo, variant: String?
     ) async throws
     func switchAgent(server: RemoteServer, sessionID: String, agent: String) async throws
+    func setSwarmMode(server: RemoteServer, sessionID: String, enabled: Bool) async throws -> RemoteSwarmModeState?
     func mcpServers(server: RemoteServer) async throws -> [RemoteMCPServer]
     func setMCPConnected(server: RemoteServer, name: String, connected: Bool) async throws
     func listDirectory(server: RemoteServer, directory: String, path: String?) async throws -> RemoteFileListing
@@ -101,6 +102,8 @@ extension RemoteAPI {
 
     /// OpenCode 的 SSE 是全局的；Kimi 需要按会话订阅。
     func focusSession(_ sessionID: String?) async {}
+
+    func setSwarmMode(server: RemoteServer, sessionID: String, enabled: Bool) async throws -> RemoteSwarmModeState? { nil }
 
     /// 只有 Kimi 的历史图片带 ref；OpenCode 的图片在消息里已经是 Data。
     func media(server: RemoteServer, sessionID: String, fileID: String) async throws -> Data {

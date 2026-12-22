@@ -112,10 +112,10 @@ struct KimiSubagentRouterTests {
         #expect(router.handle(#"{"type":"context","session_id":"s1","agent_id":"child-1","context_tokens":9}"#).isEmpty)
     }
 
-    @Test("isSubagentCall 覆盖 Agent 且不包含 AgentSwarm")
+    @Test("isSubagentCall 覆盖 Agent 与 AgentSwarm")
     func subagentToolNames() {
         #expect(RemoteTool(id: "1", name: "Agent", status: .running).isSubagentCall)
         #expect(RemoteTool(id: "2", name: "task", status: .running).isSubagentCall)
-        #expect(!RemoteTool(id: "3", name: "AgentSwarm", status: .running).isSubagentCall)
+        #expect(RemoteTool(id: "3", name: "AgentSwarm", status: .running).isSubagentCall)
     }
 }

@@ -178,6 +178,14 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         try await switchAgentHandler(server, sessionID, agent)
     }
 
+    var setSwarmModeHandler: (RemoteServer, String, Bool) async throws -> RemoteSwarmModeState? = { _, _, enabled in
+        RemoteSwarmModeState(enabled: enabled, revision: nil)
+    }
+
+    func setSwarmMode(server: RemoteServer, sessionID: String, enabled: Bool) async throws -> RemoteSwarmModeState? {
+        try await setSwarmModeHandler(server, sessionID, enabled)
+    }
+
     func mcpServers(server: RemoteServer) async throws -> [RemoteMCPServer] {
         try await mcpServersHandler(server)
     }

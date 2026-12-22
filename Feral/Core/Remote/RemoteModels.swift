@@ -426,15 +426,27 @@ nonisolated enum RemoteMessageStatus: Equatable, Sendable {
     case failed(String)
 }
 
+nonisolated struct RemoteSwarmModeState: Equatable, Sendable {
+    var enabled: Bool
+    var revision: Int?
+}
+
 nonisolated struct RemoteSubagentToolInfo: Equatable, Sendable {
     var sessionID: String?
     var agent: String?
     var description: String?
+    var sessionIDs: [String]?
 
-    init(sessionID: String? = nil, agent: String? = nil, description: String? = nil) {
+    init(
+        sessionID: String? = nil,
+        agent: String? = nil,
+        description: String? = nil,
+        sessionIDs: [String]? = nil
+    ) {
         self.sessionID = sessionID
         self.agent = agent
         self.description = description
+        self.sessionIDs = sessionIDs
     }
 }
 
@@ -455,12 +467,14 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     var subagentSessionID: String? = nil
     var subagentAgent: String? = nil
     var subagentDescription: String? = nil
+    var subagentSessionIDs: [String] = []
+    var subagentItemSummaries: [String] = []
     /// 本轮实际写入/修改的文件；只读工具不填，用于文档卡片识别。
     var changedFiles: [String] = []
 
     var isSubagentCall: Bool {
         let name = name.lowercased()
-        return name == "subagent" || name == "task" || name == "agent"
+        return name == "subagent" || name == "task" || name == "agent" || name == "agentswarm"
     }
 
     mutating func mergeSubagent(_ info: RemoteSubagentToolInfo) {
@@ -472,6 +486,9 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
         }
         if subagentDescription == nil, let description = info.description, !description.isEmpty {
             subagentDescription = description
+        }
+        if let sessionIDs = info.sessionIDs, !sessionIDs.isEmpty {
+            subagentSessionIDs = sessionIDs
         }
     }
 }

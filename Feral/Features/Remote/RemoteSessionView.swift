@@ -408,7 +408,8 @@ struct RemoteSessionView: View {
     }
 
     private var modelButton: some View {
-        ModelPillButton(title: currentModelTitle, isPresented: $isShowingModelPicker) {
+        let title = store.swarmModeEnabled ? "\(currentModelTitle) · Swarm" : currentModelTitle
+        return ModelPillButton(title: title, isPresented: $isShowingModelPicker) {
             modelPickerPanel
         }
         // 先用 maxWidth 截断超长模型名，再 fixedSize 保住药丸的自然宽度；
@@ -424,6 +425,10 @@ struct RemoteSessionView: View {
             selectedModelID: currentModelInfo?.id,
             selectedEffortID: currentModelInfo == nil ? nil : currentModelVariant,
             emptyMessage: "没有读到可选模型。",
+            swarmEnabled: store.swarmModeSupported ? Binding(
+                get: { store.swarmModeEnabled },
+                set: { enabled in _Concurrency.Task { await store.setSwarmMode(enabled) } }
+            ) : nil,
             onSelectModel: { option in
                 guard let model = store.models.first(where: { $0.id == option.id }) else { return }
                 selectModel(model)

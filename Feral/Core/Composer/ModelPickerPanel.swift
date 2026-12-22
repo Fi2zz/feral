@@ -59,6 +59,7 @@ struct ModelPickerPanel: View {
     let emptyMessage: String
     let notice: String?
     let agentEnabled: Binding<Bool>?
+    let swarmEnabled: Binding<Bool>?
     let allowsModelChange: Bool
     let allowsEffortChange: Bool
     let onSelectModel: (ModelPickerOption) -> Void
@@ -75,6 +76,7 @@ struct ModelPickerPanel: View {
         emptyMessage: String = "没有可选模型。",
         notice: String? = nil,
         agentEnabled: Binding<Bool>? = nil,
+        swarmEnabled: Binding<Bool>? = nil,
         allowsModelChange: Bool = true,
         allowsEffortChange: Bool = true,
         onSelectModel: @escaping (ModelPickerOption) -> Void,
@@ -86,6 +88,7 @@ struct ModelPickerPanel: View {
         self.emptyMessage = emptyMessage
         self.notice = notice
         self.agentEnabled = agentEnabled
+        self.swarmEnabled = swarmEnabled
         self.allowsModelChange = allowsModelChange
         self.allowsEffortChange = allowsEffortChange
         self.onSelectModel = onSelectModel
@@ -128,6 +131,10 @@ struct ModelPickerPanel: View {
                 if let agentEnabled {
                     Divider()
                     agentRow(agentEnabled)
+                }
+                if let swarmEnabled {
+                    Divider()
+                    swarmRow(swarmEnabled)
                 }
             }
         }
@@ -221,6 +228,14 @@ struct ModelPickerPanel: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+    }
+
+    private func swarmRow(_ enabled: Binding<Bool>) -> some View {
+        Toggle("Swarm 模式", isOn: enabled)
+            .font(.subheadline)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .accessibilityIdentifier("remote.swarmToggle")
     }
 
     private func agentRow(_ enabled: Binding<Bool>) -> some View {
