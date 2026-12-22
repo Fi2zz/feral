@@ -53,7 +53,7 @@ struct RemoteFileSendTests {
         #expect(cache.loadOutbox().first?.files == [])
     }
 
-    @Test("outbox 里过期文件被移除，纯文件消息不会无限重试")
+    @Test("outbox 里过期文件保留原项并停止自动重试")
     @MainActor
     func outboxExpiry() async {
         let root = FileManager.default.temporaryDirectory
@@ -81,7 +81,8 @@ struct RemoteFileSendTests {
         await store.connect()
         await store.flushOutbox()
 
-        #expect(store.outbox.isEmpty)
+        #expect(store.outbox.count == 1)
+        #expect(store.outbox.first?.state == .attachmentExpired)
         #expect(api.promptCalls.isEmpty)
     }
 
@@ -96,10 +97,10 @@ struct RemoteFileSendTests {
         )
 
         let body = try #require(MockRemoteServer.body(of: MockRemoteServer.lastRequest))
-        let text = String(decoding: body, as: UTF8.self)
-        #expect(text.contains(#""metadata""#))
-        #expect(text.contains(#""attachments""#))
-        #expect(text.contains(#""path":"/tmp/oc/a.txt""#))
-        #expect(!text.contains(#""files""#))
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let metadata = try #require(json["metadata"] as? [String: Any])
+        let attachments = try #require(metadata["attachments"] as? [[String: Any]])
+        #expect(attachments.first?["path"] as? String == "/tmp/oc/a.txt")
+        #expect(json["files"] == nil)
     }
 }

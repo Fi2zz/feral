@@ -167,11 +167,21 @@ extension KimiMapping {
             }
             return nil
         }
+        let files = (item.attachments ?? []).compactMap { attachment -> RemoteFileReference? in
+            guard attachment.kind != "image", let fileID = attachment.fileID else { return nil }
+            return RemoteFileReference(
+                name: attachment.name ?? fileID,
+                mime: attachment.mediaType ?? "application/octet-stream",
+                path: "", fileID: fileID
+            )
+        }
         return RemoteMessage(
             id: item.itemID,
             role: .user,
             text: item.text ?? "",
-            images: images
+            images: images,
+            files: files,
+            promptIDs: item.promptIDs ?? []
         )
     }
 

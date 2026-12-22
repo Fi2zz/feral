@@ -42,7 +42,9 @@ struct KimiPromptTests {
         ))
         let body = try #require(body(of: MockRemoteServer.lastRequest))
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect(json["prompt_id"] as? String == "msg_1")
+        #expect(json["prompt_id"] == nil)
+        #expect(MockRemoteServer.lastRequest?.httpMethod == "PUT")
+        #expect(MockRemoteServer.lastRequest?.url?.path.hasSuffix("/prompts/msg_1") == true)
         let content = try #require(json["content"] as? [[String: Any]])
         #expect(content.first?["text"] as? String == "看这张图")
         let image = try #require(content.last)
@@ -59,7 +61,11 @@ struct KimiPromptTests {
             server: testKimiServer(), sessionID: "s1", text: "补充",
             images: [], files: [], delivery: .steer, messageID: "msg_2"
         )
-        #expect(MockRemoteServer.lastRequest?.url?.path.hasSuffix("/steer") == true)
+        #expect(MockRemoteServer.lastRequest?.httpMethod == "PUT")
+        #expect(MockRemoteServer.lastRequest?.url?.path.hasSuffix("/prompts/msg_2") == true)
+        let body = try #require(self.body(of: MockRemoteServer.lastRequest))
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["delivery"] as? String == "steer")
     }
 
     @Test("排队列表只取 queued，取消走 abort")

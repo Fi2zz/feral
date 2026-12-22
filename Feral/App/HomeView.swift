@@ -37,6 +37,7 @@ struct HomeView: View {
     @State private var showsCatchUp = false
     @State private var isControl = false
     @State private var isDiagnosing = false
+    @State private var pendingRepairAfterDiagnostics = false
     @State private var speechEnabled = SpeechSettings.enabled()
     @State private var dialog: ConversationDialog?
     @State private var renameText = ""
@@ -101,7 +102,9 @@ struct HomeView: View {
                 store: store
             )
         }
-        .sheet(isPresented: $isRepairing) {
+        .sheet(isPresented: $isRepairing, onDismiss: {
+            if let store = computer.store { _Concurrency.Task { await store.retry() } }
+        }) {
             RemotePairingView(initialProvider: computer.currentComputer?.provider ?? .opencode) { server in
                 isRepairing = false
                 computer.add(server)
@@ -127,9 +130,20 @@ struct HomeView: View {
                 RemoteControlView(store: computerStore)
             }
         }
-        .sheet(isPresented: $isDiagnosing) {
+        .sheet(isPresented: $isDiagnosing, onDismiss: {
+            if pendingRepairAfterDiagnostics {
+                pendingRepairAfterDiagnostics = false
+                isRepairing = true
+            }
+        }) {
             if let computerStore = computer.store {
-                RemoteDiagnosticsView(server: computerStore.server)
+                RemoteDiagnosticsView(
+                    store: computerStore,
+                    onRepair: {
+                        pendingRepairAfterDiagnostics = true
+                        isDiagnosing = false
+                    }
+                )
             }
         }
         .alert(

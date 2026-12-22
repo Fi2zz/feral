@@ -16,6 +16,7 @@ struct RemoteFileAttachment: Identifiable, Equatable {
     var sourceURL: URL?
     var byteCount: Int64?
     var status: Status
+    var uploadedReference: RemoteFileReference?
 
     init(
         id: UUID = UUID(),
@@ -25,7 +26,8 @@ struct RemoteFileAttachment: Identifiable, Equatable {
         relativePath: String? = nil,
         sourceURL: URL? = nil,
         byteCount: Int64? = nil,
-        status: Status
+        status: Status,
+        uploadedReference: RemoteFileReference? = nil
     ) {
         self.id = id
         self.name = name
@@ -35,9 +37,11 @@ struct RemoteFileAttachment: Identifiable, Equatable {
         self.sourceURL = sourceURL
         self.byteCount = byteCount
         self.status = status
+        self.uploadedReference = uploadedReference
     }
 
     var reference: RemoteFileReference? {
+        if let uploadedReference { return uploadedReference }
         guard status == .ready, let absolutePath else { return nil }
         return RemoteFileReference(name: name, mime: mime, path: absolutePath)
     }

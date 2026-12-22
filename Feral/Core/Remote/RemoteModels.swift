@@ -211,6 +211,7 @@ nonisolated struct RemoteServerInfo: Decodable, Equatable, Sendable {
     /// Kimi 的 meta 字段；OpenCode 为 nil。
     var product: String? = nil
     var kapVersion: String? = nil
+    var capabilities: KimiCapabilities? = nil
 
     /// 带 token 的已配对 server 只可能是同一台；无 token 的手动地址要求地址列表有交集。
     func identifies(_ server: RemoteServer) -> Bool {
@@ -225,12 +226,21 @@ nonisolated struct RemoteServerInfo: Decodable, Equatable, Sendable {
 }
 
 /// 发给 agent 的服务端文件引用；走 prompt 的 `metadata.attachments`。
+nonisolated struct RemoteUploadedFile: Equatable, Sendable {
+    var fileID: String
+    var size: Int
+    var name: String
+    var mime: String
+}
+
 nonisolated struct RemoteFileReference: Codable, Equatable, Identifiable, Sendable {
     var name: String
     var mime: String
     var path: String
+    var fileID: String? = nil
+    var byteCount: Int? = nil
 
-    var id: String { path }
+    var id: String { fileID ?? path }
 
     /// 桌面端一致的模型可见引用行；展示时会被剥掉。
     static func referenceLine(_ file: RemoteFileReference) -> String {
@@ -516,6 +526,7 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
     var status: RemoteMessageStatus
     var images: [RemoteImage]
     var files: [RemoteFileReference] = []
+    var promptIDs: [String] = []
     /// assistant 这一步用的模型、agent 和耗时；其他角色为 nil。
     var model: RemoteMessageModel? = nil
     var agent: String? = nil
@@ -537,7 +548,8 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
         agent: String? = nil,
         durationMilliseconds: Int64? = nil,
         createdMilliseconds: Double? = nil,
-        completedMilliseconds: Double? = nil
+        completedMilliseconds: Double? = nil,
+        promptIDs: [String] = []
     ) {
         self.id = id
         self.role = role
@@ -552,6 +564,7 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
         self.durationMilliseconds = durationMilliseconds
         self.createdMilliseconds = createdMilliseconds
         self.completedMilliseconds = completedMilliseconds
+        self.promptIDs = promptIDs
     }
 }
 
@@ -789,6 +802,19 @@ nonisolated struct RemotePromptReceipt: Equatable, Sendable {
     var promptID: String
     var userMessageID: String?
     var status: RemotePromptStatus
+}
+
+nonisolated struct RemotePromptRequest {
+    var server: RemoteServer
+    var sessionID: String
+    var text: String
+    var images: [RemoteImage]
+    var files: [RemoteFileReference]
+    var delivery: RemoteDelivery?
+    var messageID: String
+    var submissionMode: RemoteSubmissionMode?
+    var contentData: Data?
+    var allowRouteFallback: Bool
 }
 
 nonisolated enum RemoteDelivery: String, Codable, Equatable, Sendable {

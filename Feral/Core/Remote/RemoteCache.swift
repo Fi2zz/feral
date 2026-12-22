@@ -2,20 +2,41 @@ import Foundation
 
 /// 阶段 4：独立的远程展示缓存与 outbox。只写 Application Support，
 /// 不进 SwiftData、不进本地搜索；token 不在这里。
+nonisolated enum RemoteOutboxState: String, Codable, Sendable {
+    case pending
+    case uncertain
+    case conflict
+    case attachmentExpired
+}
+
+nonisolated enum RemoteSubmissionMode: String, Codable, Sendable {
+    case put
+    case post
+}
+
 nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var sessionID: String
     var text: String
-    var delivery: RemoteDelivery
+    var delivery: RemoteDelivery?
     var images: [RemoteImage] = []
     var files: [RemoteFileReference] = []
-    /// 发送时的项目目录；重试检查 tmp 文件是否过期要用。
     var directory: String = ""
+    var state: RemoteOutboxState = .pending
+    var lastError: String? = nil
+    var autoAttemptCount: Int = 0
+    var nextRetryAt: Date? = nil
+    var submissionMode: RemoteSubmissionMode? = nil
+    var contentData: Data? = nil
+    var attemptedSubmission: Bool = false
+    var bodyDigest: String? = nil
 
     init(
         id: String, sessionID: String, text: String,
-        delivery: RemoteDelivery, images: [RemoteImage] = [],
-        files: [RemoteFileReference] = [], directory: String = ""
+        delivery: RemoteDelivery?, images: [RemoteImage] = [],
+        files: [RemoteFileReference] = [], directory: String = "",
+        state: RemoteOutboxState = .pending, submissionMode: RemoteSubmissionMode? = nil,
+        contentData: Data? = nil
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -24,10 +45,15 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
         self.images = images
         self.files = files
         self.directory = directory
+        self.state = state
+        self.submissionMode = submissionMode
+        self.contentData = contentData
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, sessionID, text, delivery, images, files, directory
+        case id, sessionID, text, delivery, images, files, directory, state, lastError
+        case autoAttemptCount, nextRetryAt, submissionMode, contentData
+        case attemptedSubmission, bodyDigest
     }
 
     init(from decoder: any Decoder) throws {
@@ -35,10 +61,18 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
         id = try container.decode(String.self, forKey: .id)
         sessionID = try container.decode(String.self, forKey: .sessionID)
         text = try container.decode(String.self, forKey: .text)
-        delivery = try container.decode(RemoteDelivery.self, forKey: .delivery)
+        delivery = try container.decodeIfPresent(RemoteDelivery.self, forKey: .delivery)
         images = try container.decodeIfPresent([RemoteImage].self, forKey: .images) ?? []
         files = try container.decodeIfPresent([RemoteFileReference].self, forKey: .files) ?? []
         directory = try container.decodeIfPresent(String.self, forKey: .directory) ?? ""
+        state = try container.decodeIfPresent(RemoteOutboxState.self, forKey: .state) ?? .pending
+        lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+        autoAttemptCount = try container.decodeIfPresent(Int.self, forKey: .autoAttemptCount) ?? 0
+        nextRetryAt = try container.decodeIfPresent(Date.self, forKey: .nextRetryAt)
+        submissionMode = try container.decodeIfPresent(RemoteSubmissionMode.self, forKey: .submissionMode)
+        contentData = try container.decodeIfPresent(Data.self, forKey: .contentData)
+        attemptedSubmission = try container.decodeIfPresent(Bool.self, forKey: .attemptedSubmission) ?? false
+        bodyDigest = try container.decodeIfPresent(String.self, forKey: .bodyDigest)
     }
 }
 
@@ -205,7 +239,7 @@ nonisolated struct RemoteCache: Sendable {
 
     func loadOutbox() -> [RemoteOutboxItem] { read("outbox.json") ?? [] }
     func saveOutbox(_ items: [RemoteOutboxItem]) {
-        write(Array(items.suffix(50)), "outbox.json")
+        write(items, "outbox.json")
     }
 
     func clear() {

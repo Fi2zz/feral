@@ -83,15 +83,25 @@ extension KimiClient {
             "/api/v1/workspace/fs:list", method: "POST", body: body
         )
         let entries = page.items.map { item in
-            let path = item.path.hasPrefix("/")
-                ? item.path
-                : target + "/" + item.path
+            let path = Self.normalizedEntryPath(
+                item.path, target: target, relative: relative, workspace: workspace
+            )
             return RemoteFileEntry(
                 path: path,
                 type: item.kind == "directory" ? "directory" : "file"
             )
         }
         return RemoteFileListing(directory: workspace, entries: entries)
+    }
+
+    private static func normalizedEntryPath(
+        _ path: String, target: String, relative: String, workspace: String
+    ) -> String {
+        if path.hasPrefix("/") { return path }
+        if relative != ".", path == relative || path.hasPrefix(relative + "/") {
+            return (workspace as NSString).appendingPathComponent(path)
+        }
+        return (target as NSString).appendingPathComponent(path)
     }
 }
 

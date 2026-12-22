@@ -1,15 +1,18 @@
 import SwiftUI
 
-/// 逐个候选地址做一次 `/api/info` 探测，帮助判断是地址、网络还是 server 的问题。
 struct RemoteDiagnosticsView: View {
-    let server: RemoteServer
+    let store: RemoteMonitorStore
+    var onRepair: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
-    @State private var reports: [Report] = []
+    @State private var generation = 0
     @State private var running = false
+    @State private var ocReports: [OCReport] = []
+    @State private var kimiLayers: [KimiLayerReport] = []
+    @State private var rttSamples: [String: [TimeInterval]] = [:]
 
-    struct Report: Identifiable {
-        let id = UUID()
-        var address: String
+    struct OCReport: Identifiable {
+        let address: String
+        var id: String { address }
         var ok: Bool
         var detail: String
     }
@@ -18,67 +21,109 @@ struct RemoteDiagnosticsView: View {
         NavigationStack {
             List {
                 Section("电脑") {
-                    Text(server.displayName)
-                    Text(server.url)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(store.server.displayName)
+                    Text(store.server.url).font(.caption).foregroundStyle(.secondary)
                 }
-                Section("地址探测") {
-                    if running && reports.isEmpty {
-                        HStack { ProgressView().controlSize(.small); Text("正在探测…") }
-                    }
-                    ForEach(reports) { report in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Image(systemName: report.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .foregroundStyle(report.ok ? .green : .red)
-                                Text(report.address)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .lineLimit(1)
-                            }
-                            Text(report.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                if store.server.provider == .kimiCode { kimiSection } else { openCodeSection }
             }
             .navigationTitle("连接诊断")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    CloseButton { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("重新探测") {
-                        _Concurrency.Task { await probe() }
-                    }
-                    .disabled(running)
+                    Button("重新探测") { generation += 1 }
+                        .disabled(running)
                 }
             }
-            .task { await probe() }
+            .task(id: generation) { await probe() }
+        }
+    }
+
+    private var openCodeSection: some View {
+        Section("地址探测") {
+            if running && ocReports.isEmpty { Text("正在并发探测…") }
+            ForEach(ocReports) { report in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(report.address, systemImage: report.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(report.ok ? .green : .red)
+                    Text(report.detail).font(.caption2).foregroundStyle(.secondary)
+                    if !report.ok, report.detail.contains("登录失效"), let onRepair {
+                        Button("重新配对", action: onRepair).font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    private var kimiSection: some View {
+        Section("链路诊断") {
+            if running && kimiLayers.isEmpty { Text("正在采集…") }
+            ForEach(kimiLayers) { layer in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(layer.title, systemImage: icon(for: layer.kind))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(color(for: layer.kind))
+                    Text(layer.detail).font(.caption2).foregroundStyle(.secondary)
+                    if layer.needsRepair, let onRepair {
+                        Button("去重新登录", action: onRepair).font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    private func icon(for kind: KimiLayerKind) -> String {
+        switch kind {
+        case .ok: "checkmark.circle.fill"
+        case .failed: "xmark.circle.fill"
+        case .pending: "questionmark.circle"
+        case .blocked: "arrow.turn.down.right.circle"
+        }
+    }
+
+    private func color(for kind: KimiLayerKind) -> Color {
+        switch kind {
+        case .ok: .green
+        case .failed: .red
+        case .pending: .orange
+        case .blocked: .secondary
         }
     }
 
     private func probe() async {
         running = true
-        reports = []
-        let client = RemoteAPIFactory.make(for: server)
-        for address in server.candidateURLs {
-            do {
-                let info = try await client.info(server: server, url: address)
-                let name = server.provider == .kimiCode ? "Kimi Code" : "OpenCode"
-                var detail = "\(name) \(info.version)"
-                if let pid = info.pid { detail += " · pid \(pid)" }
-                if let kap = info.kapVersion { detail += " · KAP \(kap)" }
-                reports.append(Report(address: address, ok: true, detail: detail))
-            } catch {
-                let name = server.provider == .kimiCode ? "Kimi Code" : "OpenCode"
-                reports.append(Report(
-                    address: address, ok: false,
-                    detail: "\(name)：\((error as? RemoteError)?.message ?? error.localizedDescription)"
-                ))
+        let current = generation
+        if store.server.provider == .opencode {
+            let results = await RemoteDiagnosticsRunner.ocResults(server: store.server, api: store.diagnosticsAPI)
+            guard current == generation, !Task.isCancelled else { return }
+            var nextSamples = rttSamples
+            for result in results where result.ok {
+                nextSamples = RemoteRTTHistory.recording(
+                    result.rttMS, in: nextSamples, for: result.address
+                )
             }
+            rttSamples = nextSamples
+            ocReports = results.map { result in
+                var detail = result.detail
+                if result.ok, let mean = RemoteRTTHistory.mean(nextSamples[result.address] ?? []) {
+                    detail += String(format: " · 最近均值 %.0f ms", mean)
+                }
+                return OCReport(address: result.address, ok: result.ok, detail: detail)
+            }
+        } else {
+            let inputs = await RemoteDiagnosticsRunner.kimiInputs(store: store)
+            guard current == generation, !Task.isCancelled else { return }
+            if let ms = inputs.rttMS {
+                rttSamples = RemoteRTTHistory.recording(ms, in: rttSamples, for: "kimi-meta")
+            }
+            kimiLayers = KimiLayerBuilder.build(
+                metaResult: inputs.meta,
+                rttSamples: rttSamples["kimi-meta"] ?? [],
+                devicesResult: inputs.devices,
+                deviceID: store.server.deviceID,
+                live: inputs.live
+            )
         }
         running = false
     }

@@ -48,6 +48,9 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     ) async throws -> String = { _, _, _, _, _, _ in
         throw RemoteError("no upload")
     }
+    var uploadPromptAttachmentHandler: (RemoteServer, URL, String, String) async throws -> RemoteUploadedFile = { _, _, _, _ in
+        throw RemoteError("no prompt upload")
+    }
     private(set) var findFilesCalls: [(directory: String, query: String, limit: Int)] = []
     var shellsHandler: (RemoteServer, String) async throws -> [RemoteShell] = { _, _ in [] }
     var shellOutputHandler: (RemoteServer, String, String) async throws -> String = { _, _, _ in "" }
@@ -61,8 +64,10 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     var messagesHandler: (RemoteServer, String, String?) async throws -> RemoteMessagesPage = { _, _, _ in
         RemoteMessagesPage(messages: [])
     }
+    var messageHandler: (RemoteServer, String, String) async throws -> RemoteMessage? = { _, _, _ in nil }
     var inboxHandler: (RemoteServer, String) async throws -> [RemoteInboxItem] = { _, _ in [] }
     var cancelInboxHandler: (RemoteServer, String, String) async throws -> Void = { _, _, _ in }
+    var promptRequestHandler: ((RemotePromptRequest) async throws -> RemotePromptReceipt)?
     var promptHandler: (
         RemoteServer, String, String, [RemoteImage], [RemoteFileReference],
         RemoteDelivery?, String
@@ -84,7 +89,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
 
     private(set) var infoCalls: [(server: RemoteServer, url: String)] = []
     private(set) var activeCalls: [RemoteServer] = []
-    private(set) var promptCalls: [(
+    var promptCalls: [(
         sessionID: String, text: String, images: [RemoteImage],
         files: [RemoteFileReference], delivery: RemoteDelivery?, messageID: String
     )] = []
@@ -211,6 +216,12 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         try await uploadFileHandler(server, directory, sourceURL, name, tmp, progress)
     }
 
+    func uploadPromptAttachment(
+        server: RemoteServer, sourceURL: URL, name: String, mime: String
+    ) async throws -> RemoteUploadedFile {
+        try await uploadPromptAttachmentHandler(server, sourceURL, name, mime)
+    }
+
     func runningShells(server: RemoteServer, directory: String) async throws -> [RemoteShell] {
         try await shellsHandler(server, directory)
     }
@@ -246,6 +257,10 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         return try await messagesHandler(server, sessionID, cursor)
     }
 
+    func message(server: RemoteServer, sessionID: String, messageID: String) async throws -> RemoteMessage? {
+        try await messageHandler(server, sessionID, messageID)
+    }
+
     func sessionDiffFiles(
         server: RemoteServer, sessionID: String, from userMessageID: String
     ) async throws -> [String] {
@@ -259,6 +274,15 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
 
     func cancelInbox(server: RemoteServer, sessionID: String, inputID: String) async throws {
         try await cancelInboxHandler(server, sessionID, inputID)
+    }
+
+    func prompt(_ request: RemotePromptRequest) async throws -> RemotePromptReceipt {
+        if let promptRequestHandler { return try await promptRequestHandler(request) }
+        return try await prompt(
+            server: request.server, sessionID: request.sessionID, text: request.text,
+            images: request.images, files: request.files,
+            delivery: request.delivery, messageID: request.messageID
+        )
     }
 
     func prompt(

@@ -29,28 +29,7 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
 
     func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo {
         let meta: KimiMeta = try await envelope("/api/v1/meta", origin: url)
-        guard let product = meta.product,
-              ["kimi-code-cli", "kimi-code-desktop"].contains(product)
-        else {
-            throw RemoteError("这台设备不是受支持的 Kimi Code。")
-        }
-        guard let kap = meta.kimiAgentProtocolVersion,
-              kap.split(separator: ".").first == "1"
-        else {
-            throw RemoteError("这台设备不是受支持的 Kimi Code。")
-        }
-        guard let version = meta.serverVersion,
-              Self.supports(version)
-        else {
-            throw RemoteError("这台设备不是受支持的 Kimi Code，或电脑上的 Kimi Code 太旧。请升级到 2.7 或更高。")
-        }
-        return RemoteServerInfo(
-            version: version,
-            pid: nil,
-            urls: nil,
-            product: meta.product,
-            kapVersion: meta.kimiAgentProtocolVersion
-        )
+        return try Self.validate(meta)
     }
 
     // MARK: - HTTP
@@ -80,7 +59,8 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         method: String = "GET",
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        origin: String? = nil
+        origin: String? = nil,
+        contentType: String? = nil
     ) async throws -> (Data, Int) {
         let base = try deviceBase(origin: origin ?? server.url)
         var components = URLComponents(
@@ -92,10 +72,10 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         }
 
         let token = try await bearerToken(forceRefresh: false)
-        var result = try await send(url: url, method: method, body: body, token: token)
+        var result = try await send(url: url, method: method, body: body, token: token, contentType: contentType)
         if result.1 == 401, !server.isKimiDirect {
             let refreshed = try await bearerToken(forceRefresh: true)
-            result = try await send(url: url, method: method, body: body, token: refreshed)
+            result = try await send(url: url, method: method, body: body, token: refreshed, contentType: contentType)
         }
         return result
     }
@@ -178,14 +158,14 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
     }
 
     private func send(
-        url: URL, method: String, body: Data?, token: String
+        url: URL, method: String, body: Data?, token: String, contentType: String?
     ) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType ?? "application/json", forHTTPHeaderField: "Content-Type")
         }
         do {
             let (data, response) = try await session.data(for: request)
@@ -204,9 +184,38 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         }
     }
 
-    private static func unauthorized(_ error: any Error) -> RemoteError {
-        if let remote = error as? RemoteError { return remote }
-        return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
+    private static func unauthorized(_ error: any Error) -> any Error {
+        if error is URLError || error as? RemoteError != nil { return error }
+        if let authError = error as? KimiAuthError {
+            switch authError {
+            case .notLoggedIn, .refreshFailed:
+                return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
+            case let .http(status, message):
+                return RemoteError(message, statusCode: status)
+            default:
+                return RemoteError(authError.localizedDescription)
+            }
+        }
+        return RemoteError(error.localizedDescription)
+    }
+
+    private static func validate(_ meta: KimiMeta) throws -> RemoteServerInfo {
+        guard let product = meta.product else { throw KimiMetaGateError.productMissing }
+        guard ["kimi-code-cli", "kimi-code-desktop"].contains(product) else {
+            throw KimiMetaGateError.unsupportedProduct(product)
+        }
+        guard let kap = meta.kimiAgentProtocolVersion else { throw KimiMetaGateError.kapMissing }
+        guard kap.split(separator: ".").first == "1" else {
+            throw KimiMetaGateError.kapUnsupported(kap)
+        }
+        guard let version = meta.serverVersion else { throw KimiMetaGateError.versionMissing }
+        let parts = version.split(separator: ".").prefix(2).compactMap { Int($0) }
+        guard parts.count == 2 else { throw KimiMetaGateError.versionInvalid(version) }
+        guard supports(version) else { throw KimiMetaGateError.versionTooOld(version) }
+        return RemoteServerInfo(
+            version: version, pid: nil, urls: nil, product: product,
+            kapVersion: kap, capabilities: meta.capabilities
+        )
     }
 
     private static func isCancellation(_ error: any Error) -> Bool {
@@ -260,10 +269,12 @@ private nonisolated struct KimiMeta: Decodable {
     var product: String?
     var serverVersion: String?
     var kimiAgentProtocolVersion: String?
+    var capabilities: KimiCapabilities?
 
     private enum CodingKeys: String, CodingKey {
         case product
         case serverVersion = "server_version"
         case kimiAgentProtocolVersion = "kimi_agent_protocol_version"
+        case capabilities
     }
 }

@@ -15,6 +15,10 @@ struct RemoteSessionView: View {
     @State private var attachments: [PendingAttachment] = []
     @State private var editingAttachmentID: UUID?
     @State private var remoteFiles: [RemoteFileAttachment] = []
+    @State private var restoredOutboxFiles: [RemoteFileReference] = []
+    @State private var selectedServerFiles: [RemoteFileReference] = []
+    @State private var restoredOutboxImages: [RemoteImage] = []
+    @State private var editingOutboxIDs: Set<String> = []
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
@@ -250,7 +254,7 @@ struct RemoteSessionView: View {
     }
 
     private var showsConnectionStatus: Bool {
-        isRetrying || store.phase != .connected
+        isRetrying || store.presentedBannerPhase != nil
     }
 
     /// 模型药丸最多占多宽。按屏幕宽度扣掉返回键、右侧按钮和间距后再分配，
@@ -323,13 +327,19 @@ struct RemoteSessionView: View {
     /// 连接中显示菊花；失败/断开显示刷新；已连接只剩三点按钮，尺寸和刷新按钮一致。
     @ViewBuilder
     private var connectionStatusButton: some View {
-        if isRetrying || store.phase == .idle || store.phase == .connecting {
+        if isRetrying || store.presentedBannerPhase == .connecting {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: 44, height: 44)
                 .accessibilityLabel("正在连接")
                 .accessibilityIdentifier("remote.connecting")
-        } else if store.phase == .connected {
+        } else if store.presentedBannerPhase == .unauthorized, let onRepair {
+            Button(action: onRepair) {
+                Image(systemName: "person.crop.circle.badge.exclamationmark")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("重新登录")
+        } else if store.presentedBannerPhase == nil || store.phase == .connected {
             EmptyView()
         } else {
             Button {
@@ -493,6 +503,10 @@ struct RemoteSessionView: View {
         attachments = []
         editingAttachmentID = nil
         remoteFiles = []
+        restoredOutboxFiles = []
+        selectedServerFiles = []
+        restoredOutboxImages = []
+        editingOutboxIDs = []
         previewFile = nil
         previewContent = .loading
         quickLookURL = nil
@@ -649,8 +663,51 @@ struct RemoteSessionView: View {
                 _Concurrency.Task { await store.retryOutbox(id) }
             } onCancel: { id in
                 store.cancelOutbox(id)
+            } onEdit: { id in
+                guard let item = store.outbox.first(where: { $0.id == id }) else { return }
+                draft = RemoteOutboxEditMerge.text(existing: draft, restored: item.text)
+                for file in item.files where !restoredOutboxFiles.contains(where: { $0.id == file.id }) {
+                    restoredOutboxFiles.append(file)
+                }
+                for image in item.images where !restoredOutboxImages.contains(where: { $0.id == image.id }) {
+                    restoredOutboxImages.append(image)
+                }
+                editingOutboxIDs.insert(item.id)
             }
             .padding(.horizontal, 12)
+        }
+
+        if !selectedServerFiles.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(selectedServerFiles) { file in
+                        Button { selectedServerFiles.removeAll { $0.id == file.id } } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc")
+                                Text(file.name)
+                                Text("×")
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+
+        if !restoredOutboxFiles.isEmpty || !restoredOutboxImages.isEmpty {
+            HStack {
+                Text("已恢复 \(restoredOutboxFiles.count + restoredOutboxImages.count) 个附件")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Button("移除恢复附件") {
+                    restoredOutboxFiles = []
+                    restoredOutboxImages = []
+                }
+                .font(.caption2)
+            }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -704,23 +761,27 @@ struct RemoteSessionView: View {
             return
         }
         let text = explicitText ?? draft
-        let images = pendingImages
-        let files = remoteFiles.compactMap(\.reference)
+        let images = pendingImages + restoredOutboxImages
+        let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles + selectedServerFiles
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
+        let replacingIDs = Array(editingOutboxIDs)
         draft = ""
         attachments = []
         remoteFiles = []
+        restoredOutboxFiles = []
+        selectedServerFiles = []
+        restoredOutboxImages = []
+        editingOutboxIDs = []
         uploadTasks.removeAll()
         _Concurrency.Task {
-            await store.send(
-                text, images: images, files: files, delivery: selectedDelivery
-            ) { messageID in
-                // 远程也走 ConversationKit 的 Push and Pin：本地这条用户消息
-                // 一出现就钉在顶部，回答在下面长出来。
+            await store.sendDraft(RemoteSendDraft(
+                sessionID: session.id, text: text, images: images,
+                files: files, delivery: selectedDelivery
+            ), onUserMessageAppended: { messageID in
                 scroll.userDidSend()
                 scroll.pinToTop(messageID)
-            }
+            }, replacingOutboxIDs: replacingIDs)
         }
     }
 
@@ -802,6 +863,19 @@ struct RemoteSessionView: View {
     }
 
     private func insertRemoteMention(_ path: String) {
+        if store.server.provider == .kimiCode {
+            let absolute = path.hasPrefix("/")
+                ? path : (session.directory as NSString).appendingPathComponent(path)
+            let clean = (absolute as NSString).standardizingPath
+            let mime = UTType(filenameExtension: (clean as NSString).pathExtension)?
+                .preferredMIMEType ?? "application/octet-stream"
+            let ref = RemoteFileReference(
+                name: (clean as NSString).lastPathComponent, mime: mime, path: clean
+            )
+            if !selectedServerFiles.contains(where: { $0.path == clean }) {
+                selectedServerFiles.append(ref)
+            }
+        }
         let token = "@\(path)"
         guard !draft.split(separator: " ").contains(where: { String($0) == token }) else { return }
         if draft.isEmpty {
@@ -853,7 +927,7 @@ struct RemoteSessionView: View {
                 return
             }
             do {
-                let path = try await store.uploadFile(
+                let reference = try await store.uploadAttachment(
                     directory: session.directory, sourceURL: url, name: name
                 ) { sent in
                     _Concurrency.Task { @MainActor in
@@ -861,7 +935,8 @@ struct RemoteSessionView: View {
                     }
                 }
                 updateRemoteFile(id) {
-                    $0.absolutePath = path
+                    $0.absolutePath = reference.path
+                    $0.uploadedReference = reference
                     $0.status = .ready
                 }
             } catch is CancellationError {

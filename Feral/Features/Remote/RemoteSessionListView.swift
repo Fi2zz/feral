@@ -63,10 +63,10 @@ struct RemoteSessionListView: View {
 
     var body: some View {
         List {
-            if isProblem {
+            if let presented = store.presentedBannerPhase {
                 Section {
                     RemoteConnectionBanner(
-                        phase: store.phase,
+                        phase: presented,
                         provider: store.server.provider,
                         isKimiDirect: store.server.isKimiDirect,
                         onRetry: {
@@ -344,10 +344,7 @@ struct RemoteSessionListView: View {
     }
 
     private var isProblem: Bool {
-        switch store.phase {
-        case .connecting, .disconnected, .unauthorized: true
-        default: false
-        }
+        store.presentedBannerPhase != nil
     }
 
     private var emptyTitle: String {
