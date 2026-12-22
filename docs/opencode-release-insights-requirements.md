@@ -67,6 +67,7 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
 - **Client Tools / Agent 请求看屏幕**：`Share Screen with Agents`、`ios_voice_*`、语音触发 App 截屏（依赖官方 client tools 大工程）。
 - **RuneKit 闭源渲染引擎**：上游用 vendor 的 `RuneKit.xcframework` 画原生 Mermaid 和文件图标；Feral 已有 Pele Mermaid，不引入新的二进制闭源依赖。
 - **Kimi 子会话下钻与已读回执/Catch Up**：旧清单与 handoff 已明确 Kimi 隐藏这些能力（Kimi 会话可见性/树模型与 OC `parentID` 不同），本期不推翻；上文 KAP `:btw` 旁路提问如需引入可另立独立小需求，不与子会话下钻混为一谈。
+- **外接键盘相关需求**（2026-12-22 用户明确不做）：原需求 16 的 `⌘1–9` 会话切换、`⌘F` 搜索等外接键盘快捷键及配套的 Return/⌘Return 行为开关，以及原需求 14 中的外接键盘 `⌥` 长按听写。后续不实现、不预留专门快捷键框架。
 
 ### 0.4 暂缓立项、仅作远期参考
 
@@ -103,9 +104,8 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
 | P1 | 12 | Session Media 会话媒体聚合 + OG 链接预览（两端通用 UI） | 本地 + OC + Kimi | Session Media（11-17）、Link Previews（10-12） | 消息聚合模型（Kimi 补 `file-history`）、带 SSRF 防护的 OG 抓取与缓存 | 中 |
 | P1 | 18 | **Kimi 专项：原生文件/视频上传与 `file_id`/`path` content 块补齐**（已纳入第一批，见第 6 节；编号 18 排此以保持 1–17 稳定） | Kimi（OC 同步核对文件引用） | 上游 Send Video 本体与附件保真（#179/#180）、多模态原生附件 | `KimiClient` 接 `/api/v1/files` 上传与 `file`/`video` content 块、`supportsFileUpload` 按 `file_upload` capability 判定 | 中 |
 | P2 | 13 | 模型选择器升级（OC variants；Kimi 按 `support_efforts` 门控开放 thinking） | OC + Kimi + 本地 | New Model Picker（11-07）、默认/上次模型（11-08/11-20） | `ModelPickerPanel`、偏好存储、`KimiClient.switchModel` 带 `thinking` 与 `profile_revision` | 中 |
-| P2 | 14 | 语音听写增强：slide-to-lock、⌥ 键、原声附件探测 | 本地 + OC + Kimi（原声受模型与 content 块限制） | 听写锁定、12-20 ⌥ 听写、12-12 Send Voice as Audio | `VoiceRecordingRules`、录音保留与压缩；OC files 音频验证、Kimi `file` MIME 探测 | 中大 |
+| P2 | 14 | 语音听写增强：slide-to-lock 免按录音、原声附件探测 | 本地 + OC + Kimi（原声受模型与 content 块限制） | 听写锁定、12-12 Send Voice as Audio | `VoiceRecordingRules`、录音保留与压缩；OC files 音频验证、Kimi `file` MIME 探测 | 中大 |
 | P2 | 15 | 会话列表效率：Hide、拖拽置顶、Starter prompts、跨电脑列表（Kimi 可接批量归档/取消归档） | OC + Kimi | Hide Sessions（11-09）、Drag to Pin（10-18）、StarterPrompts | `RemoteSessionListView`、`UserDefaults` 隐藏集 | 小中 |
-| P2 | 16 | 外接键盘快捷键 + Return 行为开关 | 本地 + OC + Kimi | Session Keyboard Shortcuts（12-12）、Return Key 反复史 | `keyboardShortcut`、`ComposerTextEditor` | 小 |
 | P2 | 17 | 视频选择、首帧时长磁贴与本体发送（OC data URI/文件引用；Kimi 原生 `video` content 块） | OC + Kimi | 视频发成静态帧的修复（12-13、#179/#180/#236） | PhotosPicker `.videos`、`AVAsset` 缩略图、两端 prompt 编码 | 中 |
 
 ---
@@ -325,9 +325,8 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
   - **Kimi thinking 支持**：`KimiMapping.model` 映射 `support_efforts` 到 `RemoteModelInfo.variants`（先核对字段实际返回），`KimiClient.switchModel` 把 `variant` 编码进 `agent_config.thinking`；加 `profile_revision` 或最新 `agent` 帧状态对齐（若本地 variant 与服务端 `thinking` 不一致，以服务端最新 revision 为准刷新 UI）。对不支持 `support_efforts` 的老版本 Kimi Code 保持隐藏 level 菜单（现状不变）。
   - 设置加可选「默认模型」；不设置时保持现有 `lastModel` 回退行为，老用户无感。OC 运行中切模型限制按现状保留或按上游松开（上游允许在运行会话里切并打分隔线，可二期）。
 
-### 需求 14：语音听写增强：slide-to-lock、⌥ 键、原声附件探测
+### 需求 14：语音听写增强：slide-to-lock 免按录音、原声附件探测
 - **slide-to-lock（免按录音）**：上游手势是按住说话、上滑锁定、左滑取消（10-08）。Feral 现在**上滑是取消**（`VoiceRecordingRules` / `HoldToTalkModifier`），不能直接翻转手势坑老用户。默认采用「按住说话时录音面板出现『免按锁定』按钮（或向右滑锁定）」，锁定后松手继续录，面板给「取消 / 转写编辑 / 发送」三个明确按钮；状态机逻辑放 `VoiceRecordingRules` 纯函数并补全单测。本地、OC、Kimi 共用一套控制器自动同时受益。
-- **外接键盘 ⌥ 长按听写**（上游 12-20）：Composer 监听 Option 按住 ≥300ms 开始录音、松开结束；普通点按 Option 打特殊字符不受影响。
 - **原声附件（Send Voice as Audio）**：
   - 上游 PR #165（12-12）把录音原声发给支持 audio 输入的模型听语气停顿，「Stop」则只给转写文字。
   - Feral 现状：`AttachmentKind` 只有 `image`/`textFile`；WAV 16k 单声道 120s 约 3.8MB，转写后即删（`VoiceInputController`）。OC `RemoteClient.prompt` 的 `files` 目前只装图片 data URI；KAP prompt content 已核准有 `text`/`image`/`video`/`file`（`file` 支持 `file_id` 与 `media_type`），**未发现独立 `audio` 内容块 schema**。
@@ -344,9 +343,7 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
 - **多电脑会话入口**：复用 `RemoteComputerStatusStore` 已抓取的 `sessions`/`runningSessions` 加可选折叠区「其他电脑」，点击切换 `ComputerHomeModel` 活跃 store 后打开对应会话（不打破单 server store 假设）。OC 与 Kimi 设备混排都支持。
 - **Kimi 批量操作加分项**：KAP 支持 `POST /api/v1/sessions:archive` 和 `:restore` body `{ids:[...]}`（返回 `data.results` 和 `data.failed`）——如果 Feral 做多选归档/恢复，Kimi 可直接走批量端点，OC 逐个 PATCH（失败项保留并提示）。
 
-### 需求 16：外接键盘快捷键 + Return 行为开关（本地 + OC + Kimi）
-- **上游参考**：12-12 `⌘1–9` 切前九会话、`⌥⌘↑/↓` 切相邻、`⌘F` 聚焦搜索、`⇧⌘N` 新会话；Return 键 10-18→10-20 反复后支持可配。
-- **实现要点**：隐藏按钮 `.keyboardShortcut` 实现会话切换/搜索/新会话（带 `⌘` 修饰键不与文本输入冲突），本地、OC、Kimi 列表都生效；`ComposerTextEditor` 增加「回车键发送」设置开关（**默认保持 Feral 现状开启**避免习惯突变），提供 `⌘Return` 发送、Shift+Return 换行逻辑，抽纯函数做单测。
+> 原需求 16（外接键盘快捷键 + Return 行为开关）已于 2026-12-22 确认不做并移出需求表，编号 16 保留空缺不重排。
 
 ### 需求 17：视频选择、首帧时长磁贴与本体发送（OC + Kimi）
 - **上游教训**：PR #179（不要发成静态帧，要发视频本体）、PR #180 / Android #236（显示首帧缩略图 + 时长磁贴而非通用文件卡）。
