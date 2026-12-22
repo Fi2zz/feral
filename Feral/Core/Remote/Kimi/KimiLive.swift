@@ -73,19 +73,8 @@ actor KimiLive {
         started = true
         self.continuation = continuation
         do {
-            let token = try await tokenForConnection()
             let url = try webSocketURL()
-            do {
-                try await transport.open(
-                    url: url, headers: ["Authorization": "Bearer \(token)"]
-                )
-            } catch {
-                // 握手 401 在 URLSession 里拿不到状态码；刷新一次再试。
-                let refreshed = try await auth.bearerToken(forceRefresh: true)
-                try await transport.open(
-                    url: url, headers: ["Authorization": "Bearer \(refreshed)"]
-                )
-            }
+            try await openSocket(url: url)
             opened = true
             continuation.yield(.connected)
             if let focused {
@@ -106,7 +95,32 @@ actor KimiLive {
         }
     }
 
+    private func openSocket(url: URL) async throws {
+        let token = try await tokenForConnection()
+        do {
+            try await transport.open(
+                url: url, headers: ["Authorization": "Bearer \(token)"]
+            )
+        } catch {
+            guard !server.isKimiDirect else {
+                // 直连 token 是静态值，握手失败不重刷 OAuth；让上层走断线重连。
+                throw RemoteError("Kimi 直连事件流连接失败。")
+            }
+            // 握手 401 在 URLSession 里拿不到状态码；刷新一次再试。
+            let refreshed = try await auth.bearerToken(forceRefresh: true)
+            try await transport.open(
+                url: url, headers: ["Authorization": "Bearer \(refreshed)"]
+            )
+        }
+    }
+
     private func tokenForConnection() async throws -> String {
+        if server.isKimiDirect {
+            guard !server.token.isEmpty else {
+                throw RemoteError("隧道 token 无效或已轮换。", statusCode: 401)
+            }
+            return server.token
+        }
         do {
             return try await auth.bearerToken()
         } catch {
@@ -297,6 +311,9 @@ actor KimiLive {
     }
 
     private func webSocketURL() throws -> URL {
+        if server.isKimiDirect {
+            return try directWebSocketURL()
+        }
         guard let deviceID = server.deviceID, !deviceID.isEmpty else {
             throw RemoteError("这台 Kimi 设备缺少 device id，请重新添加。")
         }
@@ -311,6 +328,21 @@ actor KimiLive {
         components.queryItems = [URLQueryItem(name: "client_id", value: clientID)]
         guard let url = components.url else {
             throw RemoteError("Kimi relay 地址无效。")
+        }
+        return url
+    }
+
+    private func directWebSocketURL() throws -> URL {
+        guard let origin = RemoteServer.normalizedOrigin(server.url),
+              var components = URLComponents(string: origin)
+        else {
+            throw RemoteError("Kimi 直连地址无效。")
+        }
+        components.scheme = components.scheme == "https" ? "wss" : "ws"
+        components.path = "/api/v1/ws"
+        components.queryItems = [URLQueryItem(name: "client_id", value: clientID)]
+        guard let url = components.url else {
+            throw RemoteError("Kimi 直连地址无效。")
         }
         return url
     }

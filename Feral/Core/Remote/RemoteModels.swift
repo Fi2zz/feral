@@ -101,6 +101,16 @@ nonisolated struct RemoteServer: Codable, Equatable, Hashable, Identifiable, Sen
         return Self.normalizedOrigin(url).flatMap { URL(string: $0)?.host } ?? "电脑"
     }
 
+    /// 不带 deviceID 的 Kimi server 直连自定义 origin（如隧道后的 KAP），其余走官方 relay。
+    var isKimiDirect: Bool {
+        provider == .kimiCode && (deviceID?.isEmpty ?? true)
+    }
+
+    /// 依赖 Kimi 账号 OAuth 登录的 relay 设备；登出 Kimi 账号时随账号清理，直连服务器保留。
+    var requiresKimiAccount: Bool {
+        provider == .kimiCode && !isKimiDirect
+    }
+
     /// 去重后的候选地址，保留首选地址在前。
     var candidateURLs: [String] {
         var seen: Set<String> = []

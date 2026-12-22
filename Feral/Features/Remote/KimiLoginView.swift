@@ -258,7 +258,7 @@ struct KimiLoginView: View {
             KimiDeviceIdentity.reset()
             let store = RemoteServerStore()
             if let servers = try? store.load() {
-                for server in servers where server.provider == .kimiCode {
+                for server in servers where server.requiresKimiAccount {
                     _ = try? store.remove(id: server.id)
                 }
             }

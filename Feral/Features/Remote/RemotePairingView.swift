@@ -16,6 +16,9 @@ struct RemotePairingView: View {
     @State private var linkText = ""
     @State private var manualAddress = ""
     @State private var manualToken = ""
+    @State private var directAddress = ""
+    @State private var directToken = ""
+    @State private var directConnecting = false
     @State private var phase: Phase = .idle
     @State private var isScanning = false
 
@@ -165,8 +168,44 @@ struct RemotePairingView: View {
         }
     }
 
+    private var directKimiSection: some View {
+        Section("直连服务器") {
+            TextField("https://… 或带 #token= 的链接", text: $directAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .onChange(of: directAddress) { _, value in
+                    fillDirectToken(from: value)
+                }
+            SecureField("隧道 token", text: $directToken)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("从剪贴板粘贴") {
+                if let value = UIPasteboard.general.string {
+                    directAddress = value
+                    fillDirectToken(from: value)
+                }
+            }
+            .disabled(directConnecting)
+            Button {
+                connectDirectKimi()
+            } label: {
+                if directConnecting {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在连接直连服务器…")
+                    }
+                } else {
+                    Label("连接直连服务器", systemImage: "network")
+                }
+            }
+            .disabled(directConnecting || directAddress.isEmpty || directToken.isEmpty)
+        }
+    }
+
     @ViewBuilder
     private var kimiSections: some View {
+        directKimiSection
         Section {
             Text("登录 Kimi 后，可以远程控制账号下开着「远程控制」的电脑；也可以扫描电脑上 `kimi rc` 显示的二维码直接连接。")
                 .font(.callout)
@@ -267,6 +306,43 @@ struct RemotePairingView: View {
                     isScanning = true
                 } label: {
                     Label("扫描二维码", systemImage: "qrcode.viewfinder")
+                }
+            }
+        }
+    }
+
+    private func fillDirectToken(from raw: String) {
+        guard let link = KimiDirectLink(rawString: raw), let token = link.token else { return }
+        directToken = token
+    }
+
+    private func connectDirectKimi() {
+        clearKimiErrors()
+        guard let link = KimiDirectLink(rawString: directAddress) else {
+            kimiError = "直连地址无效，请填 https:// 开头的地址或带 #token= 的完整链接。"
+            return
+        }
+        let token = directToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            kimiError = "还需要隧道 token。"
+            return
+        }
+        let server = link.server(token: token)
+        directConnecting = true
+        _Concurrency.Task {
+            do {
+                _ = try await KimiClient(server: server).info(server: server, url: link.origin)
+                try RemoteServerStore().upsert(server)
+                await MainActor.run {
+                    directConnecting = false
+                    onPaired(server)
+                    dismiss()
+                }
+            } catch {
+                let message = (error as? RemoteError)?.message ?? error.localizedDescription
+                await MainActor.run {
+                    directConnecting = false
+                    kimiError = message
                 }
             }
         }

@@ -65,9 +65,15 @@ struct RemoteSessionListView: View {
         List {
             if isProblem {
                 Section {
-                    RemoteConnectionBanner(phase: store.phase, provider: store.server.provider, onRetry: {
-                        _Concurrency.Task { await store.retry() }
-                    }, onRepair: onRepair)
+                    RemoteConnectionBanner(
+                        phase: store.phase,
+                        provider: store.server.provider,
+                        isKimiDirect: store.server.isKimiDirect,
+                        onRetry: {
+                            _Concurrency.Task { await store.retry() }
+                        },
+                        onRepair: onRepair
+                    )
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
