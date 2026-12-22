@@ -162,6 +162,84 @@ struct RemoteOutboxCoordinatorTests {
         }
     }
 
+    @Test("对账期间取消后不得继续发送")
+    func cancelDuringReconcileStopsSend() async {
+        let cache = tempCache("cancel-reconcile")
+        var old = RemoteOutboxItem(
+            id: "cancel-me", sessionID: "s1", text: "不要发", delivery: nil,
+            state: .uncertain
+        )
+        old.attemptedSubmission = true
+        cache.saveOutbox([old])
+        let api = FakeRemoteAPI()
+        var continuation: CheckedContinuation<RemoteMessage?, Never>?
+        var entered = false
+        api.messageHandler = { _, _, _ in
+            entered = true
+            return await withCheckedContinuation { continuation = $0 }
+        }
+        let store = await makeStore(api: api, cache: cache)
+        let retry = Task { await store.retryOutbox("cancel-me") }
+        for _ in 0..<100 where !entered { try? await Task.sleep(for: .milliseconds(2)) }
+        store.cancelOutbox("cancel-me")
+        continuation?.resume(returning: nil)
+        await retry.value
+        #expect(api.promptCalls.isEmpty)
+        #expect(store.outbox.isEmpty)
+    }
+
+    @Test("PUT 降级后的 POST 失败不会把 submissionMode 覆盖回 PUT")
+    func postFallbackSurvivesFailure() async {
+        let api = FakeRemoteAPI()
+        var postAttempts = 0
+        api.promptRequestHandler = { request in
+            if request.submissionMode != .post {
+                throw RemoteError("no put", statusCode: 405, endpointUnavailable: true)
+            }
+            postAttempts += 1
+            if postAttempts == 1 { throw RemoteError("post timeout") }
+            return RemotePromptReceipt(promptID: request.messageID, userMessageID: nil, status: .running)
+        }
+        let store = await makeStore(server: kimiServer, api: api, cache: tempCache("route-persist"))
+        await store.send("路由")
+        #expect(store.outbox.first?.submissionMode == .post)
+        try? await Task.sleep(for: .milliseconds(30))
+        await store.flushOutbox()
+        #expect(store.outbox.isEmpty)
+        #expect(postAttempts == 2)
+    }
+
+    @Test("其他会话 outbox 重试 queued 不污染当前 inbox，只写对应缓存")
+    func outboxInboxIsSessionScoped() async {
+        let cache = tempCache("inbox-scope")
+        cache.saveOutbox([RemoteOutboxItem(
+            id: "other-queued", sessionID: "s2", text: "B会话", delivery: .queue
+        )])
+        let api = FakeRemoteAPI()
+        api.promptHandler = { _, _, _, _, _, _, id in
+            RemotePromptReceipt(promptID: id, userMessageID: nil, status: .queued)
+        }
+        let store = await makeStore(api: api, cache: cache)
+        await store.flushOutbox()
+        #expect(store.inbox.isEmpty)
+        #expect(cache.loadInbox(sessionID: "s2")?.map(\.id) == ["other-queued"])
+    }
+
+    @Test("缓存重载后用持久化 outbox 恢复失败状态与图片")
+    func cacheReloadRebuildsOutboxBubble() async {
+        let api = FakeRemoteAPI()
+        api.promptHandler = { _, _, _, _, _, _, _ in throw RemoteError("断线") }
+        let cache = tempCache("restore-bubble")
+        let image = RemoteImage(id: "i", data: Data([1]), mime: "image/jpeg")
+        let first = await makeStore(api: api, cache: cache)
+        await first.send("", images: [image])
+
+        let rebuilt = await makeStore(api: api, cache: cache)
+        let bubble = rebuilt.messages.first { $0.id == rebuilt.outbox.first?.id }
+        #expect(bubble?.images.count == 1)
+        if case .failed = bubble?.status {} else { Issue.record("重启后 outbox 气泡被显示为成功") }
+    }
+
     @Test("Kimi PUT 首请求 405 切 POST，业务 404 与后续超时不再换路由")
     func kimiWireFallbackIsOneTime() async throws {
         let auth = KimiAuthStore(

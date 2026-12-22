@@ -67,6 +67,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     var messageHandler: (RemoteServer, String, String) async throws -> RemoteMessage? = { _, _, _ in nil }
     var inboxHandler: (RemoteServer, String) async throws -> [RemoteInboxItem] = { _, _ in [] }
     var cancelInboxHandler: (RemoteServer, String, String) async throws -> Void = { _, _, _ in }
+    var promptRequestHandler: ((RemotePromptRequest) async throws -> RemotePromptReceipt)?
     var promptHandler: (
         RemoteServer, String, String, [RemoteImage], [RemoteFileReference],
         RemoteDelivery?, String
@@ -276,7 +277,8 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     }
 
     func prompt(_ request: RemotePromptRequest) async throws -> RemotePromptReceipt {
-        try await prompt(
+        if let promptRequestHandler { return try await promptRequestHandler(request) }
+        return try await prompt(
             server: request.server, sessionID: request.sessionID, text: request.text,
             images: request.images, files: request.files,
             delivery: request.delivery, messageID: request.messageID

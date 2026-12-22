@@ -18,7 +18,7 @@ struct RemoteSessionView: View {
     @State private var restoredOutboxFiles: [RemoteFileReference] = []
     @State private var selectedServerFiles: [RemoteFileReference] = []
     @State private var restoredOutboxImages: [RemoteImage] = []
-    @State private var editingOutboxID: String?
+    @State private var editingOutboxIDs: Set<String> = []
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
@@ -506,7 +506,7 @@ struct RemoteSessionView: View {
         restoredOutboxFiles = []
         selectedServerFiles = []
         restoredOutboxImages = []
-        editingOutboxID = nil
+        editingOutboxIDs = []
         previewFile = nil
         previewContent = .loading
         quickLookURL = nil
@@ -665,10 +665,14 @@ struct RemoteSessionView: View {
                 store.cancelOutbox(id)
             } onEdit: { id in
                 guard let item = store.outbox.first(where: { $0.id == id }) else { return }
-                draft = item.text
-                restoredOutboxFiles = item.files
-                restoredOutboxImages = item.images
-                editingOutboxID = item.id
+                draft = RemoteOutboxEditMerge.text(existing: draft, restored: item.text)
+                for file in item.files where !restoredOutboxFiles.contains(where: { $0.id == file.id }) {
+                    restoredOutboxFiles.append(file)
+                }
+                for image in item.images where !restoredOutboxImages.contains(where: { $0.id == image.id }) {
+                    restoredOutboxImages.append(image)
+                }
+                editingOutboxIDs.insert(item.id)
             }
             .padding(.horizontal, 12)
         }
@@ -761,14 +765,14 @@ struct RemoteSessionView: View {
         let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles + selectedServerFiles
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
-        let replacingID = editingOutboxID
+        let replacingIDs = Array(editingOutboxIDs)
         draft = ""
         attachments = []
         remoteFiles = []
         restoredOutboxFiles = []
         selectedServerFiles = []
         restoredOutboxImages = []
-        editingOutboxID = nil
+        editingOutboxIDs = []
         uploadTasks.removeAll()
         _Concurrency.Task {
             await store.sendDraft(RemoteSendDraft(
@@ -777,7 +781,7 @@ struct RemoteSessionView: View {
             ), onUserMessageAppended: { messageID in
                 scroll.userDidSend()
                 scroll.pinToTop(messageID)
-            }, replacingOutboxID: replacingID)
+            }, replacingOutboxIDs: replacingIDs)
         }
     }
 

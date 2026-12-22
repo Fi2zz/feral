@@ -155,6 +155,20 @@ struct KimiUploadAndAttachmentTests {
         #expect(message.files.first?.name == "a.pdf")
     }
 
+    @Test("41301 信封与 HTTP 413 都映射为文件过大及 relay 提示")
+    func fileTooLargeErrorMessage() {
+        let envelope = KimiError.map(
+            status: 200, data: Data(#"{"code":41301,"msg":"too large"}"#.utf8)
+        )
+        #expect(envelope.statusCode == 413)
+        #expect(envelope.message.contains("文件过大"))
+        #expect(envelope.message.contains("relay"))
+        let http = KimiError.map(
+            status: 413, data: Data(#"{"code":41301}"#.utf8)
+        )
+        #expect(http.message.contains("文件过大"))
+    }
+
     @Test("RemoteFileReference 新增 Optional 字段兼容旧缓存 JSON")
     func fileReferenceCodableCompatibility() throws {
         let old = Data(#"{"name":"a","mime":"text/plain","path":"/a"}"#.utf8)

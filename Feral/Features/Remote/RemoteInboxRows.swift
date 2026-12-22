@@ -55,17 +55,19 @@ struct RemoteOutboxRows: View {
                     Text(statusText(item))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.orange)
-                    Text(summary(item))
-                        .font(.caption)
-                        .lineLimit(1)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(summary(item))
+                            .font(.caption)
+                            .lineLimit(1)
+                        if let error = item.lastError {
+                            Text(error).font(.caption2).lineLimit(2)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
                     Button(actionTitle(item)) {
-                        if item.state == .conflict || item.state == .attachmentExpired {
-                            onEdit(item.id)
-                        } else {
-                            onRetry(item.id)
-                        }
+                        if needsEdit(item) { onEdit(item.id) }
+                        else { onRetry(item.id) }
                     }
                     .font(.caption2)
                     Button {
@@ -94,7 +96,12 @@ struct RemoteOutboxRows: View {
     }
 
     private func actionTitle(_ item: RemoteOutboxItem) -> String {
-        item.state == .conflict || item.state == .attachmentExpired ? "编辑后重发" : "重试"
+        needsEdit(item) ? "编辑后重发" : "重试"
+    }
+
+    private func needsEdit(_ item: RemoteOutboxItem) -> Bool {
+        if item.state == .conflict || item.state == .attachmentExpired { return true }
+        return item.submissionMode == .post && item.contentData == nil
     }
 
     private func summary(_ item: RemoteOutboxItem) -> String {

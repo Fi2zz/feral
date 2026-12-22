@@ -42,8 +42,11 @@ nonisolated enum KimiError {
         if status == 404, detail.lowercased().contains("device tunnel is offline") {
             return RemoteError("设备离线，或电脑上已关闭远程控制。", statusCode: 404)
         }
-        if status == 413, code == nil {
-            return RemoteError("文件太大，relay 限制约 10 MiB / 30 秒。", statusCode: 413)
+        if status == 413 || code == 41301 {
+            return RemoteError(
+                "文件过大，Kimi 不支持上传；relay 限制约 10 MiB / 30 秒。",
+                statusCode: 413, code: code
+            )
         }
         let mappedStatus = mappedStatus(status: status, code: code)
         return RemoteError(

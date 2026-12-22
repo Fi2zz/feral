@@ -202,7 +202,8 @@ final class RemoteMonitorStore {
             }
             let elapsed = Date().timeIntervalSince(outageStartedAt ?? Date())
             presentedBannerPhase = RemoteConnectionBannerPolicy.visiblePhase(
-                phase: phase, connectedOnce: connectedOnce, outageElapsed: elapsed
+                phase: phase, connectedOnce: connectedOnce,
+                outageElapsed: elapsed, grace: bannerGrace
             )
         }
     }
@@ -217,7 +218,8 @@ final class RemoteMonitorStore {
                 max(grace, Date().timeIntervalSince($0))
             }
             self.presentedBannerPhase = RemoteConnectionBannerPolicy.visiblePhase(
-                phase: self.phase, connectedOnce: self.connectedOnce, outageElapsed: elapsed
+                phase: self.phase, connectedOnce: self.connectedOnce,
+                outageElapsed: elapsed, grace: grace
             )
         }
     }
@@ -443,6 +445,7 @@ final class RemoteMonitorStore {
         await loadDetail(
             sessionID, generation: generation, loadingToken: loadingToken
         )
+        applyOutboxToMessages()
         await markViewedIfNeeded()
     }
 
@@ -665,9 +668,13 @@ final class RemoteMonitorStore {
     }
 
     func appendOutboxInbox(_ item: RemoteInboxItem) {
-        guard !inbox.contains(where: { $0.id == item.id }) else { return }
+        var cached = cache.loadInbox(sessionID: item.sessionID) ?? []
+        if !cached.contains(where: { $0.id == item.id }) { cached.append(item) }
+        cache.saveInbox(cached, sessionID: item.sessionID)
+        guard item.sessionID == selectedSessionID,
+              !inbox.contains(where: { $0.id == item.id })
+        else { return }
         inbox.append(item)
-        cache.saveInbox(inbox, sessionID: item.sessionID)
     }
 
     func setOutboxMessageStatus(_ id: String, status: RemoteMessageStatus) {
@@ -1109,7 +1116,7 @@ final class RemoteMonitorStore {
     func sendDraft(
         _ draft: RemoteSendDraft,
         onUserMessageAppended: ((String) -> Void)? = nil,
-        replacingOutboxID: String? = nil
+        replacingOutboxIDs: [String] = []
     ) async {
         let sessionID = draft.sessionID
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1139,13 +1146,16 @@ final class RemoteMonitorStore {
         }
         outbox.append(item)
         saveOutbox()
-        if let replacingOutboxID { removeOutboxItem(replacingOutboxID) }
+        for replacingID in replacingOutboxIDs { removeOutboxItem(replacingID) }
         guard item.state == .pending else {
             setOutboxMessageStatus(messageID, status: .failed(item.lastError ?? "附件不可用"))
             return
         }
         await outboxCoordinator.run { [weak self] in
             await self?.attemptOutbox(messageID, manual: false)
+        }
+        if let message = outbox.first(where: { $0.id == messageID })?.lastError {
+            reportOutboxError(message)
         }
     }
 
@@ -1989,6 +1999,24 @@ final class RemoteMonitorStore {
     /// 最新一页是权威的；已经手动加载的更早消息保留在前面。
     private func mergeDetail(_ fresh: [RemoteMessage]) {
         messages = Self.mergeMessages(fresh, into: messages)
+        applyOutboxToMessages()
+    }
+
+    private func applyOutboxToMessages() {
+        for item in outbox where item.sessionID == selectedSessionID {
+            let status: RemoteMessageStatus = item.state == .pending && item.lastError == nil
+                ? .sending : .failed(item.lastError ?? "消息尚未送达")
+            if let index = messages.firstIndex(where: { $0.id == item.id }) {
+                messages[index].status = status
+                if messages[index].images.isEmpty { messages[index].images = item.images }
+                if messages[index].files.isEmpty { messages[index].files = item.files }
+            } else {
+                messages.append(RemoteMessage(
+                    id: item.id, role: .user, text: item.text, status: status,
+                    images: item.images, files: item.files
+                ))
+            }
+        }
     }
 
     private static func mergeMessages(

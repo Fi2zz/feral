@@ -36,6 +36,9 @@ struct RemoteConnectionDiagnosticsTests {
         #expect(RemoteConnectionBannerPolicy.visiblePhase(
             phase: .idle, connectedOnce: true, outageElapsed: nil
         ) == nil)
+        #expect(RemoteConnectionBannerPolicy.visiblePhase(
+            phase: .connecting, connectedOnce: true, outageElapsed: 0.06, grace: 0.05
+        ) == .connecting)
         #expect(P.idle != .connected)
     }
 

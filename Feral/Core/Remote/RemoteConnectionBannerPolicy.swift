@@ -6,14 +6,15 @@ nonisolated enum RemoteConnectionBannerPolicy {
     static func visiblePhase(
         phase: RemoteMonitorStore.Phase,
         connectedOnce: Bool,
-        outageElapsed: TimeInterval?
+        outageElapsed: TimeInterval?,
+        grace: TimeInterval = graceSeconds
     ) -> RemoteMonitorStore.Phase? {
         switch phase {
         case .idle, .connected: return nil
         case .unauthorized: return .unauthorized
         case .connecting, .disconnected:
             guard connectedOnce else { return phase }
-            guard let outageElapsed, outageElapsed >= graceSeconds else { return nil }
+            guard let outageElapsed, outageElapsed >= grace else { return nil }
             return phase
         }
     }

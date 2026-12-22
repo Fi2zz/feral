@@ -56,6 +56,9 @@ nonisolated enum KimiLayerBuilder {
         case .success:
             return KimiLayerReport(id: 0, title: "本机网络", kind: .ok, detail: "由连接结果推断：可用")
         case let .failure(error):
+            if error is KimiMetaGateError {
+                return KimiLayerReport(id: 0, title: "本机网络", kind: .ok, detail: "由连接结果推断：已收到 meta")
+            }
             if urlCode(error) == URLError.Code.notConnectedToInternet.rawValue {
                 return KimiLayerReport(id: 0, title: "本机网络", kind: .failed, detail: "手机当前没有联网")
             }
@@ -68,6 +71,9 @@ nonisolated enum KimiLayerBuilder {
         case .success:
             return KimiLayerReport(id: 1, title: "官方 relay", kind: .ok, detail: "relay 隧道响应成功")
         case let .failure(error):
+            if error is KimiMetaGateError {
+                return KimiLayerReport(id: 1, title: "官方 relay", kind: .ok, detail: "relay 已返回 meta 响应")
+            }
             if let remote = error as? RemoteError, remote.urlErrorCode == nil {
                 return KimiLayerReport(id: 1, title: "官方 relay", kind: .ok, detail: "已收到远端响应：\(remote.message)")
             }

@@ -6,7 +6,6 @@ extension RemoteMonitorStore {
         let now = Date()
         let ids = outbox.filter {
             $0.state == .pending && $0.autoAttemptCount < 5
-                && ($0.nextRetryAt == nil || $0.nextRetryAt! <= now)
         }.map(\.id)
         for id in ids {
             await outboxCoordinator.run { [weak self] in
@@ -32,16 +31,19 @@ extension RemoteMonitorStore {
         guard item.submissionMode != .post || manual || item.autoAttemptCount < 5 else { return }
 
         if await reconcileIfDelivered(item) { return }
-        let currentState = outbox.first { $0.id == item.id }?.state ?? item.state
-        if currentState == .conflict || currentState == .attachmentExpired { return }
-        if server.provider == .kimiCode, item.contentData == nil {
-            updateOutboxState(item, state: .uncertain, message: "旧版待发内容不完整，请编辑后重发。")
+        guard let current = outbox.first(where: { $0.id == id }) else { return }
+        if current.state == .conflict || current.state == .attachmentExpired { return }
+        if server.provider == .kimiCode, current.contentData == nil {
+            updateOutboxState(current, state: .uncertain, message: "旧版待发内容不完整，请编辑后重发。")
             return
         }
-        if await expiredTemporaryFile(item) { return }
+        if await expiredTemporaryFile(current) { return }
+        guard let latest = outbox.first(where: { $0.id == id }), manual || latest.state == .pending else {
+            return
+        }
 
-        let priorAttempted = item.attemptedSubmission
-        var working = item
+        let priorAttempted = latest.attemptedSubmission
+        var working = latest
         working.attemptedSubmission = true
         if !manual {
             working.autoAttemptCount += 1
@@ -104,8 +106,9 @@ extension RemoteMonitorStore {
     }
 
     private func handlePromptFailure(
-        _ item: RemoteOutboxItem, error: any Error, manual: Bool
+        _ original: RemoteOutboxItem, error: any Error, manual: Bool
     ) {
+        let item = outbox.first { $0.id == original.id } ?? original
         let message = (error as? RemoteError)?.message ?? error.localizedDescription
         if error is CancellationError { return }
         if let remote = error as? RemoteError, remote.code == 40927 {
@@ -149,6 +152,7 @@ extension RemoteMonitorStore {
         if error is URLError { return true }
         guard let remote = error as? RemoteError else { return true }
         if remote.endpointUnavailable { return false }
+        if let status = remote.statusCode, (500..<600).contains(status) { return true }
         if remote.code != nil, remote.code != 50001 { return false }
         if remote.urlErrorCode != nil { return true }
         if let status = remote.statusCode, (400..<500).contains(status) { return false }
@@ -159,7 +163,7 @@ extension RemoteMonitorStore {
         _ item: RemoteOutboxItem, state: RemoteOutboxState, message: String
     ) {
         guard outbox.contains(where: { $0.id == item.id }) else { return }
-        var updated = item
+        var updated = outbox.first { $0.id == item.id } ?? item
         updated.state = state
         updated.lastError = message
         updated.nextRetryAt = nil
