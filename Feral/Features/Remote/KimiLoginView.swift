@@ -2,6 +2,15 @@ import AuthenticationServices
 import SwiftUI
 import UIKit
 
+protocol KimiAuthSession: AnyObject {
+    var presentationContextProvider: (any ASWebAuthenticationPresentationContextProviding)? { get set }
+    var prefersEphemeralWebBrowserSession: Bool { get set }
+    func start() -> Bool
+    func cancel()
+}
+
+extension ASWebAuthenticationSession: KimiAuthSession {}
+
 @MainActor
 @Observable
 final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -14,25 +23,47 @@ final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationConte
     }
 
     private let auth: KimiAuthStore
+    private let makeSession: @MainActor (URL, String, @escaping ASWebAuthenticationSession.CompletionHandler) -> any KimiAuthSession
     private(set) var phase: Phase = .idle
-    private var session: ASWebAuthenticationSession?
+    private var session: (any KimiAuthSession)?
     private var pollTask: Task<Void, Never>?
+    private var attempt = 0
 
-    init(auth: KimiAuthStore = .shared) {
+    init(
+        auth: KimiAuthStore = .shared,
+        makeSession: @escaping @MainActor (
+            URL,
+            String,
+            @escaping ASWebAuthenticationSession.CompletionHandler
+        ) -> any KimiAuthSession = { url, scheme, completion in
+            ASWebAuthenticationSession(
+                url: url,
+                callbackURLScheme: scheme,
+                completionHandler: completion
+            )
+        }
+    ) {
         self.auth = auth
+        self.makeSession = makeSession
         super.init()
     }
 
     func start() async {
         guard phase != .authorizing, phase != .waiting else { return }
+        attempt &+= 1
+        let currentAttempt = attempt
         phase = .authorizing
         do {
             let authorization = try await auth.beginAuthorization()
-            let session = ASWebAuthenticationSession(
-                url: authorization.verificationURL,
-                callbackURLScheme: "kimicode"
+            guard currentAttempt == attempt else { return }
+            let session = makeSession(
+                authorization.verificationURL,
+                "kimicode"
             ) { [weak self] _, error in
-                guard let self, self.phase == .waiting else { return }
+                guard let self,
+                      self.phase == .waiting,
+                      currentAttempt == self.attempt
+                else { return }
                 if let error,
                    (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
                     self.cancel()
@@ -50,11 +81,13 @@ final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationConte
                 await self?.poll(authorization)
             }
         } catch {
+            guard currentAttempt == attempt else { return }
             phase = .failed(Self.message(error))
         }
     }
 
     func cancel() {
+        attempt &+= 1
         pollTask?.cancel()
         session?.cancel()
         pollTask = nil
@@ -73,11 +106,13 @@ final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationConte
         var interval = max(1, authorization.interval)
         while !Task.isCancelled, Date() < authorization.expiresAt {
             do {
-                switch try await auth.pollOnce(deviceCode: authorization.deviceCode) {
+                let result = try await auth.pollOnce(deviceCode: authorization.deviceCode)
+                guard !Task.isCancelled else { return }
+                switch result {
                 case .authorized:
+                    phase = .loggedIn
                     session?.cancel()
                     session = nil
-                    phase = .loggedIn
                     return
                 case .pending:
                     break
@@ -91,11 +126,13 @@ final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationConte
                     return
                 }
             } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 fail(Self.message(error))
                 return
             }
             try? await Task.sleep(for: .seconds(interval))
         }
+        guard !Task.isCancelled else { return }
         if phase == .waiting { fail("登录超时，请重试。") }
     }
 
@@ -113,17 +150,27 @@ final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationConte
 struct KimiLoginView: View {
     var onChanged: () -> Void = {}
 
-    @State private var coordinator = KimiLoginCoordinator()
+    @State private var coordinator: KimiLoginCoordinator
     @State private var loggedIn = false
     @State private var deviceCount: Int?
     @State private var confirmingSignOut = false
+
+    @MainActor
+    init(
+        onChanged: @escaping () -> Void = {},
+        coordinator: KimiLoginCoordinator? = nil
+    ) {
+        self.onChanged = onChanged
+        _coordinator = State(initialValue: coordinator ?? KimiLoginCoordinator())
+    }
 
     private var isWaiting: Bool {
         coordinator.phase == .authorizing || coordinator.phase == .waiting
     }
 
     var body: some View {
-        Group {
+        // 稳定容器：按钮/等待态切换不能触发 onDisappear，否则会立刻取消登录会话。
+        VStack(alignment: .leading, spacing: 8) {
             if loggedIn {
                 HStack {
                     Label {
@@ -151,6 +198,8 @@ struct KimiLoginView: View {
                     Button("登录 Kimi") {
                         _Concurrency.Task { await coordinator.start() }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 if case let .failed(message) = coordinator.phase {
                     Text(message)
