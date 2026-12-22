@@ -221,7 +221,8 @@ struct ChatView: View {
                 allowsImages: selectedModel.acceptsImages,
                 onOpenSettings: onOpenSettings,
                 onError: showToast,
-                onWillStartRecording: { speaker.stop() }
+                onWillStartRecording: { speaker.stop() },
+                sessionKey: .localConversation(store.conversationID)
             )
         }
     }

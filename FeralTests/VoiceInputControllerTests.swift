@@ -63,6 +63,55 @@ private func waitUntil(
 @Suite("语音输入状态机", .serialized)
 @MainActor
 struct VoiceInputControllerTests {
+    @Test("transcribing 中取消后，非协作迟到结果不回调也不写 alert")
+    func cancelTranscriptionDropsLateResult() async {
+        let recorder = FakeRecorder()
+        let spy = Spy()
+        var continuation: CheckedContinuation<String, Never>?
+        let controller = VoiceInputController(
+            recorder: recorder,
+            hasKey: { true },
+            permission: { .granted },
+            transcribe: { _ in
+                await withCheckedContinuation { continuation = $0 }
+            }
+        )
+        controller.onTranscript = { spy.transcripts.append($0) }
+        controller.press()
+        controller.release()
+        #expect(controller.phase == .transcribing)
+
+        controller.cancel()
+        continuation?.resume(returning: "迟到的文本")
+        try? await Task.sleep(for: .milliseconds(50))
+
+        #expect(spy.transcripts.isEmpty)
+        #expect(controller.alert == nil)
+        #expect(controller.phase == .idle)
+    }
+
+    @Test("transcribing 中取消后，迟到失败不弹错误")
+    func cancelTranscriptionDropsLateError() async {
+        let recorder = FakeRecorder()
+        var continuation: CheckedContinuation<String, any Error>?
+        let controller = VoiceInputController(
+            recorder: recorder,
+            hasKey: { true },
+            permission: { .granted },
+            transcribe: { _ in
+                try await withCheckedThrowingContinuation { continuation = $0 }
+            }
+        )
+        controller.press()
+        controller.release()
+        controller.cancel()
+        continuation?.resume(throwing: URLError(.timedOut))
+        try? await Task.sleep(for: .milliseconds(50))
+
+        #expect(controller.alert == nil)
+        #expect(controller.phase == .idle)
+    }
+
     @Test("没有 Key：不录音，提示去设置")
     func missingKey() {
         let recorder = FakeRecorder()

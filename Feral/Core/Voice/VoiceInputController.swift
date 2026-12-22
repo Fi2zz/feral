@@ -68,6 +68,7 @@ final class VoiceInputController: ObservableObject {
     var onTranscript: ((String) -> Void)?
     /// 转写完成但只放进输入框，不发送（录音面板的笔按钮）。
     var onTranscriptForEditing: ((String) -> Void)?
+    var onRecordingStarted: (() -> Void)?
 
     private var recorder: VoiceRecording?
     private let hasKey: () -> Bool
@@ -78,6 +79,13 @@ final class VoiceInputController: ObservableObject {
 
     private var startedAt: Date?
     private var ticker: Task<Void, Never>?
+    private var transcribeTask: Task<Void, Never>?
+    private var transcribeGeneration = 0
+
+    deinit {
+        ticker?.cancel()
+        transcribeTask?.cancel()
+    }
 
     nonisolated init(
         recorder: VoiceRecording? = nil,
@@ -178,6 +186,9 @@ final class VoiceInputController: ObservableObject {
 
     /// 手势被系统取消、App 退到后台或来电打断时调用：停录音、删文件、不发送。
     func cancel() {
+        transcribeGeneration += 1
+        transcribeTask?.cancel()
+        transcribeTask = nil
         ticker?.cancel()
         ticker = nil
         if phase == .recording {
@@ -209,6 +220,7 @@ final class VoiceInputController: ObservableObject {
             cancelArmed = false
             editArmed = false
             phase = .recording
+            onRecordingStarted?()
             startTicker()
         } catch {
             alert = .failed(error.localizedDescription)
@@ -242,14 +254,20 @@ final class VoiceInputController: ObservableObject {
         }
 
         phase = .transcribing
-        Task { [weak self] in
+        transcribeGeneration += 1
+        let generation = transcribeGeneration
+        transcribeTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let text = try await transcribe(clip.url)
                 try? FileManager.default.removeItem(at: clip.url)
+                guard !Task.isCancelled, generation == self.transcribeGeneration else { return }
+                transcribeTask = nil
                 deliver(text, forEditing: forEditing)
             } catch {
                 try? FileManager.default.removeItem(at: clip.url)
+                guard !Task.isCancelled, generation == self.transcribeGeneration else { return }
+                transcribeTask = nil
                 alert = .failed(DeepSeekVoiceErrorText.message(for: error))
                 reset()
             }

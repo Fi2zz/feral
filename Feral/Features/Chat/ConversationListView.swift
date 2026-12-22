@@ -14,6 +14,7 @@ struct ConversationListView: View {
 
     @State private var keyboardVisible = false
     @State private var toast = ChatToastModel()
+    @State private var voiceDraftID = UUID()
 
     var body: some View {
         List {
@@ -53,7 +54,8 @@ struct ConversationListView: View {
                     allowsImages: selectedModel.acceptsImages,
                     willStartConversation: onStartConversation,
                     onOpenSettings: onOpenSettings,
-                    onError: { toast.show($0) }
+                    onError: { toast.show($0) },
+                    sessionKey: .localDraft(voiceDraftID)
                 )
             }
         }

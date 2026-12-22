@@ -6,6 +6,14 @@ nonisolated enum RemoteErrorScope: Sendable {
     case subagent
 }
 
+struct RemoteSendDraft {
+    var sessionID: String
+    var text: String
+    var images: [RemoteImage] = []
+    var files: [RemoteFileReference] = []
+    var delivery: RemoteDelivery? = nil
+}
+
 /// 子代理会话的消息转录只在当前进程内存；不落盘。
 nonisolated struct RemoteSubagentTranscript: Equatable, Sendable {
     var messages: [RemoteMessage] = []
@@ -989,44 +997,61 @@ final class RemoteMonitorStore {
         onUserMessageAppended: ((String) -> Void)? = nil
     ) async {
         guard let sessionID = selectedSessionID else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty || !files.isEmpty else { return }
+        await send(RemoteSendDraft(
+            sessionID: sessionID, text: text, images: images,
+            files: files, delivery: delivery
+        ), onUserMessageAppended: onUserMessageAppended)
+    }
+
+    func send(
+        to sessionID: String, text: String,
+        onUserMessageAppended: ((String) -> Void)? = nil
+    ) async {
+        await send(
+            RemoteSendDraft(sessionID: sessionID, text: text),
+            onUserMessageAppended: onUserMessageAppended
+        )
+    }
+
+    private func send(
+        _ draft: RemoteSendDraft,
+        onUserMessageAppended: ((String) -> Void)? = nil
+    ) async {
+        let sessionID = draft.sessionID
+        let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !draft.images.isEmpty || !draft.files.isEmpty else { return }
         let messageID = "msg_" + UUID().uuidString
         messages.append(RemoteMessage(
             id: messageID, role: .user, text: trimmed,
-            status: .sending, images: images, files: files
+            status: .sending, images: draft.images, files: draft.files
         ))
-        // 先在界面上钉住这条消息，再发网络；prompt 可能要等一会儿。
         onUserMessageAppended?(messageID)
         sendError = nil
         do {
             let receipt = try await api.prompt(
                 server: server, sessionID: sessionID, text: trimmed,
-                images: images, files: files, delivery: delivery, messageID: messageID
+                images: draft.images, files: draft.files,
+                delivery: draft.delivery, messageID: messageID
             )
             if let index = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[index].status = .sent
             }
             if receipt.status == .queued, !inbox.contains(where: { $0.id == receipt.promptID }) {
                 inbox.append(RemoteInboxItem(
-                    id: receipt.promptID,
-                    sessionID: sessionID,
-                    text: trimmed,
-                    delivery: delivery ?? .queue,
-                    isCompaction: false
+                    id: receipt.promptID, sessionID: sessionID, text: trimmed,
+                    delivery: draft.delivery ?? .queue, isCompaction: false
                 ))
             }
         } catch {
             let remoteMessage = (error as? RemoteError)?.message
-                ?? Self.visibleMessage(error)
-                ?? "发送已中断，请重试。"
+                ?? Self.visibleMessage(error) ?? "发送已中断，请重试。"
             if let index = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[index].status = .failed(remoteMessage)
             }
             outbox.append(RemoteOutboxItem(
                 id: messageID, sessionID: sessionID, text: trimmed,
-                delivery: delivery ?? .queue, images: images, files: files,
-                directory: selectedSession?.directory ?? ""
+                delivery: draft.delivery ?? .queue, images: draft.images, files: draft.files,
+                directory: sessions.first { $0.id == sessionID }?.directory ?? ""
             ))
             cache.saveOutbox(outbox)
             sendError = remoteMessage

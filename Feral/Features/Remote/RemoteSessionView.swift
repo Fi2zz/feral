@@ -35,7 +35,13 @@ struct RemoteSessionView: View {
     @State private var isShowingModelPicker = false
     @State private var openedSubagent: RemoteSubagentTarget?
     @StateObject private var voice = VoiceInputController()
+    @State private var boundVoiceKey: VoiceSessionKey?
+    @State private var voiceAwakeToken = UUID()
     @Environment(\.scenePhase) private var scenePhase
+
+    private var voiceSessionKey: VoiceSessionKey {
+        .remote(serverID: store.server.id, sessionID: session.id)
+    }
 
     var body: some View {
         ChatSurface(toast: toast) {
@@ -170,13 +176,7 @@ struct RemoteSessionView: View {
             }
         }
         .task(id: session.id) {
-            voice.onTranscript = { transcript in
-                draft = transcript
-                send(nil, text: transcript)
-            }
-            voice.onTranscriptForEditing = { transcript in
-                draft = transcript
-            }
+            configureVoiceForSession()
             // 直接打开会话时 store 还没连；连接就在这个页面里发生，不挡在入口前。
             if store.phase == .idle {
                 await store.connect()
@@ -189,6 +189,11 @@ struct RemoteSessionView: View {
             store.setDetailVisible(false)
             voice.cancel()
             speaker.stop()
+            ScreenAwakeController.shared.release(voiceAwakeToken)
+        }
+        .onChange(of: voice.phase) { _, phase in
+            if phase == .idle { ScreenAwakeController.shared.release(voiceAwakeToken) }
+            else { ScreenAwakeController.shared.hold(voiceAwakeToken) }
         }
         .onChange(of: voice.alert) { _, alert in
             guard let alert else { return }
@@ -196,7 +201,8 @@ struct RemoteSessionView: View {
             voice.dismissAlert()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { speaker.stop() }
+            ScreenAwakeController.shared.setForegroundActive(phase == .active)
+            if phase != .active { voice.cancel(); speaker.stop() }
         }
         .onChange(of: store.sendError) { _, error in
             guard let error else { return }
@@ -443,6 +449,33 @@ struct RemoteSessionView: View {
         return true
     }
 
+    private func configureVoiceForSession() {
+        ScreenAwakeController.shared.setForegroundActive(scenePhase == .active)
+        voice.onRecordingStarted = { boundVoiceKey = voiceSessionKey }
+        voice.onTranscript = { deliverRemoteVoice($0, forEditing: false) }
+        voice.onTranscriptForEditing = { deliverRemoteVoice($0, forEditing: true) }
+    }
+
+    private func deliverRemoteVoice(_ text: String, forEditing: Bool) {
+        let result = VoiceTranscriptDelivery.decision(query: .init(
+            text: text, boundKey: boundVoiceKey, currentKey: voiceSessionKey,
+            forEditing: forEditing
+        ))
+        switch result {
+        case let .send(value):
+            draft = ""
+            _Concurrency.Task {
+                await store.send(to: session.id, text: value) { messageID in
+                    scroll.userDidSend()
+                    scroll.pinToTop(messageID)
+                }
+            }
+        case let .keepDraft(value): draft = value
+        case .discardAndNotify:
+            showToast("已取消切走后完成的语音输入，避免发错会话")
+        }
+    }
+
     private func blockModelSwitch() {
         showToast("请先停止当前会话，再切换模型或思考强度。")
     }
@@ -452,6 +485,8 @@ struct RemoteSessionView: View {
     }
 
     private func resetForSessionChange() {
+        boundVoiceKey = nil
+        configureVoiceForSession()
         uploadTasks.values.forEach { $0.cancel() }
         uploadTasks.removeAll()
         draft = ""

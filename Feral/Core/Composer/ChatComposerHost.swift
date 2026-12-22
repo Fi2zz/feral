@@ -18,6 +18,7 @@ struct ChatComposerHost: View {
     var onError: (String) -> Void = { _ in }
     /// 按住说话前停播；列表根页没有播报状态，保持默认空实现。
     var onWillStartRecording: () -> Void = {}
+    var sessionKey: VoiceSessionKey? = nil
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -27,6 +28,14 @@ struct ChatComposerHost: View {
     @State private var isPickingPhotos = false
     @State private var isPickingFiles = false
     @StateObject private var voice = VoiceInputController()
+    @State private var boundVoiceKey: VoiceSessionKey?
+    @State private var fallbackDraftID = UUID()
+    @State private var awakeToken = UUID()
+
+    private var currentVoiceKey: VoiceSessionKey {
+        sessionKey ?? store.map { .localConversation($0.conversationID) }
+            ?? .localDraft(fallbackDraftID)
+    }
 
     var body: some View {
         ChatComposer(
@@ -56,7 +65,21 @@ struct ChatComposerHost: View {
             attachments = []
         }
         .onChange(of: scenePhase) { _, phase in
+            ScreenAwakeController.shared.setForegroundActive(phase == .active)
             if phase != .active { voice.cancel() }
+        }
+        .onChange(of: currentVoiceKey) { _, _ in
+            voice.cancel()
+            boundVoiceKey = nil
+            configureVoice()
+        }
+        .onChange(of: voice.phase) { _, phase in
+            if phase == .idle { ScreenAwakeController.shared.release(awakeToken) }
+            else { ScreenAwakeController.shared.hold(awakeToken) }
+        }
+        .onDisappear {
+            voice.cancel()
+            ScreenAwakeController.shared.release(awakeToken)
         }
         .photoAttachmentPicker(
             isPresented: $isPickingPhotos,
@@ -100,16 +123,25 @@ struct ChatComposerHost: View {
     }
 
     private func configureVoice() {
-        voice.onTranscript = { text in
-            draft = text
-            let action = VoiceTranscriptDelivery.action(
-                isSending: store?.isSending ?? false,
-                isSearching: store?.isSearching ?? false
-            )
-            if action == .send { send(text: text) }
-        }
-        voice.onTranscriptForEditing = { text in
-            draft = text
+        ScreenAwakeController.shared.setForegroundActive(scenePhase == .active)
+        voice.onRecordingStarted = { boundVoiceKey = currentVoiceKey }
+        voice.onTranscript = { deliverVoice($0, forEditing: false) }
+        voice.onTranscriptForEditing = { deliverVoice($0, forEditing: true) }
+    }
+
+    private func deliverVoice(_ text: String, forEditing: Bool) {
+        let result = VoiceTranscriptDelivery.decision(query: .init(
+            text: text, boundKey: boundVoiceKey, currentKey: currentVoiceKey,
+            forEditing: forEditing,
+            isSending: store?.isSending ?? false, isSearching: store?.isSearching ?? false
+        ))
+        switch result {
+        case let .send(value):
+            draft = value
+            send(text: value)
+        case let .keepDraft(value): draft = value
+        case .discardAndNotify:
+            onError("已取消切走后完成的语音输入，避免发错会话")
         }
     }
 
