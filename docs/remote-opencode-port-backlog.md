@@ -1,5 +1,9 @@
 # OpenCode Mobile iOS 可搬清单
 
+> 补充（2026-12-22）：基于上游 10–12 月发版日志与 What’s New 的细化需求、最新 Feral 现状与实施方案见
+> [opencode-release-insights-requirements.md](opencode-release-insights-requirements.md)。
+> 本清单中的富权限、远程语音输入、媒体查看器、链接预览、compaction/revert、What’s New 等重叠条目已在该文档更新现状与优先级；本文「明确不做」边界继续有效。
+
 - 日期：2026-12-06
 - 来源：`opencode/opencode-mobile/ios`
 - 范围：Feral 远程 monitor 后续可复用的功能
