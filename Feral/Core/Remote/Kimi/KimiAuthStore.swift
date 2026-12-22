@@ -87,6 +87,25 @@ nonisolated protocol KimiAuthHTTP: Sendable {
         headers: [String: String],
         allowErrorStatus: Bool
     ) async throws -> Data
+    func postFormWithStatus(
+        path: String,
+        fields: [String: String],
+        headers: [String: String],
+        allowErrorStatus: Bool
+    ) async throws -> (Data, Int)
+}
+
+extension KimiAuthHTTP {
+    func postFormWithStatus(
+        path: String,
+        fields: [String: String],
+        headers: [String: String],
+        allowErrorStatus: Bool
+    ) async throws -> (Data, Int) {
+        (try await postForm(
+            path: path, fields: fields, headers: headers, allowErrorStatus: allowErrorStatus
+        ), 200)
+    }
 }
 
 nonisolated struct URLSessionKimiAuthHTTP: KimiAuthHTTP {
@@ -118,12 +137,29 @@ nonisolated struct URLSessionKimiAuthHTTP: KimiAuthHTTP {
         }
         request.httpBody = Self.formBody(fields)
 
+        return try await postFormWithStatus(
+            path: path, fields: fields, headers: headers,
+            allowErrorStatus: allowErrorStatus
+        ).0
+    }
+
+    func postFormWithStatus(
+        path: String,
+        fields: [String: String],
+        headers: [String: String],
+        allowErrorStatus: Bool
+    ) async throws -> (Data, Int) {
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        request.httpBody = Self.formBody(fields)
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status >= 400, !allowErrorStatus {
             throw KimiAuthError.http(status, String(decoding: data, as: UTF8.self))
         }
-        return data
+        return (data, status)
     }
 
     private static func formBody(_ fields: [String: String]) -> Data {
@@ -243,7 +279,7 @@ actor KimiAuthStore {
     private var refreshTask: Task<KimiCredential, any Error>?
 
     private func refresh(_ current: KimiCredential) async throws -> KimiCredential {
-        let data = try await http.postForm(
+        let (data, status) = try await http.postFormWithStatus(
             path: "/api/oauth/token",
             fields: [
                 "client_id": KimiRelay.oauthClientID,
@@ -254,12 +290,18 @@ actor KimiAuthStore {
             allowErrorStatus: true
         )
         let response = try decode(TokenResponse.self, from: data)
-        guard let accessToken = response.accessToken else {
-            // refresh token 已经被吊销/过期：清掉本地登录态，让 UI 回到登录。
+        let revoked = status == 401 || status == 403 || response.error == "invalid_grant"
+        if revoked {
             try? credentials.clear()
             throw KimiAuthError.refreshFailed(
-                response.errorDescription ?? response.error ?? "unknown"
+                response.errorDescription ?? response.error ?? "HTTP \(status)"
             )
+        }
+        guard let accessToken = response.accessToken else {
+            if status >= 400 {
+                throw KimiAuthError.http(status, response.errorDescription ?? response.error ?? "服务错误")
+            }
+            throw KimiAuthError.invalidResponse
         }
         let refreshToken = response.refreshToken ?? current.refreshToken
         let updated = KimiCredential(

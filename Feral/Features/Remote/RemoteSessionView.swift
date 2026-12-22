@@ -253,7 +253,7 @@ struct RemoteSessionView: View {
     }
 
     private var showsConnectionStatus: Bool {
-        isRetrying || store.phase != .connected
+        isRetrying || store.presentedBannerPhase != nil
     }
 
     /// 模型药丸最多占多宽。按屏幕宽度扣掉返回键、右侧按钮和间距后再分配，
@@ -326,13 +326,19 @@ struct RemoteSessionView: View {
     /// 连接中显示菊花；失败/断开显示刷新；已连接只剩三点按钮，尺寸和刷新按钮一致。
     @ViewBuilder
     private var connectionStatusButton: some View {
-        if isRetrying || store.phase == .idle || store.phase == .connecting {
+        if isRetrying || store.presentedBannerPhase == .connecting {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: 44, height: 44)
                 .accessibilityLabel("正在连接")
                 .accessibilityIdentifier("remote.connecting")
-        } else if store.phase == .connected {
+        } else if store.presentedBannerPhase == .unauthorized, let onRepair {
+            Button(action: onRepair) {
+                Image(systemName: "person.crop.circle.badge.exclamationmark")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("重新登录")
+        } else if store.presentedBannerPhase == nil || store.phase == .connected {
             EmptyView()
         } else {
             Button {

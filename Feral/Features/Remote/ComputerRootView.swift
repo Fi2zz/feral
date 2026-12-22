@@ -24,6 +24,7 @@ struct ComputerRootView: View {
                     RemoteSessionView(
                         store: store,
                         session: session,
+                        onRepair: onRepair,
                         onSessionCreated: { created in
                             path = RemoteSessionPath.replacingCurrent(
                                 in: path, currentID: session.id, with: created

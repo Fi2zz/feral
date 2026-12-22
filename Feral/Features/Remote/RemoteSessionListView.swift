@@ -63,9 +63,9 @@ struct RemoteSessionListView: View {
 
     var body: some View {
         List {
-            if isProblem {
+            if let presented = store.presentedBannerPhase {
                 Section {
-                    RemoteConnectionBanner(phase: store.phase, provider: store.server.provider, onRetry: {
+                    RemoteConnectionBanner(phase: presented, provider: store.server.provider, onRetry: {
                         _Concurrency.Task { await store.retry() }
                     }, onRepair: onRepair)
                         .listRowInsets(EdgeInsets())
@@ -338,10 +338,7 @@ struct RemoteSessionListView: View {
     }
 
     private var isProblem: Bool {
-        switch store.phase {
-        case .connecting, .disconnected, .unauthorized: true
-        default: false
-        }
+        store.presentedBannerPhase != nil
     }
 
     private var emptyTitle: String {

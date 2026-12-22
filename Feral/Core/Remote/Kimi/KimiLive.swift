@@ -15,6 +15,10 @@ actor KimiLive {
     private var outputs: [String: String] = [:]
     private var opened = false
     private var started = false
+    private var openRequested = false
+    private var lastFrameAt: Date?
+    private var subscriptionAcknowledged = false
+    private var lastError: String?
     private var subscribeRequestID: String?
     private var pending: [String: CheckedContinuation<Int, Error>] = [:]
 
@@ -45,6 +49,7 @@ actor KimiLive {
         guard focused != sessionID else { return }
         let previous = focused
         focused = sessionID
+        subscriptionAcknowledged = false
         router.focus(sessionID)
         tasks = [:]
         outputs = [:]
@@ -72,6 +77,7 @@ actor KimiLive {
         if started { await stop() }
         started = true
         self.continuation = continuation
+        openRequested = true
         do {
             let token = try await tokenForConnection()
             let url = try webSocketURL()
@@ -127,6 +133,7 @@ actor KimiLive {
     }
 
     private func handle(_ text: String) async {
+        lastFrameAt = Date()
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = object["type"] as? String
@@ -143,6 +150,7 @@ actor KimiLive {
             let code = object["code"] as? Int ?? 0
             if requestID == subscribeRequestID {
                 subscribeRequestID = nil
+                subscriptionAcknowledged = code == 0
                 if code != 0 {
                     finish(RemoteError("Kimi 订阅失败（code \(code)）。"))
                 }
@@ -265,6 +273,16 @@ actor KimiLive {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
+    func statusSnapshot() -> KimiLiveStatus {
+        KimiLiveStatus(
+            openRequested: openRequested,
+            lastFrameAt: lastFrameAt,
+            subscriptionPending: subscribeRequestID != nil,
+            subscriptionAcknowledged: subscriptionAcknowledged,
+            lastError: lastError
+        )
+    }
+
     func stop() async {
         receiveTask?.cancel()
         receiveTask = nil
@@ -272,6 +290,8 @@ actor KimiLive {
         continuation = nil
         opened = false
         started = false
+        openRequested = false
+        subscriptionAcknowledged = false
         tasks = [:]
         outputs = [:]
         failAllPending(RemoteError("Kimi 连接已关闭。"))
@@ -279,11 +299,14 @@ actor KimiLive {
     }
 
     private func finish(_ error: any Error) {
+        lastError = error.localizedDescription
         continuation?.finish(throwing: error)
         continuation = nil
         receiveTask = nil
         opened = false
         started = false
+        openRequested = false
+        subscriptionAcknowledged = false
         tasks = [:]
         outputs = [:]
         failAllPending(error)

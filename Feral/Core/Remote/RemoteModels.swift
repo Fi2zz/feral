@@ -211,6 +211,7 @@ nonisolated struct RemoteServerInfo: Decodable, Equatable, Sendable {
     /// Kimi 的 meta 字段；OpenCode 为 nil。
     var product: String? = nil
     var kapVersion: String? = nil
+    var capabilities: KimiCapabilities? = nil
 
     /// 带 token 的已配对 server 只可能是同一台；无 token 的手动地址要求地址列表有交集。
     func identifies(_ server: RemoteServer) -> Bool {

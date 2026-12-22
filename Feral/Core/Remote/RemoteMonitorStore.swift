@@ -36,7 +36,14 @@ final class RemoteMonitorStore {
         case unauthorized
     }
 
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle {
+        didSet { phaseDidChange() }
+    }
+    private(set) var presentedBannerPhase: Phase?
+    private var connectedOnce = false
+    private var outageStartedAt: Date?
+    private var bannerTask: Task<Void, Never>?
+    private let bannerGrace: TimeInterval
     private(set) var server: RemoteServer
     private(set) var serverInfo: RemoteServerInfo?
     let capabilities: RemoteCapabilities
@@ -137,7 +144,8 @@ final class RemoteMonitorStore {
             try? await Task.sleep(for: .seconds(seconds))
         },
         stopTimeout: TimeInterval = 20,
-        outboxRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15]
+        outboxRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15],
+        bannerGrace: TimeInterval = RemoteConnectionBannerPolicy.graceSeconds
     ) {
         self.server = server
         self.capabilities = .forProvider(server.provider)
@@ -148,11 +156,68 @@ final class RemoteMonitorStore {
         self.sleep = sleep
         self.stopTimeout = stopTimeout
         self.outboxRetryDelays = outboxRetryDelays
+        self.bannerGrace = bannerGrace
         self.models = self.cache.loadModels() ?? []
         self.outbox = Self.migratedOutbox(self.cache.loadOutbox(), provider: server.provider)
         self.pinnedSessionIDs = Set(defaults.stringArray(forKey: "feral.remote.pins.\(server.id)") ?? [])
         self.pinnedProjectIDs = Set(defaults.stringArray(forKey: "feral.remote.projectPins.\(server.id)") ?? [])
         self.mutedSessionIDs = Set(defaults.stringArray(forKey: "feral.remote.muted.\(server.id)") ?? [])
+    }
+
+    var diagnosticsAPI: any RemoteAPI { api }
+
+    func kimiLiveStatusSnapshot() async -> KimiLiveStatus? {
+        guard let client = api as? KimiClient else { return nil }
+        return await client.live.statusSnapshot()
+    }
+
+    private func phaseDidChange() {
+        switch phase {
+        case .idle:
+            bannerTask?.cancel()
+            bannerTask = nil
+            outageStartedAt = nil
+            presentedBannerPhase = nil
+        case .connected:
+            connectedOnce = true
+            bannerTask?.cancel()
+            bannerTask = nil
+            outageStartedAt = nil
+            presentedBannerPhase = nil
+        case .unauthorized:
+            bannerTask?.cancel()
+            bannerTask = nil
+            outageStartedAt = nil
+            presentedBannerPhase = .unauthorized
+        case .connecting, .disconnected:
+            if !connectedOnce {
+                presentedBannerPhase = phase
+                return
+            }
+            if outageStartedAt == nil {
+                outageStartedAt = Date()
+                scheduleBannerProjection()
+            }
+            let elapsed = Date().timeIntervalSince(outageStartedAt ?? Date())
+            presentedBannerPhase = RemoteConnectionBannerPolicy.visiblePhase(
+                phase: phase, connectedOnce: connectedOnce, outageElapsed: elapsed
+            )
+        }
+    }
+
+    private func scheduleBannerProjection() {
+        bannerTask?.cancel()
+        let grace = bannerGrace
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(grace))
+            guard !Task.isCancelled, let self else { return }
+            let elapsed = self.outageStartedAt.map {
+                max(grace, Date().timeIntervalSince($0))
+            }
+            self.presentedBannerPhase = RemoteConnectionBannerPolicy.visiblePhase(
+                phase: self.phase, connectedOnce: self.connectedOnce, outageElapsed: elapsed
+            )
+        }
     }
 
     var catchUpSessions: [RemoteSession] {
