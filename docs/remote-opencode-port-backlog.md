@@ -122,7 +122,7 @@
 - `OpenCode/Session/AgentActivity/`
 - `OpenCode/Server/OpenCodeClient+Family.swift`
 
-状态：OpenCode 已实现子代理卡片、运行数量条、只读子代理会话 sheet 与嵌套下钻；Kimi Code relay 不提供子会话，保持不做。设计与验收见 `docs/superpowers/specs/2026-12-15-remote-subagent-progress-design.md`。
+状态：OpenCode 已实现子代理卡片、运行数量条、只读子代理会话 sheet 与嵌套下钻；卡片运行中显示当前动作摘要。Kimi Code 后续已接入同 session 内子 `agent_id` 维度的多 agent WS 订阅、子代理卡片/当前动作与下钻/单 agent 停止（复用同一卡片与 sheet，非独立子会话树）。OpenCode 设计与验收见 `docs/superpowers/specs/2026-12-15-remote-subagent-progress-design.md`。
 
 ### 9. Server switcher
 

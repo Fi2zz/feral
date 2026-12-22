@@ -208,6 +208,7 @@ nonisolated struct KimiItemDTO: Decodable {
     var promptIDs: [String]?
     var createdAt: String?
     var endedAt: String?
+    var agentRefs: [KimiAgentRefDTO]?
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -229,6 +230,7 @@ nonisolated struct KimiItemDTO: Decodable {
         case promptIDs = "prompt_ids"
         case createdAt = "created_at"
         case endedAt = "ended_at"
+        case agentRefs = "agent_refs"
     }
 }
 
@@ -243,6 +245,13 @@ nonisolated struct KimiToolDisplayDTO: Decodable {
     var query: String?
     var url: String?
     var summary: String?
+    var agentName: String?
+    var prompt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, command, path, before, after, operation, content, query, url, summary, prompt
+        case agentName = "agent_name"
+    }
 }
 
 nonisolated struct KimiAttachmentDTO: Decodable {
@@ -263,11 +272,13 @@ nonisolated struct KimiAttachmentDTO: Decodable {
 
 nonisolated struct KimiTurnsFrame: Decodable {
     var sessionID: String
+    var agentID: String?
     var turns: [KimiTurnDTO]
     var hasMore: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
+        case agentID = "agent_id"
         case turns
         case hasMore = "has_more"
     }

@@ -36,7 +36,7 @@ struct RemoteProviderMigrationTests {
         #expect(!kimi.agentSwitching)
         #expect(!kimi.mcpToggle)
         #expect(!kimi.globalTextSearch)
-        #expect(!kimi.subagentSessions)
+        #expect(kimi.subagentSessions)
     }
 
     @Test("Kimi server 不依赖 urls 也能识别")

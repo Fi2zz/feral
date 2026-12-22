@@ -67,7 +67,7 @@ extension KimiMapping {
                     flush()
                     step = StepAccumulator(index: index)
                 }
-                step?.add(item)
+                step?.add(item, sessionID: sessionID)
             case "notification":
                 flush()
                 let text = [item.title, item.body]
@@ -93,7 +93,7 @@ extension KimiMapping {
         "\(turnID):\(step)"
     }
 
-    static func tool(from item: KimiItemDTO) -> RemoteTool {
+    static func tool(from item: KimiItemDTO, sessionID: String? = nil) -> RemoteTool {
         let display = item.display
         let failedOutcomes: Set<String> = [
             "failed", "cancelled", "canceled", "denied", "killed", "timed_out", "lost",
@@ -119,16 +119,35 @@ extension KimiMapping {
             changedFiles = []
         }
 
+        let name = item.name ?? "工具"
+        let subagent = subagentFields(item: item, name: name, sessionID: sessionID)
         return RemoteTool(
             id: item.itemID,
-            name: item.name ?? "工具",
+            name: name,
             status: status,
             input: input,
             output: output,
             diff: diff,
             files: files,
+            subagentSessionID: subagent.sessionID,
+            subagentAgent: subagent.agent,
+            subagentDescription: subagent.description,
             changedFiles: changedFiles
         )
+    }
+
+    private static func subagentFields(
+        item: KimiItemDTO, name: String, sessionID: String?
+    ) -> (sessionID: String?, agent: String?, description: String?) {
+        guard KimiSubagentSupport.subagentToolName(name) else { return (nil, nil, nil) }
+        let childID = sessionID.flatMap { parentID in
+            KimiSubagentSupport.childAgentID(from: item.agentRefs).map {
+                KimiSubagentKey.make(sessionID: parentID, agentID: $0)
+            }
+        }
+        let agent = KimiSubagentSupport.nonEmpty(item.display?.agentName)
+        let description = KimiSubagentSupport.nonEmpty(item.display?.prompt)
+        return (childID, agent, description)
     }
 
     private static let fileMutationOperations: Set<String> = [
@@ -219,7 +238,9 @@ extension KimiMapping {
             return display.query.map { "搜索 \($0)" }
         case "url_fetch":
             return display.url.map { "抓取 \($0)" }
-        case "agent_call", "skill_call":
+        case "agent_call":
+            return display.prompt ?? display.summary
+        case "skill_call":
             return display.summary
         default:
             return display.summary ?? display.path ?? display.command
@@ -245,14 +266,14 @@ extension KimiMapping {
         var created: Date?
         var completed: Date?
 
-        mutating func add(_ item: KimiItemDTO) {
+        mutating func add(_ item: KimiItemDTO, sessionID: String) {
             switch item.type {
             case "reasoning":
                 if let text = item.text, !text.isEmpty { reasoning.append(text) }
             case "assistant_message":
                 if let value = item.text, !value.isEmpty { text.append(value) }
             case "tool_call":
-                tools.append(KimiMapping.tool(from: item))
+                tools.append(KimiMapping.tool(from: item, sessionID: sessionID))
             default:
                 break
             }

@@ -8,13 +8,16 @@ extension KimiClient {
         if let cursor, !cursor.isEmpty {
             query.append(URLQueryItem(name: "before_ordinal", value: cursor))
         }
+        let scoped = KimiSubagentKey.parse(sessionID)
+        let realSessionID = scoped?.sessionID ?? sessionID
+        let agentID = scoped?.agentID ?? "main"
         let page: KimiTurnsPage = try await envelope(
-            "/api/v1/sessions/\(sessionID)/agents/main/turns",
+            "/api/v1/sessions/\(realSessionID)/agents/\(agentID)/turns",
             query: query
         )
         let turns = page.turns.sorted { $0.ordinal < $1.ordinal }
         let messages = turns.flatMap {
-            KimiMapping.messages(turn: $0, sessionID: sessionID)
+            KimiMapping.messages(turn: $0, sessionID: realSessionID)
         }
         let next = page.hasMore == true
             ? turns.map(\.ordinal).min().map(String.init)

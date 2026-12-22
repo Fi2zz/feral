@@ -19,8 +19,15 @@ actor KimiLive {
     private var lastFrameAt: Date?
     private var subscriptionAcknowledged = false
     private var lastError: String?
-    private var subscribeRequestID: String?
+    private var subscribedAgentIDs: Set<String> = ["main"]
+    private var skippedAgentIDs: Set<String> = []
+    private var subscribeBatches: [String: SubscribeBatch] = [:]
     private var pending: [String: CheckedContinuation<Int, Error>] = [:]
+
+    private struct SubscribeBatch {
+        var mainOnly: Bool
+        var addedAgents: Set<String>
+    }
 
     init(
         server: RemoteServer,
@@ -53,6 +60,9 @@ actor KimiLive {
         router.focus(sessionID)
         tasks = [:]
         outputs = [:]
+        subscribedAgentIDs = ["main"]
+        skippedAgentIDs = []
+        subscribeBatches = [:]
 
         if opened, let previous {
             try? await sendJSON([
@@ -61,15 +71,8 @@ actor KimiLive {
                 "session_id": previous,
             ])
         }
-        if opened, let sessionID {
-            let requestID = UUID().uuidString
-            subscribeRequestID = requestID
-            try? await sendJSON([
-                "type": "subscribe",
-                "request_id": requestID,
-                "session_id": sessionID,
-                "agent_ids": ["main"],
-            ])
+        if sessionID != nil {
+            await sendSubscribe(mainOnly: true, addedAgents: [])
         }
     }
 
@@ -83,15 +86,10 @@ actor KimiLive {
             try await openSocket(url: url)
             opened = true
             continuation.yield(.connected)
-            if let focused {
-                let requestID = UUID().uuidString
-                subscribeRequestID = requestID
-                try? await sendJSON([
-                    "type": "subscribe",
-                    "request_id": requestID,
-                    "session_id": focused,
-                    "agent_ids": ["main"],
-                ])
+            if focused != nil {
+                subscribedAgentIDs = ["main"]
+                skippedAgentIDs = []
+                await sendSubscribe(mainOnly: true, addedAgents: [])
             }
             receiveTask = Task { [weak self] in
                 await self?.receiveLoop()
@@ -162,24 +160,57 @@ actor KimiLive {
         if type == "response" {
             guard let requestID = object["request_id"] as? String else { return }
             let code = object["code"] as? Int ?? 0
-            if requestID == subscribeRequestID {
-                subscribeRequestID = nil
-                subscriptionAcknowledged = code == 0
-                if code != 0 {
-                    finish(RemoteError("Kimi 订阅失败（code \(code)）。"))
-                }
+            if let batch = subscribeBatches.removeValue(forKey: requestID) {
+                handleSubscribeResponse(batch, code: code)
                 return
             }
             resolvePending(requestID, code: code)
             return
         }
-        if type == "task.list" || type == "task" || type == "task.output" {
+        if (type == "task.list" || type == "task" || type == "task.output"),
+           KimiSubagentKey.mainAgentID(object["agent_id"] as? String) {
             updateTasks(type: type, object: object)
         }
 
         for event in router.handle(text) {
             continuation?.yield(event)
         }
+        await subscribeDiscoveredAgents()
+    }
+
+    private func handleSubscribeResponse(_ batch: SubscribeBatch, code: Int) {
+        if code == 0 {
+            subscriptionAcknowledged = true
+            return
+        }
+        if batch.mainOnly {
+            subscriptionAcknowledged = false
+            finish(RemoteError("Kimi 订阅失败（code \(code)）。"))
+            return
+        }
+        subscribedAgentIDs.subtract(batch.addedAgents)
+        skippedAgentIDs.formUnion(batch.addedAgents)
+    }
+
+    private func subscribeDiscoveredAgents() async {
+        guard opened else { return }
+        let discovered = router.drainDiscoveredAgentIDs()
+        let fresh = discovered.subtracting(subscribedAgentIDs).subtracting(skippedAgentIDs)
+        guard !fresh.isEmpty else { return }
+        subscribedAgentIDs.formUnion(fresh)
+        await sendSubscribe(mainOnly: false, addedAgents: fresh)
+    }
+
+    private func sendSubscribe(mainOnly: Bool, addedAgents: Set<String>) async {
+        guard opened, let sessionID = focused else { return }
+        let requestID = UUID().uuidString
+        subscribeBatches[requestID] = SubscribeBatch(mainOnly: mainOnly, addedAgents: addedAgents)
+        try? await sendJSON([
+            "type": "subscribe",
+            "request_id": requestID,
+            "session_id": sessionID,
+            "agent_ids": subscribedAgentIDs.sorted(),
+        ])
     }
 
     func shells() -> [RemoteShell] {
@@ -291,7 +322,7 @@ actor KimiLive {
         KimiLiveStatus(
             openRequested: openRequested,
             lastFrameAt: lastFrameAt,
-            subscriptionPending: subscribeRequestID != nil,
+            subscriptionPending: !subscribeBatches.isEmpty,
             subscriptionAcknowledged: subscriptionAcknowledged,
             lastError: lastError
         )
@@ -306,6 +337,7 @@ actor KimiLive {
         started = false
         openRequested = false
         subscriptionAcknowledged = false
+        subscribeBatches = [:]
         tasks = [:]
         outputs = [:]
         failAllPending(RemoteError("Kimi 连接已关闭。"))
@@ -321,6 +353,7 @@ actor KimiLive {
         started = false
         openRequested = false
         subscriptionAcknowledged = false
+        subscribeBatches = [:]
         tasks = [:]
         outputs = [:]
         failAllPending(error)

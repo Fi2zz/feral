@@ -410,10 +410,22 @@ struct RemoteSubagentStoreTests {
         #expect(api.mediaCalls.last?.fileID == "f1")
     }
 
-    @Test("Kimi 关闭子代理能力，不发子会话请求")
-    func kimiDisablesSubagents() async {
+    @Test("Kimi 开启子代理能力，子代理卡片与下钻可用")
+    func kimiEnablesSubagents() async {
         let api = FakeRemoteAPI()
         configureBase(api, rootTools: [taskTool("t1", session: "c1", agent: "explore")])
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "root" {
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "m1", role: .assistant, tools: [
+                        self.taskTool("t1", session: "c1", agent: "explore")
+                    ])
+                ])
+            }
+            return RemoteMessagesPage(messages: [
+                RemoteMessage(id: "child-m1", role: .assistant, text: "子代理输出")
+            ])
+        }
         let kimi = RemoteServer(
             name: "Kimi", url: "https://code-rc.kimi.com", token: "",
             provider: .kimiCode, deviceID: "d1"
@@ -422,14 +434,12 @@ struct RemoteSubagentStoreTests {
         await store.connect()
         await store.select("root")
         await store.openSubagent("c1")
-        store.handle(.sessionCreated(sessionID: "c2", parentID: "root"))
 
-        #expect(api.childSessionsCalls.isEmpty)
-        #expect(store.subagentSessions.isEmpty)
-        #expect(store.subagentTranscripts.isEmpty)
-        #expect(store.subagentCards(parentSessionID: "root", tools: [taskTool("t1", session: "c1")]).isEmpty)
-        #expect(store.subagentBarSummary == RemoteSubagentBarSummary(active: 0, waiting: 0))
-        #expect(!api.messagesCalls.contains("c1"))
+        #expect(store.capabilities.subagentSessions)
+        #expect(store.subagentTranscripts["c1"]?.isLoaded == true)
+        #expect(store.subagentTranscripts["c1"]?.messages.map(\.text) == ["子代理输出"])
+        let cards = store.subagentCards(parentSessionID: "root", tools: store.messages.flatMap(\.tools))
+        #expect(cards.map(\.sessionID) == ["c1"])
     }
 
     @Test("数量条汇总当前根家族的运行与启动中子代理")
@@ -691,5 +701,77 @@ struct RemoteSubagentStoreTests {
         #expect(store.subagentSessions["c1"] == nil)
         #expect(store.subagentTranscripts["c1"]?.isUnavailable == true)
         #expect(!api.messagesCalls.contains("c1"))
+    }
+
+    @Test("子会话工具事件更新当前动作摘要，根转录不受影响")
+    func subagentToolUpdatesActivity() async {
+        let api = FakeRemoteAPI()
+        configureBase(api, rootTools: [taskTool("t1", session: "c1", description: "查登录")])
+        api.messagesHandler = { _, sessionID, _ in
+            if sessionID == "root" {
+                return RemoteMessagesPage(messages: [
+                    RemoteMessage(id: "root-message", role: .assistant, tools: [
+                        self.taskTool("t1", session: "c1", description: "查登录")
+                    ])
+                ])
+            }
+            return RemoteMessagesPage(messages: [])
+        }
+        let store = makeStore(api)
+        await store.connect()
+        await store.select("root")
+
+        store.handle(.tool(
+            sessionID: "c1", messageID: "cm1", toolID: "ct1",
+            name: "Bash", status: .running, output: nil, input: nil, subagent: nil
+        ))
+
+        #expect(store.subagentActivity["c1"] == "执行命令")
+        #expect(store.subagentTranscripts["c1"] == nil)
+        await store.openSubagent("c1")
+        store.handle(.tool(
+            sessionID: "c1", messageID: "cm2", toolID: "ct2",
+            name: "Read", status: .running, output: nil, input: nil, subagent: nil
+        ))
+        #expect(store.subagentTranscripts["c1"]?.messages.last?.tools.last?.name == "Read")
+        let rootTools = store.messages.flatMap(\.tools)
+        #expect(rootTools.count == 1 && rootTools[0].name == "task")
+        let card = store.subagentCards(parentSessionID: "root", tools: rootTools).first
+        #expect(card?.activity == "读取文件")
+    }
+
+    @Test("Kimi 子作用域快照进子转录且刷新不抹掉子代理活跃状态")
+    func kimiSubagentScopeSnapshotAndActive() async {
+        let api = FakeRemoteAPI()
+        let kimiServer = testKimiServer()
+        configureBase(api, rootTools: [], sessions: [
+            session("root", title: "Root"),
+        ])
+        api.sessionsHandler = { _ in [self.session("root", title: "Root")] }
+        api.activeHandler = { _ in ["root"] }
+        api.messagesHandler = { _, sessionID, _ in
+            RemoteMessagesPage(messages: sessionID == "root" ? [
+                RemoteMessage(id: "root-message", role: .assistant, text: "根内容")
+            ] : [])
+        }
+        let store = makeStore(api, server: kimiServer)
+        await store.connect()
+        await store.select("root")
+        let childKey = KimiSubagentKey.make(sessionID: "root", agentID: "child-1")
+
+        store.handle(.snapshot(
+            sessionID: childKey,
+            messages: [RemoteMessage(id: "ct1:0", role: .assistant, text: "子代理在跑")],
+            hasMore: false
+        ))
+        store.handle(.executionStarted(sessionID: childKey))
+        #expect(store.subagentTranscripts[childKey]?.messages.map(\.text) == ["子代理在跑"])
+        #expect(store.activeSessionIDs.contains(childKey))
+
+        await store.refresh()
+
+        #expect(store.activeSessionIDs.contains(childKey))
+        #expect(store.messages.map(\.text) == ["根内容"])
+        #expect(store.subagentTranscripts[childKey]?.messages.map(\.text) == ["子代理在跑"])
     }
 }

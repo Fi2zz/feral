@@ -44,6 +44,12 @@ struct RemoteSubagentCardView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+                if card.phase == .running, let activity = card.activity, !activity.isEmpty {
+                    Text(activity)
+                        .font(.caption)
+                        .foregroundStyle(.primary.opacity(0.75))
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
             HStack(spacing: 4) {

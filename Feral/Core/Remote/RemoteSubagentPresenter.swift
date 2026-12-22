@@ -16,6 +16,7 @@ nonisolated struct RemoteSubagentCardModel: Identifiable, Equatable, Sendable {
     let detail: String?
     let agent: String?
     let phase: RemoteSubagentPhase
+    var activity: String? = nil
 }
 
 nonisolated struct RemoteSubagentBarSummary: Equatable, Sendable {
@@ -31,7 +32,8 @@ nonisolated enum RemoteSubagentPresenter {
         activeSessionIDs: Set<String>,
         pendingPermissions: [RemotePermissionRequest],
         pendingForms: [RemoteFormRequest],
-        supportsSubagents: Bool
+        supportsSubagents: Bool,
+        subagentActivity: [String: String] = [:]
     ) -> RemoteSubagentCardModel? {
         guard supportsSubagents, tool.isSubagentCall else { return nil }
         let child = tool.subagentSessionID.flatMap { subagentSessions[$0] }
@@ -54,7 +56,9 @@ nonisolated enum RemoteSubagentPresenter {
             title: title,
             detail: detail,
             agent: agent,
-            phase: phase
+            phase: phase,
+            activity: phase == .running
+                ? tool.subagentSessionID.flatMap { subagentActivity[$0] } : nil
         )
     }
 
@@ -64,7 +68,8 @@ nonisolated enum RemoteSubagentPresenter {
         activeSessionIDs: Set<String>,
         pendingPermissions: [RemotePermissionRequest],
         pendingForms: [RemoteFormRequest],
-        supportsSubagents: Bool
+        supportsSubagents: Bool,
+        subagentActivity: [String: String] = [:]
     ) -> [RemoteSubagentCardModel] {
         guard supportsSubagents else { return [] }
         return tools.compactMap {
@@ -72,7 +77,8 @@ nonisolated enum RemoteSubagentPresenter {
                 for: $0, subagentSessions: subagentSessions,
                 activeSessionIDs: activeSessionIDs,
                 pendingPermissions: pendingPermissions,
-                pendingForms: pendingForms, supportsSubagents: true
+                pendingForms: pendingForms, supportsSubagents: true,
+                subagentActivity: subagentActivity
             )
         }
     }

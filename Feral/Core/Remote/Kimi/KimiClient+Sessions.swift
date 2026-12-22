@@ -108,8 +108,16 @@ extension KimiClient {
     func agents(server: RemoteServer) async throws -> [RemoteAgentInfo] { [] }
 
     func session(server: RemoteServer, id: String) async throws -> RemoteSession {
-        let dto: KimiSessionDTO = try await envelope("/api/v1/sessions/\(id)")
-        return KimiMapping.session(dto)
+        guard let scoped = KimiSubagentKey.parse(id) else {
+            let dto: KimiSessionDTO = try await envelope("/api/v1/sessions/\(id)")
+            return KimiMapping.session(dto)
+        }
+        let dto: KimiSessionDTO = try await envelope("/api/v1/sessions/\(scoped.sessionID)")
+        var session = KimiMapping.session(dto)
+        session.id = id
+        session.title = ""
+        session.parentID = nil
+        return session
     }
 
     func activeSessionIDs(server: RemoteServer) async throws -> Set<String> {

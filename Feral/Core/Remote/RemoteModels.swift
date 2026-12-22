@@ -27,7 +27,7 @@ nonisolated struct RemoteCapabilities: Equatable, Sendable {
         agentSwitching: false,
         mcpToggle: false,
         globalTextSearch: false,
-        subagentSessions: false
+        subagentSessions: true
     )
 
     static func forProvider(_ provider: RemoteProvider) -> Self {
@@ -460,7 +460,7 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
 
     var isSubagentCall: Bool {
         let name = name.lowercased()
-        return name == "subagent" || name == "task"
+        return name == "subagent" || name == "task" || name == "agent"
     }
 
     mutating func mergeSubagent(_ info: RemoteSubagentToolInfo) {

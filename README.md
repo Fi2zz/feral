@@ -134,7 +134,7 @@ Kimi Code 走官方 Remote Control relay（`code-rc.kimi.com`），需要 Kimi �
 - 切换模型与思考档位；OpenCode 还支持 Agent 切换、MCP 开关、斜杠命令、`@` 文件提及、上下文用量与成本。
 - 文件浏览与预览；OpenCode 支持远程上传文件（单文件 100 MB，一次最多 10 个）。
 - Shell 与后台任务；历史图片点按懒加载；语音输入；回答点播朗读。
-- OpenCode 的 `task` / `subagent` 子代理会在会话里显示实时状态卡片，输入框上方显示运行/等待数量；点子代理卡片弹出只读会话，可看它的消息、思考、工具轨迹、权限/表单并单独停止，支持嵌套下钻。Kimi Code 不显示子代理入口。
+- 子代理会在会话里显示实时状态卡片（运行中附带当前正在执行的工具/动作摘要），输入框上方显示运行/等待数量；点子代理卡片弹出只读视图，可看它的消息、思考、工具轨迹并单独停止（OpenCode 还支持权限/表单回复、嵌套下钻）。OpenCode 对应 `task` / `subagent` 子会话；Kimi Code 对应同会话内的 `Agent` 子代理，按子 agent 实时订阅与下钻（`AgentSwarm` 暂不展开为卡片）。
 - 断线时显示上次缓存并自动重连；未发出的消息会留在待发箱，可重试或取消。
 - 连接诊断会逐个探测候选地址，帮助区分是地址、网络还是 server 的问题。
 
@@ -334,7 +334,7 @@ git config --global url."ssh://git@github.com/".insteadOf "https://github.com/"
 ## 已知限制
 
 - **Chat 只接 OpenCode Go**；Claude、Qwen、Gemini 暂不支持，因为 Messages / Interactions / SystemOne 协议还没接。登录目前只提供 OpenCode 账号设备码，没有独立的 API Key 输入框。
-- **子代理仍是实验功能**：Chat 模式顺序执行，最终回答只在跑完后出现；切后台会中断，回前台自动重发本轮。Computer 模式的 OpenCode 子代理只读下钻不落盘，Kimi Code 不提供。
+- **子代理仍是实验功能**：Chat 模式顺序执行，最终回答只在跑完后出现；切后台会中断，回前台自动重发本轮。Computer 模式的子代理下钻内容只读且不落盘（OpenCode 按子会话、Kimi Code 按同会话内的子 agent 展示）。
 - **Computer 不做后台常驻或推送**：只在 Computer 模式且 App 前台时连接，离开就断开，回来重连；需要审批时也不会主动提醒。
 - **Kimi Code 只提供能力子集**；relay 有 10 MB / 30 秒的单请求限制，大会话导出可能失败。
 - **OpenCode 远程 token 权限很大**；真正隔离目录需要容器 / VM，不能只靠 `permissions`。

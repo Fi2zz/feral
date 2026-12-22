@@ -84,7 +84,12 @@ extension KimiClient {
     }
 
     func interrupt(server: RemoteServer, sessionID: String) async throws {
-        try await send("/api/v1/sessions/\(sessionID):cancel")
+        guard let scoped = KimiSubagentKey.parse(sessionID) else {
+            try await send("/api/v1/sessions/\(sessionID):cancel")
+            return
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["agent_id": scoped.agentID])
+        try await send("/api/v1/sessions/\(scoped.sessionID):cancel", body: body)
     }
 }
 

@@ -93,6 +93,7 @@ final class RemoteMonitorStore {
     private(set) var isDetailVisible = false
     private(set) var subagentSessions: [String: RemoteSession] = [:]
     private(set) var subagentTranscripts: [String: RemoteSubagentTranscript] = [:]
+    private(set) var subagentActivity: [String: String] = [:]
     /// 每次成功连接递增；打开的子代理 sheet 靠它重连后重拉最新页。
     private(set) var connectionGeneration = 0
     private(set) var subagentError: String?
@@ -318,7 +319,7 @@ final class RemoteMonitorStore {
             guard current == generation else { return }
 
             applySessions(loaded)
-            activeSessionIDs = active
+            applyActiveSessionIDs(active)
             if let loadedModels, !loadedModels.isEmpty {
                 models = loadedModels
                 cache.saveModels(loadedModels)
@@ -414,7 +415,7 @@ final class RemoteMonitorStore {
             async let activeTask = api.activeSessionIDs(server: server)
             let (loaded, active) = try await (sessionsTask, activeTask)
             applySessions(loaded)
-            activeSessionIDs = active
+            applyActiveSessionIDs(active)
             if let selectedSessionID {
                 await loadDetail(selectedSessionID, generation: generation)
             }
@@ -1263,7 +1264,8 @@ final class RemoteMonitorStore {
             activeSessionIDs: activeSessionIDs,
             pendingPermissions: pendingPermissions,
             pendingForms: pendingForms,
-            supportsSubagents: true
+            supportsSubagents: true,
+            subagentActivity: subagentActivity
         )
     }
 
@@ -1288,7 +1290,8 @@ final class RemoteMonitorStore {
             activeSessionIDs: activeSessionIDs,
             pendingPermissions: pendingPermissions,
             pendingForms: pendingForms,
-            supportsSubagents: true
+            supportsSubagents: true,
+            subagentActivity: subagentActivity
         )
     }
 
@@ -1414,6 +1417,7 @@ final class RemoteMonitorStore {
         subagentDiscoveryTask = nil
         subagentSessions = [:]
         subagentTranscripts = [:]
+        subagentActivity = [:]
         deletedSubagentIDs.removeAll()
         loadingSubagentMetadata.removeAll()
         loadingSubagentTranscripts.removeAll()
@@ -1705,6 +1709,7 @@ final class RemoteMonitorStore {
                     message.text += delta
                 }
             } else {
+                noteSubagentPlaceholderActivity(sessionID: sessionID, text: "正在回复…")
                 updateSubagentMessage(sessionID: sessionID, messageID: messageID) {
                     $0.text += delta
                 }
@@ -1715,6 +1720,7 @@ final class RemoteMonitorStore {
                     message.reasoning += delta
                 }
             } else {
+                noteSubagentPlaceholderActivity(sessionID: sessionID, text: "思考中…")
                 updateSubagentMessage(sessionID: sessionID, messageID: messageID) {
                     $0.reasoning += delta
                 }
@@ -1735,6 +1741,9 @@ final class RemoteMonitorStore {
                 }
             } else {
                 guard subagentTranscripts[sessionID]?.isUnavailable != true else { return }
+                noteSubagentToolActivity(
+                    sessionID: sessionID, name: name ?? "工具", status: status, input: input
+                )
                 updateSubagentMessage(sessionID: sessionID, messageID: messageID) { message in
                     Self.applyToolEvent(
                         to: &message, toolID: toolID, name: name, status: status,
@@ -1853,7 +1862,10 @@ final class RemoteMonitorStore {
             Task { [weak self] in await self?.markAttention(sessionID) }
             refreshPendingSoon()
         case let .snapshot(sessionID, snapshot, hasMore):
-            guard sessionID == selectedSessionID else { return }
+            if sessionID != selectedSessionID {
+                mergeSubagentSnapshot(sessionID: sessionID, messages: snapshot)
+                return
+            }
             mergeDetail(snapshot)
             if !hasMore {
                 earlierMessagesCursor = nil
@@ -2017,6 +2029,44 @@ final class RemoteMonitorStore {
                 ))
             }
         }
+    }
+
+    private func applyActiveSessionIDs(_ incoming: Set<String>) {
+        guard server.provider == .kimiCode else {
+            activeSessionIDs = incoming
+            return
+        }
+        let subagentIDs = activeSessionIDs.filter { isSubagentSession($0) }
+        activeSessionIDs = incoming.union(subagentIDs)
+    }
+
+    private func mergeSubagentSnapshot(sessionID: String, messages snapshot: [RemoteMessage]) {
+        guard capabilities.subagentSessions,
+              isSubagentSession(sessionID) || KimiSubagentKey.parse(sessionID) != nil,
+              subagentTranscripts[sessionID]?.isUnavailable != true
+        else { return }
+        var transcript = subagentTranscripts[sessionID] ?? RemoteSubagentTranscript()
+        transcript.messages = Self.mergeMessages(snapshot, into: transcript.messages)
+        transcript.isLoaded = true
+        transcript.isLoading = false
+        subagentTranscripts[sessionID] = transcript
+    }
+
+    private func noteSubagentPlaceholderActivity(sessionID: String, text: String) {
+        guard subagentActivity[sessionID] == nil,
+              isSubagentSession(sessionID) || subagentTranscripts[sessionID] != nil
+        else { return }
+        subagentActivity[sessionID] = text
+    }
+
+    private func noteSubagentToolActivity(
+        sessionID: String, name: String, status: RemoteTool.Status, input: String?
+    ) {
+        let next = status == .running
+            ? RemoteSubagentActivity.toolText(name: name, input: input, files: [])
+            : "\(name) 已完成"
+        guard subagentActivity[sessionID] != next else { return }
+        subagentActivity[sessionID] = next
     }
 
     private static func mergeMessages(

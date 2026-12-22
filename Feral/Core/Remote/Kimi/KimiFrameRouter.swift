@@ -5,6 +5,9 @@ nonisolated struct KimiFrameRouter {
     private var focused: String?
     private var items: [String: Item] = [:]
     private var toolOutputs: [String: String] = [:]
+    private var toolInputs: [String: String] = [:]
+    private var rawToolItems: [String: [String: Any]] = [:]
+    private var discoveredAgentIDs: Set<String> = []
 
     private struct Item {
         var turnID: String
@@ -13,10 +16,25 @@ nonisolated struct KimiFrameRouter {
         var type: String
     }
 
+    private struct FrameContext {
+        var rawSession: String
+        var scope: String
+        var turnID: String
+    }
+
     mutating func focus(_ sessionID: String?) {
         focused = sessionID
         items = [:]
         toolOutputs = [:]
+        toolInputs = [:]
+        rawToolItems = [:]
+        discoveredAgentIDs = []
+    }
+
+    mutating func drainDiscoveredAgentIDs() -> Set<String> {
+        let result = discoveredAgentIDs
+        discoveredAgentIDs = []
+        return result
     }
 
     mutating func handle(_ text: String) -> [RemoteEvent] {
@@ -27,32 +45,17 @@ nonisolated struct KimiFrameRouter {
 
         switch type {
         case "turns":
-            return handleTurns(data)
+            return handleTurns(data, object: object)
         case "item.delta":
             return handleDelta(object)
         case "item.started", "item.updated", "item.ended":
             return handleItem(object)
-        case "turn.started":
-            guard let session = sessionID(object), isFocused(session) else { return [] }
-            return [.executionStarted(sessionID: session)]
-        case "turn.ended":
-            guard let session = sessionID(object), isFocused(session) else { return [] }
-            return [.executionEnded(sessionID: session)]
+        case "turn.started", "turn.ended":
+            return handleTurnBoundary(object, started: type == "turn.started")
         case "agent":
-            guard let session = sessionID(object), isFocused(session) else { return [] }
-            return [.agentState(
-                sessionID: session,
-                model: object["model"] as? String,
-                thinking: object["thinking"] as? String,
-                permissionMode: object["permission_mode"] as? String
-            )]
+            return handleAgentState(object)
         case "context":
-            guard let session = sessionID(object), isFocused(session),
-                  let tokens = object["context_tokens"] as? Int
-            else { return [] }
-            return [.contextUsage(RemoteContextUsage(
-                tokens: tokens, modelProviderID: nil, modelID: nil
-            ))]
+            return handleContext(object)
         case "task.list":
             return handleTaskList(object)
         case "task":
@@ -60,80 +63,104 @@ nonisolated struct KimiFrameRouter {
         case "session", "session_event":
             return handleSessionEvent(object)
         case "interaction":
-            guard let session = sessionID(object), isFocused(session) else { return [] }
-            return (object["kind"] as? String) == "question"
-                ? [.formCreated(sessionID: session)]
-                : [.permissionAsked(sessionID: session)]
+            return handleInteraction(object)
         default:
             return []
         }
     }
 
-    private mutating func handleTurns(_ data: Data) -> [RemoteEvent] {
-        guard let frame = try? JSONDecoder().decode(KimiTurnsFrame.self, from: data) else {
-            return []
-        }
-        if let focused, frame.sessionID != focused { return [] }
+    private mutating func handleTurns(_ data: Data, object: [String: Any]) -> [RemoteEvent] {
+        guard let frame = try? JSONDecoder().decode(KimiTurnsFrame.self, from: data),
+              isFocused(frame.sessionID)
+        else { return [] }
+        let scope = KimiSubagentKey.scopeKey(sessionID: frame.sessionID, agentID: frame.agentID)
+        let rawTurns = object["turns"] as? [[String: Any]] ?? []
         var messages: [RemoteMessage] = []
-        for turn in frame.turns.sorted(by: { $0.ordinal < $1.ordinal }) {
+        let sorted = frame.turns.sorted { $0.ordinal < $1.ordinal }
+        for turn in sorted {
+            let rawItems = rawItems(in: rawTurns, turnID: turn.turnID)
             for item in turn.items {
-                guard ["assistant_message", "reasoning", "tool_call"].contains(item.type) else {
-                    continue
-                }
-                items[item.itemID] = Item(
-                    turnID: turn.turnID,
-                    step: item.stepIndex ?? 0,
-                    name: item.name,
-                    type: item.type
-                )
-                if item.type == "tool_call" {
-                    toolOutputs[item.itemID] = item.output?.text ?? ""
-                }
+                trackItem(item, raw: rawItems[item.itemID], turnID: turn.turnID)
             }
             messages.append(contentsOf: KimiMapping.messages(turn: turn, sessionID: frame.sessionID))
         }
-        return [.snapshot(
-            sessionID: frame.sessionID,
-            messages: messages,
-            hasMore: frame.hasMore ?? true
+        var events: [RemoteEvent] = [.snapshot(
+            sessionID: scope, messages: messages, hasMore: frame.hasMore ?? true
         )]
+        if !KimiSubagentKey.mainAgentID(frame.agentID), frame.turns.last?.status == "running" {
+            events.append(.executionStarted(sessionID: scope))
+        }
+        return events
+    }
+
+    private func rawItems(
+        in rawTurns: [[String: Any]], turnID: String
+    ) -> [String: [String: Any]] {
+        for turn in rawTurns where (turn["turn_id"] as? String) == turnID {
+            let items = (turn["items"] as? [[String: Any]]) ?? []
+            return Dictionary(items.compactMap { raw -> (String, [String: Any])? in
+                guard let id = raw["item_id"] as? String else { return nil }
+                return (id, raw)
+            }, uniquingKeysWith: { _, new in new })
+        }
+        return [:]
+    }
+
+    private mutating func trackItem(_ item: KimiItemDTO, raw: [String: Any]?, turnID: String) {
+        items[item.itemID] = Item(
+            turnID: turnID,
+            step: item.stepIndex ?? items[item.itemID]?.step ?? 0,
+            name: item.name ?? items[item.itemID]?.name,
+            type: item.type
+        )
+        if item.type == "tool_call" {
+            if let raw { rawToolItems[item.itemID] = raw }
+            toolOutputs[item.itemID] = item.output?.text ?? toolOutputs[item.itemID] ?? ""
+            collectAgentRefs(item.agentRefs)
+        }
+    }
+
+    private mutating func collectAgentRefs(_ refs: [KimiAgentRefDTO]?) {
+        for ref in refs ?? [] where ref.agentID != "main" && !ref.agentID.isEmpty {
+            discoveredAgentIDs.insert(ref.agentID)
+        }
     }
 
     private mutating func handleDelta(_ object: [String: Any]) -> [RemoteEvent] {
-        guard let session = sessionID(object), isFocused(session),
+        guard let rawSession = sessionID(object), isFocused(rawSession),
               let itemID = object["item_id"] as? String,
               let field = object["field"] as? String,
               let delta = object["delta"] as? String,
               let info = items[itemID]
         else { return [] }
+        let scope = KimiSubagentKey.scopeKey(
+            sessionID: rawSession, agentID: object["agent_id"] as? String
+        )
         let messageID = "\(info.turnID):\(info.step)"
         switch field {
         case "text":
             if info.type == "reasoning" {
                 return [.reasoningDelta(
-                    sessionID: session,
-                    messageID: messageID,
-                    ordinal: info.step,
-                    delta: delta
+                    sessionID: scope, messageID: messageID, ordinal: info.step, delta: delta
                 )]
             }
             return [.textDelta(
-                sessionID: session,
-                messageID: messageID,
-                ordinal: info.step,
-                delta: delta
+                sessionID: scope, messageID: messageID, ordinal: info.step, delta: delta
             )]
         case "output":
             let output = (toolOutputs[itemID] ?? "") + delta
             toolOutputs[itemID] = output
+            rawToolItems[itemID]?["output"] = output
             return [.tool(
-                sessionID: session,
-                messageID: messageID,
-                toolID: itemID,
-                name: info.name,
-                status: .running,
-                output: output,
-                input: nil
+                sessionID: scope, messageID: messageID, toolID: itemID,
+                name: info.name, status: .running, output: output, input: nil
+            )]
+        case "input_text":
+            let input = (toolInputs[itemID] ?? "") + delta
+            toolInputs[itemID] = input
+            return [.tool(
+                sessionID: scope, messageID: messageID, toolID: itemID,
+                name: info.name, status: .running, output: toolOutputs[itemID], input: input
             )]
         default:
             return []
@@ -141,60 +168,131 @@ nonisolated struct KimiFrameRouter {
     }
 
     private mutating func handleItem(_ object: [String: Any]) -> [RemoteEvent] {
-        guard let session = sessionID(object), isFocused(session),
+        if object["type"] as? String == "item.updated" {
+            return handleItemUpdate(object)
+        }
+        guard let rawSession = sessionID(object), isFocused(rawSession),
               let raw = object["item"] as? [String: Any],
               let item = decode(KimiItemDTO.self, from: raw)
         else { return [] }
         let known = items[item.itemID]
         let turnID = object["turn_id"] as? String ?? known?.turnID ?? ""
-        let step = item.stepIndex ?? known?.step ?? 0
         guard !turnID.isEmpty else { return [] }
-        let messageID = "\(turnID):\(step)"
+        let context = FrameContext(
+            rawSession: rawSession,
+            scope: KimiSubagentKey.scopeKey(
+                sessionID: rawSession, agentID: object["agent_id"] as? String
+            ),
+            turnID: turnID
+        )
+        return handleTrackedItem(item, raw: raw, context: context)
+    }
 
-        switch item.type {
-        case "tool_call":
-            items[item.itemID] = Item(
-                turnID: turnID, step: step, name: item.name, type: item.type
+    private mutating func handleItemUpdate(_ object: [String: Any]) -> [RemoteEvent] {
+        guard let rawSession = sessionID(object), isFocused(rawSession),
+              let itemID = object["item_id"] as? String,
+              let set = object["set"] as? [String: Any]
+        else { return [] }
+        var merged = rawToolItems[itemID] ?? ["type": "tool_call", "item_id": itemID]
+        for (key, value) in set { merged[key] = value }
+        rawToolItems[itemID] = merged
+        guard let item = decode(KimiItemDTO.self, from: merged) else { return [] }
+        let turnID = object["turn_id"] as? String ?? items[itemID]?.turnID ?? ""
+        guard !turnID.isEmpty else { return [] }
+        let context = FrameContext(
+            rawSession: rawSession,
+            scope: KimiSubagentKey.scopeKey(
+                sessionID: rawSession, agentID: object["agent_id"] as? String
+            ),
+            turnID: turnID
+        )
+        return handleTrackedItem(item, raw: merged, context: context)
+    }
+
+    private mutating func handleTrackedItem(
+        _ item: KimiItemDTO, raw: [String: Any], context: FrameContext
+    ) -> [RemoteEvent] {
+        let step = item.stepIndex ?? items[item.itemID]?.step ?? 0
+        items[item.itemID] = Item(turnID: context.turnID, step: step, name: item.name, type: item.type)
+        guard item.type == "tool_call" else { return [] }
+        rawToolItems[item.itemID] = raw
+        if let output = item.output?.text { toolOutputs[item.itemID] = output }
+        collectAgentRefs(item.agentRefs)
+        let tool = KimiMapping.tool(from: item, sessionID: context.rawSession)
+        let subagent = KimiSubagentSupport.subagentToolName(tool.name)
+            ? RemoteSubagentToolInfo(
+                sessionID: tool.subagentSessionID,
+                agent: tool.subagentAgent,
+                description: tool.subagentDescription
             )
-            if item.output != nil {
-                toolOutputs[item.itemID] = item.output?.text ?? ""
-            }
-            let tool = KimiMapping.tool(from: item)
-            return [.tool(
-                sessionID: session,
-                messageID: messageID,
-                toolID: item.itemID,
-                name: tool.name,
-                status: tool.status,
-                output: tool.output,
-                input: tool.input
-            )]
-        case "assistant_message", "reasoning":
-            items[item.itemID] = Item(
-                turnID: turnID, step: step, name: nil, type: item.type
-            )
-        default:
-            break
-        }
-        return []
+            : nil
+        return [.tool(
+            sessionID: context.scope,
+            messageID: "\(context.turnID):\(step)",
+            toolID: item.itemID,
+            name: tool.name,
+            status: tool.status,
+            output: tool.output,
+            input: tool.input,
+            subagent: subagent
+        )]
+    }
+
+    private func handleTurnBoundary(_ object: [String: Any], started: Bool) -> [RemoteEvent] {
+        guard let rawSession = sessionID(object), isFocused(rawSession) else { return [] }
+        let scope = KimiSubagentKey.scopeKey(
+            sessionID: rawSession, agentID: object["agent_id"] as? String
+        )
+        return [started ? .executionStarted(sessionID: scope) : .executionEnded(sessionID: scope)]
+    }
+
+    private func handleAgentState(_ object: [String: Any]) -> [RemoteEvent] {
+        guard let rawSession = sessionID(object), isFocused(rawSession),
+              KimiSubagentKey.mainAgentID(object["agent_id"] as? String)
+        else { return [] }
+        return [.agentState(
+            sessionID: rawSession,
+            model: object["model"] as? String,
+            thinking: object["thinking"] as? String,
+            permissionMode: object["permission_mode"] as? String
+        )]
+    }
+
+    private func handleContext(_ object: [String: Any]) -> [RemoteEvent] {
+        guard let rawSession = sessionID(object), isFocused(rawSession),
+              KimiSubagentKey.mainAgentID(object["agent_id"] as? String),
+              let tokens = object["context_tokens"] as? Int
+        else { return [] }
+        return [.contextUsage(RemoteContextUsage(
+            tokens: tokens, modelProviderID: nil, modelID: nil
+        ))]
+    }
+
+    private func handleInteraction(_ object: [String: Any]) -> [RemoteEvent] {
+        guard let rawSession = sessionID(object), isFocused(rawSession) else { return [] }
+        return (object["kind"] as? String) == "question"
+            ? [.formCreated(sessionID: rawSession)]
+            : [.permissionAsked(sessionID: rawSession)]
     }
 
     private mutating func handleTaskList(_ object: [String: Any]) -> [RemoteEvent] {
-        guard let session = sessionID(object), isFocused(session),
+        guard let rawSession = sessionID(object), isFocused(rawSession),
+              KimiSubagentKey.mainAgentID(object["agent_id"] as? String),
               let raw = object["tasks"] as? [[String: Any]]
         else { return [] }
         return [.tasks(
-            sessionID: session,
+            sessionID: rawSession,
             shells: raw.compactMap { decode(KimiTaskDTO.self, from: $0)?.shell() }
                 .filter { $0.status == "running" },
             jobs: raw.compactMap { decode(KimiTaskDTO.self, from: $0) }
                 .filter { $0.kind != "shell" && $0.status == "running" }
-                .map { RemoteJob(id: $0.taskID, kind: $0.kind ?? "task", sessionID: session, status: $0.status ?? "") }
+                .map { RemoteJob(id: $0.taskID, kind: $0.kind ?? "task", sessionID: rawSession, status: $0.status ?? "") }
         )]
     }
 
     private mutating func handleTask(_ object: [String: Any]) -> [RemoteEvent] {
         handleTaskList(["session_id": object["session_id"] as? String ?? "",
+                        "agent_id": object["agent_id"] as? String ?? "main",
                         "tasks": [object]])
     }
 
