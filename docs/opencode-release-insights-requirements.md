@@ -101,7 +101,7 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
 | P1 | 10 | 输入时内联 `@` / `/` 补全（OC 搜文件/命令；Kimi 用 `fs:search` 搜文件/目录 + `/skills` 技能） | OC + Kimi | Composer Autocomplete、`@` 建议文件夹（Android #200） | `ComposerTextEditor`、纯函数 token 解析、`RemoteClient` find 参数透传、`KimiClient` `fs:search` 与 `/skills` | 中 |
 | P1 | 11 | 后台工作统一胶囊 + Code Mode 行（OC 轮询，Kimi 复用 WS `KimiLive` 实时缓存） | OC + Kimi（Kimi 聚合 Shell/Job，不含子会话下钻） | Background Scripts（11-19）、Scripts 行展示调用（12-13）、Waiting for output（Android #238） | 统一胶囊/sheet 复用 `runningShells`/`runningJobs` 接口、OC 轮询生命周期、`execute` 解析 | 中 |
 | P1 | 12 | Session Media 会话媒体聚合 + OG 链接预览（两端通用 UI） | 本地 + OC + Kimi | Session Media（11-17）、Link Previews（10-12） | 消息聚合模型（Kimi 补 `file-history`）、带 SSRF 防护的 OG 抓取与缓存 | 中 |
-| P1 | 18 | **Kimi 专项：原生文件/视频上传与 `file_id`/`path` content 块补齐**（补编号 18 排此以保持 1–17 稳定） | Kimi（OC 同步核对文件引用） | 上游 Send Video 本体与附件保真（#179/#180）、多模态原生附件 | `KimiClient` 接 `/api/v1/files` 上传与 `file`/`video` content 块、`supportsFileUpload` 按 `file_upload` capability 判定 | 中 |
+| P1 | 18 | **Kimi 专项：原生文件/视频上传与 `file_id`/`path` content 块补齐**（已纳入第一批，见第 6 节；编号 18 排此以保持 1–17 稳定） | Kimi（OC 同步核对文件引用） | 上游 Send Video 本体与附件保真（#179/#180）、多模态原生附件 | `KimiClient` 接 `/api/v1/files` 上传与 `file`/`video` content 块、`supportsFileUpload` 按 `file_upload` capability 判定 | 中 |
 | P2 | 13 | 模型选择器升级（OC variants；Kimi 按 `support_efforts` 门控开放 thinking） | OC + Kimi + 本地 | New Model Picker（11-07）、默认/上次模型（11-08/11-20） | `ModelPickerPanel`、偏好存储、`KimiClient.switchModel` 带 `thinking` 与 `profile_revision` | 中 |
 | P2 | 14 | 语音听写增强：slide-to-lock、⌥ 键、原声附件探测 | 本地 + OC + Kimi（原声受模型与 content 块限制） | 听写锁定、12-20 ⌥ 听写、12-12 Send Voice as Audio | `VoiceRecordingRules`、录音保留与压缩；OC files 音频验证、Kimi `file` MIME 探测 | 中大 |
 | P2 | 15 | 会话列表效率：Hide、拖拽置顶、Starter prompts、跨电脑列表（Kimi 可接批量归档/取消归档） | OC + Kimi | Hide Sessions（11-09）、Drag to Pin（10-18）、StarterPrompts | `RemoteSessionListView`、`UserDefaults` 隐藏集 | 小中 |
@@ -382,10 +382,15 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
 
 ---
 
-## 6. 推荐第一批最小落地包（全部 OC + Kimi 双端交付）
+## 6. 推荐第一批最小落地包（全部 OC + Kimi 双端交付，已确认包含需求 18）
 
-第一批只做下面这 4 项，**每一项都明确要求 Kimi Code 与 OpenCode 同时可用并通过测试**：
+第一批共 **5 项**（原最小落地包 4 项 + 已确认补入的需求 18），**每一项都明确要求 Kimi Code 与 OpenCode 同时可用并通过测试**：
 
+0. **开工前先做两个 relay 转发探测（只读/最小副作用验证，不先写一堆代码）**：
+   - 用真机 Kimi Code 设备通过官方 relay `code-rc.kimi.com` 实测：
+     - `PUT /api/v1/sessions/{id}/prompts/{prompt_id}` 是否被官方代理放行（决定需求 1 走原生 `PUT` 还是回退路径）。
+     - `POST /api/v1/files`（`multipart/form-data`）是否被官方代理放行上传（决定需求 18 本地上传分支；电脑本地 `path` content 块分支不受 multipart 上传影响，始终可交付）。
+   - 若手上暂时没有在线 Kimi 真机，先按接口契约 + mock 测试实现完整代码与自动降级，并在提交说明/最终汇报中把「relay 真机实测」标为**待验证项**，绝不写成已验证通过。
 1. **权限卡 Deny 反馈输入框 + Stop 防连点 + 请求卡本地折叠**（需求 3 全部）：
    - OC 发 `message`、Kimi 发 `feedback`（UI 传同一个参数，各自 client 已会编码）。
    - Kimi `41001`/`41002`/`40902`/`40404` 与 OC HTTP 409 一样友好显示「已处理或已过期」。
@@ -395,9 +400,12 @@ KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成�
 3. **Outbox 互斥、单条重试与双端防重**（需求 1 全部）：
    - 通用互斥 + 按 id 重试两端共享；
    - OC 修 `prompt` receipt 解析 + `serverHas` 预检；
-   - Kimi 改 `PUT /prompts/{prompt_id}` 原生幂等提交（先用真机 relay 验证一次 `PUT` 转发；若被拦走写明的 `POST` + `inbox`/`prompt_ids` 对账回退，且同样交付可用行为）。
+   - Kimi 优先改 `PUT /prompts/{prompt_id}` 原生幂等提交（按第 0 步探测结果决定主路径；若被 relay 拦截则走写明的 `POST` + `inbox`/`prompt_ids` 对账回退，且同样交付可用行为）。
 4. **断连横幅延迟抗闪烁 + 分端诊断可读性**（需求 4）：
    - 已连接后掉线延迟 2.5s 出横幅（两端共享；Kimi 401 登录失效立即提示重新登录）；
    - 诊断页 OC 显示多地址并发 RTT 与 DNS/TCP/HTTP 分层，Kimi 显示 relay / token / 设备在线 / KAP 版本门与具体 meta 错误原因（Kimi 401 能一眼看出是登录过期而不是「设备不受支持」）。
-
-如果你还想让 Kimi 在第一批就补上最明显的功能短板，建议**加带第 5 项：需求 18（Kimi 原生文件上传与 `file`/`video` content 块支持）**——它直接让 Kimi 远程获得上传本地文件、发送服务端文件真实引用、发视频附件的能力，与 OC 对齐。
+5. **Kimi 原生文件/视频上传与 `file_id`/`path` content 块补齐**（需求 18 全部）：
+   - `KimiClient.info` 解析缓存 `meta.capabilities`（`file_upload` 驱动 Kimi 上传按钮显示，不再卡 OC 的 `paths.tmp`）。
+   - `RemoteFileReference` 增加 Optional `fileID: String?`（兼容旧缓存 JSON 解码，`id` 取 `fileID ?? path`）；Kimi 上传走独立方法 `POST /api/v1/files` 返回 `file_id`（不污染 OC `uploadFile` 的 tmp 路径语义）。
+   - `KimiClient.prompt` 按 schema 编码 `file`（`file_id` 或 `path` 二选一，服务端本地文件直接 `path` 不重复上传）与 `video`（`type:"video"`）content 块，去掉 Kimi 文本里重复的 `Attached file:` 路径行；OC 原有编码保持不变。
+   - 验收：mock `URLSession` 断言 multipart 上传请求、`file`/`video`/`path` content 编码和 `file_id` 过期（`41003`）重传一次逻辑；模拟器验证 Kimi 远程能上传本地文件、选电脑文件、发送后卡片正常展示。
