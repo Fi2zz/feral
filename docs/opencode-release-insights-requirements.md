@@ -1,12 +1,14 @@
 # OpenCode Mobile 发版亮点 → Feral 需求与实施方案
 
-- 日期：2026-12-22
-- 来源：`opencode/opencode-mobile`（上游 monorepo `anomalyco/opencode-mobile`）
-  - GitHub Releases：monorepo 27 条（`ios/v0.528.1`～`ios/v0.575.6`，`android/v0.9.0`～`v0.9.14`），旧仓库 `anomalyco/opencode-android` 39 条（`v0.2.2`～`v0.8.30`）
-  - App 内 What’s New：`ios/OpenCode/Settings/WhatsNew/Entries/` 共 216 条（55 个 `feature` + 161 个 `smaller`，2026-10-06～12-20）
-  - 发布文档：`ios/docs/releasing.md`、`android/docs/releasing.md`、`ios/scripts/version.sh`
-- 定位：把上游发版日志里有价值的点转成 Feral 可落地的需求清单。本文只定义需求、方案和验收标准，**不代表对应功能已经实现**。
-- 旧清单关系：`docs/remote-opencode-port-backlog.md` 是 12-06 的粗粒度可搬清单；本文对重叠条目（富权限、语音输入、媒体、链接预览、revert、What’s New 等）给出了最新代码现状与细化方案。旧清单的「已经搬过的」「明确不做」继续有效。
+- 日期：2026-12-22（同日补充 Kimi Code KAP 能力核对，全部需求按 **OpenCode + Kimi Code 双端支持**设计）
+- 来源：
+  - `opencode/opencode-mobile`（上游 monorepo `anomalyco/opencode-mobile`）：
+    - GitHub Releases：monorepo 27 条（`ios/v0.528.1`～`ios/v0.575.6`，`android/v0.9.0`～`v0.9.14`），旧仓库 `anomalyco/opencode-android` 39 条（`v0.2.2`～`v0.8.30`）
+    - App 内 What’s New：`ios/OpenCode/Settings/WhatsNew/Entries/` 共 216 条（55 个 `feature` + 161 个 `smaller`，2026-10-06～12-20）
+    - 发布文档：`ios/docs/releasing.md`、`android/docs/releasing.md`、`ios/scripts/version.sh`
+  - **Kimi Code KAP 原生能力核对**：本机 `/Users/fitz/.kimi-code/bin/kimi`（2026-12-17 构建）内嵌的官方 KAP Runtime Guide（`GET /api/v1/kap.md`，KAP `1.0.0`）与内嵌 OpenAPI Zod schema / TS 客户端代码。只读提取分析，未启动服务、未发请求、未读取任何凭证，临时导出文件已删除。
+- 定位：把上游发版日志里有价值的点转成 Feral 可落地的需求清单，**远程 OpenCode 和远程 Kimi Code 都是一等目标**；本地聊天共享的体验同步受益。本文只定义需求、方案和验收标准，**不代表对应功能已经实现**。
+- 旧清单关系：`docs/remote-opencode-port-backlog.md` 是 12-06 的粗粒度可搬清单；本文对重叠条目给出了最新 Feral 代码现状与 KAP 能力核对后的方案。旧清单的「已经搬过的」和「明确不做」（如 APNs、Share Extension、语音通话、Kimi 子会话下钻）继续有效。
 
 ---
 
@@ -16,329 +18,386 @@
 
 上游 GitHub Release 由 `gh release create --generate-notes` 自动生成，正文基本是 PR 标题列表；真正的产品意图、交互细节和使用示例写在 App 内 What’s New 条目里（一条目一文件，含 `summary` / `details` / `example` / `tryIt`）。所以搬功能时不能只看 PR 标题，要回到对应 What’s New 文件和实现代码核对语义。
 
-### 0.2 本次调研确认的 Feral 现状基线
+同样，**Feral 里 Kimi 的 `capabilities` 硬编码 `false` 或 `KimiClient` 返回 `[]`，只代表「Feral 当时没接」，不代表 Kimi Code KAP 没有这个能力**。本次核对发现 KAP 原生有 `:compact`、`:undo`、`:continue`、`PUT /prompts/{id}` 幂等提交、`/workspace/fs:search`、skills、`POST /api/v1/files` 上传等接口，下文已逐条改为双端方案。
 
-| 领域 | 已有底子 | 关键缺口 |
+### 0.2 Feral 现状基线（OpenCode 与 Kimi 合并看）
+
+| 领域 | 已有底子（OpenCode / Kimi） | 关键缺口 |
 | --- | --- | --- |
-| 连接与传输 | 多地址并发竞速 `chooseAddress()`（`RemoteMonitorStore.swift:1713`）、SSE watchdog（`RemoteStreamWatchdog.swift`）、退避重连、持久化缓存与 outbox | 断连横幅无延迟抗闪烁；outbox 无互斥/非单条重试/无防重核对；诊断只串行探 `/api/info`；无目录丢失恢复 |
-| Composer | 本地/远程共用 `ChatComposer`；远程有 steer/queue 菜单、DeepSeek 听写自动发送、slash/@ 文件菜单、文件上传/选服务端文件 | 运行中 Send 多点一次菜单；@ 只列顶层非目录前 30 个、无内联补全；长粘贴不转卡片；模型无收藏/行内思考等级 |
-| 权限 / 请求 | `RemotePermissionCard`（once/always/reject + diff）、`RemoteFormCard`（多类型 + 校验 + 「其他…」）、409 冲突恢复、子代理请求根会话归属；`replyPermission(..., message:)` 与 Kimi `feedback` 映射已通 | 权限卡 UI 没有拒绝反馈输入框；问题卡只能「取消」不能本地折叠；Stop 无 stopping 防连点 |
-| 子代理 / 后台 | OpenCode 子代理卡片、递归后代计数条 `RemoteSubagentBarView`、只读子会话与嵌套下钻 `RemoteSubagentSheet` | Shell/Job 藏在「电脑控制」且不轮询；无统一后台工作胶囊；`execute` Code Mode 无专属解析 |
-| Transcript / 媒体 | MarkdownUI + `FeralMarkdownTheme`、`CodeBlockCard`（Highlightr，8k 高亮上限、流式不高亮）、Mermaid（Pele）、`RemoteTurnDocumentsView`（仅最新一轮变更文档） | 用户气泡/工具输出无长度折叠；`- [~]` 不支持；无跨块 Markdown 序列化选择/Quote；图片不能缩放翻页；无标注；无 Session Media；链接卡只显示 host |
-| 编辑会话 | fork、导出/分享 markdown、被动识别 compaction 条目 | 无主动 compact、无 Revert to Here（`/revert/stage`、`/revert` 未接） |
-| 语音输入 | `VoiceInputController` + `VoiceRecorder`（16k 单声道 WAV，0.5s–120s），按住说话、上滑取消、右滑转写编辑，本地/远程已接入 | 切本地会话不隔离录音归属（可能串发到新会话！）；无 slide-to-lock；录音不保持屏幕常亮；音频文件转写后即删、不发原声 |
+| 连接与传输 | OpenCode：多地址并发竞速 `chooseAddress()`（`RemoteMonitorStore.swift:1713`）、SSE watchdog、退避重连。Kimi：官方 relay REST + WebSocket `KimiLive`（固定 `https://code-rc.kimi.com`）、token 过期自动刷新与「重新登录」入口 | 断连横幅无延迟抗闪烁；outbox 无互斥/非单条重试/无防重核对；诊断页只串行探 `/api/info` 且无 RTT/分层原因（对 Kimi 单地址模型也不适配） |
+| Outbox 与 prompt | 统一持久化 `outbox`（`RemoteMonitorStore.flushOutbox`），客户端生成稳定 `msg_<UUID>`。OC 放在 body `id`；Kimi 放在 `prompt_id` 且已解析 receipt 的 `status` / `user_message_id`（`KimiClient+Prompts.swift`） | OC `RemoteClient.prompt`（`RemoteClient.swift:656-696`）丢弃 HTTP 响应写死 `.running`；Kimi 用的是官方已标 deprecated 的 `POST /prompts` 和 `/steer`，未用原生幂等 `PUT` |
+| Composer | 本地/远程共用 `ChatComposer`；远程有 steer/queue 菜单（两端后端都通）、DeepSeek 听写、服务端文件选择器 | 运行中 Send 多点一次菜单；内联 @ / / 补全缺失；Kimi `commands` 写死 `[]`（其实有 `/skills`）；**Kimi `prompt` 直接忽略 `files` 参数且不显示文件上传按钮**；长粘贴不转卡片 |
+| 权限 / 请求 | 两端权限/表单卡、409 恢复、子代理请求根会话归属（OC）。OC `replyPermission` 发 `message`、Kimi `replyPermission` 已发 `feedback` | 权限卡 UI 没传 `message`/`feedback`；问题卡只能「取消/驳回」（OC `cancelForm`、Kimi `dismissed:true`）不能纯本地折叠；Stop 无 stopping 防连点 |
+| 子代理 / 后台 | OC 子代理卡片、递归计数条 `RemoteSubagentBarView`、只读子会话嵌套下钻。Kimi 的 `runningShells`/`runningJobs`/`shellOutput`/`stopShell`/`cancelJob` 已映射到 `KimiLive` WS 实时缓存 | Shell/Job 入口深（藏在「电脑控制」）；OC 打开 Shell 页不轮询；无统一后台工作胶囊；`execute` Code Mode 无专属解析；Kimi 子会话下钻按既有边界不做 |
+| Transcript / 媒体 | MarkdownUI + `FeralMarkdownTheme`、`CodeBlockCard`（Highlightr，8k 高亮上限、流式不高亮）、Pele Mermaid、`RemoteTurnDocumentsView`（OC 走 `/diff`） | 用户气泡/工具输出无折叠上限；`- [~]` 不支持；无 Quote；图片不能缩放翻页/标注；无 Session Media；链接卡只显示 host；**Kimi compaction 条目被统一写死成「上下文已压缩」，失败也显示成功文案**（`KimiMapping.swift:82`） |
+| 编辑会话 | OC 支持 fork/export；Kimi 支持 fork（`:fork`）、archive/restore | 两端都没接手动 compact 和回退/撤销（KAP 有 `:compact` / `:undo` / `:continue`，OC 有 `/compact` 与 `/revert/*`） |
+| 语音输入 | `VoiceInputController` + `VoiceRecorder`（16k 单声道 WAV，0.5s–120s），按住说话、上滑取消、右滑转写编辑，本地与两端远程已接入 | 切本地会话不隔离录音归属（可能串发到新会话！）；无 slide-to-lock；录音不保持屏幕常亮；音频转写后即删 |
+
+### 0.2.1 Kimi Code KAP 原生能力速查（本次从官方 Guide + schema 核准）
+
+KAP 请求统一返回 `{code, msg, data, request_id}`，`code === 0` 才算成功（HTTP 200 也可能包非 0 code，`KimiClient.envelope` 已处理该信封）。关键错误码：`40001` 参数校验失败、`40401` 会话/agent 不存在、`40402` 队列项已离开队列（如 abort 时已消费）、`40404` interaction 不存在、`40901` 会话忙、`40902` interaction 已结束、`40927` `prompt_id` 相同但 body 不同（幂等冲突）、`40931` 被其他进程占用、`40940` 当前轮不可 `:continue`、`40941` implicit workspace 主目录不可改、`40943` worktree 未就绪状态冲突、`41001`/`41002` 审批/提问已过期、`41301` 文件过大、`41304` 路径越界。
+
+| 能力 | Kimi KAP 端点与契约（已核准） | Gate / 备注 | Feral 当前接入情况 |
+| --- | --- | --- | --- |
+| 能力发现 | `GET /api/v1/meta` 返回 `capabilities` | 固定结构：`websocket`、`file_upload`、`fs_query`、`mcp`、`tasks`、`interactions_list`、`session_wait`、`agent_close`、`session_continue` 为必需 true，`feedback` 可选（老 host 可能缺省） | `KimiClient.info` 只校验了 `product`、`kapVersion` 和 `serverVersion`（≥2.7），**丢弃了 `capabilities`**，建议在 `RemoteServerInfo` / 缓存里保存它做门控 |
+| 幂等发消息 | **`PUT /api/v1/sessions/{id}/prompts/{prompt_id}`**，body `{content, skills?, delivery?: "queue"\|"steer"}` | `baseline`。**`prompt_id` 要求 1–128 字符 `[A-Za-z0-9_-]`**（Feral 的 `msg_<UUID>` 40 字符完全符合）。返回 `{accepted_as: "turn"\|"steer"\|"queue", prompt_id, turn_id?}`；**同 body 重试直接重放原响应不重复执行**；body 不同报 `40927`。`POST /prompts` 官方已标 deprecated | `KimiClient.prompt` 还在用 `POST /prompts` 和 `POST /steer` |
+| 队列查询 / 重排 / 提升 / 撤回 | `GET .../prompts`（只看 `queued`）；WS `queue` 帧（全量 `inputs: [{prompt_id, user_message_id?, ...}]` + `canceled_prompt_ids`）；`POST .../agents/{agent_id}/queue/{prompt_id}:move`（`{before_prompt_id?}` 省略则移到队尾）；`POST .../prompts:steer`（提升排队为插话）；`POST .../prompts/{prompt_id}:abort` | `baseline`；离开队列开始执行的不出现在 `canceled_prompt_ids`（区分取消与消费）。`user_message` item 带 `prompt_ids`（`KimiWire.swift:208` 已解码该字段） | 已接 `GET /prompts` 和 `:abort`；WS `queue` 帧、`:move`、`:steer` 未接；`KimiMapping` 未把 `prompt_ids` 存到 `RemoteMessage` 供对账 |
+| 停止 / 继续失败轮 | `POST ...:cancel` body `{agent_id?, include_background?}`；**`POST ...:continue`** | `:cancel` 默认只停前台 turn，`include_background: true` 连带停后台任务；`:continue` gate 为 `session_continue`，对 interrupted / 非阻塞 failed / crash-settled 的末轮继续，不可继续报 `40940` | 已接 `:cancel`（空 body）；`:continue` 未接（而 OC 没有 `:continue` 只能发 steer 提示词） |
+| 手动压缩上下文 | **`POST ...:compact`** body `{instruction?, prompt_id?}` → `{accepted_as: "compact"\|"queue", prompt_id}` | `baseline`。**运行中也能调**，自动排到当前 turn 后执行（不占 `queue` 队列项），结束后恢复队列；可用 `/prompts/{prompt_id}:abort` 取消已排程/运行的手动压缩。`agent` 帧带 `compacting`、`compacting_started_at`、`pending_compaction`；`system` 条目 `kind:"compaction"` 有 `trigger` 和 `outcome`（`completed`/`failed`）及 `error` | 未接 `:compact`；`KimiMapping.swift:82` 把所有 compaction 系统条目不辨成败写死显示「上下文已压缩」 |
+| 撤回轮次 / 分叉 / 旁路提问 | `POST ...:undo` body **`{turn_id, agent_id?}`** → `{removed_turn_ids}`；`POST ...:fork` body `{turn_index?, title?}`；`POST ...:btw` body `{}`（或目标 agent）→ `{agent_id}`，关闭用 `POST .../agents/{agent_id}:close` | `baseline`。**注意 `:undo` 与 OC 不同：直接从 `turn_id` 移除轮次（SDK 返回 `removed_turn_ids`），没有 `DELETE /revert` 那种可逆快照恢复**。`KimiTurnDTO.turnID`（`KimiWire.swift:160`）已有 `turn_id` | 已接 `:fork`（但没带 `turn_index`）；`:undo`、`:btw` 未接 |
+| 文件 / 文件夹搜索 | `POST /api/v1/workspace/fs:search` body `{workspace, query, limit (1..200, 默认50), include_globs?, exclude_globs?, follow_gitignore (默认false!)}` → `{items:[{path,name,kind,score,match_positions}], truncated}`；另有 `POST /api/v1/workspace/fs:suggest`（多 `show_hidden`、`stream`） | `fs_query`。**默认 `follow_gitignore` 是 false，Feral 调时必须显式传 `true`**；注意 `:search` 匹配的是工作区相对还是绝对路径按现有 `fs:list` 规则归一化 | `KimiClient` 只接了 `fs:list`（depth=1）和 `fs:content`，**未接 `fs:search` / `fs:suggest`** |
+| 文件上传与下载 | `POST /api/v1/files`（`multipart/form-data` 字段名 `file`）；`GET /api/v1/files/{file_id}` 下载、`DELETE` 删除 | `file_upload` capability | 未接。导致 `KimiClient` 无 tmp path 所以文件上传按钮被 `supportsFileUpload` 隐藏（`RemoteMonitorStore` 要求 `serverInfo.paths.tmp`） |
+| Prompt 非文本内容块 | `image`：`source` 支持 `{kind:"base64",media_type,data}` / `{kind:"file",file_id}` / `{kind:"session_media",file_id}` / `{kind:"path",path}`。`video`：`{type:"video", source: <同 image source>, name?}`。`file`：`{type:"file", file_id?, path?, name?, media_type?, size?}`（**`file_id` 与 `path` 必须二选一**） | 原生支持 `type:"video"` 和 `type:"file"`（服务端本地文件可直接给 `path` 或 `file_id`，不必重新上传）。**未检索到独立 `audio` 块 schema**，音频原声需实测 `file` + 音频 MIME 是否被模型链路接受，不能自造 `type:"audio"`（会撞 `40001`） | `KimiClient.prompt` 目前只拼了 `text` 和 base64 `image`，`files` 参数被完全忽略；`RemoteImageRef` 已支持历史 `session_media` 懒加载下载 |
+| Skills（Kimi 的 `/` 能力） | `GET .../sessions/{id}/skills`（会话级）或 `GET /api/v1/workspaces/{wid}/skills`（免会话）；激活 `POST .../sessions/{id}/skills/{name}:activate`（带 `prompt_id` 等 payload） | `baseline` | `KimiClient.commands` 返回 `[]`；可映射到 skills 列表与 `:activate`（也可把 skill 名作为 prompt 文本发送，优先用原生 `:activate` 接口） |
+| 模型思考档与设置 | `GET /api/v1/models` 项含 `support_efforts`；`POST .../profile` body `{agent_config:{model?, thinking?, permission_mode?, plan_mode?...}}`；`profile_revision` 单调递增防乱序覆盖 | `baseline` | `KimiClient.switchModel` 写死了 `AgentConfig(model:)`（`KimiClient+Sessions.swift:107` 注释称思考档不可切，落后于新版 KAP schema）。需按设备 `server_version` 实测 `support_efforts` 是否存在再开放 |
+| 每轮文件变更与快照 | `GET .../file-history/changes` 与 `/content` | `baseline` | 未接（目前 Kimi 没有 turn diff 数据源，`RemoteTurnDocuments` 只剩工具 `changedFiles`） |
+| 目录修改 | `PATCH /api/v1/workspaces/{workspace_id}`（managed workspace 可改 root/additional dirs；**implicit 主目录抛 `40941`**）。**会话本身没有 `:move` 端点**：会话 `cwd` 由创建时的 `workspace_root` 决定（在 git 仓库内时必须在同仓库主 checkout、linked worktree 或其子目录内） | `baseline` | 未接。因此 Kimi 的「目录丢失恢复」不能用 OC 的「原会话 move 后重发」，改用「在目标目录新建同 workspace 会话接续」（见需求 5） |
+| 尚未原生提供的能力 | 读回执/Catch Up（`readReceipts`）、全局子会话 parent 树（沿用 backlog 不做 Kimi 子会话下钻）、MCP 开关写接口（`mcp` 仅列表只读）、独立 `audio` prompt 块 | — | 继续按 capability 隐藏，不硬塞 |
+
+**双端实施的两条铁律（Kimi 侧）：**
+1. **Relay 方法/路径转发实测**：Feral 走 `https://code-rc.kimi.com/devices/<deviceID>` 官方 relay 代理，不是本机 loopback。`PUT /prompts/{id}`、`POST /api/v1/files`（multipart）、`PATCH /workspaces/{id}`、`/workspace/fs:search` 等**必须先用真机官方 relay 实测确认代理放行对应 HTTP 方法和 Content-Type**；若 relay 拦截（如只允许 GET/POST 或特定白名单路径），立即按各需求里写好的降级路径执行，并在 capability 里关闭原生特性，不静默硬发。
+2. **版本与能力门控**：Feral 当前版本门是 Kimi Code ≥2.7、KAP 1.x。2.7 早期小版本与 12 月新构建之间 schema 有增量（如 `support_efforts`、`queue` 帧、`capabilities` 字段）。门控顺序：**先看 `meta.capabilities` → 再看接口返回 404/405（端点未实现则降级并把该 server 的 capability 在会话内缓存为 false）→ 业务错误码按上表语义处理**（如 `40927` 不当作网络错误重试）。
 
 ### 0.3 明确不纳入（延续既有产品边界）
 
 以下上游重点方向**不立项**，与 `docs/remote-opencode-port-backlog.md`「明确不做」保持一致：
 
 - **全双工语音通话**：Living Orb / Wisp / 玻璃点阵球、GPT-Live 模型切换、通话音效（breath / shimmer / sigh）、通话 barge-in、通话中放音乐/递 Uber 链接、Mute/End 胶囊通话卡。Feral 语音路线是「按住说话 ASR → 文字发送」+「流式 TTS 播报」，不做实时语音通话。
-- **APNs / relay 推送、Share Extension、Live Activity**：沿用排除结论（`RemotePermissionCard` 的本地「静音」目前也只是图标标记）。
-- **Client Tools / Agent 请求看屏幕**：`Share Screen with Agents`、`ios_voice_*`、语音触发 App 截屏（即使上游做了闪屏后置与快门声防拾取，仍依赖官方 client tools 大工程）。
+- **APNs / relay 推送、Share Extension、Live Activity**：沿用排除结论（Feral 本地「静音」目前只是图标标记）。
+- **Client Tools / Agent 请求看屏幕**：`Share Screen with Agents`、`ios_voice_*`、语音触发 App 截屏（依赖官方 client tools 大工程）。
 - **RuneKit 闭源渲染引擎**：上游用 vendor 的 `RuneKit.xcframework` 画原生 Mermaid 和文件图标；Feral 已有 Pele Mermaid，不引入新的二进制闭源依赖。
+- **Kimi 子会话下钻与已读回执/Catch Up**：旧清单与 handoff 已明确 Kimi 隐藏这些能力（Kimi 会话可见性/树模型与 OC `parentID` 不同），本期不推翻；上文 KAP `:btw` 旁路提问如需引入可另立独立小需求，不与子会话下钻混为一谈。
 
 ### 0.4 暂缓立项、仅作远期参考
 
-- **全量 i18n / 56 语言 / RTL**：Feral 全库无 `.xcstrings`，文案硬编码简体中文（`project.yml` `developmentLanguage: zh-Hans`）。本地化是独立工程，新代码顺手把方向性图标写成 `chevron.forward` 或用语义镜像即可，不单开 i18n 需求。上游翻译用 Gemini 批量翻完即删会话的做法，等 Feral 真要做多语言时再参考。
-- **完整 What’s New + `All Experiments` 注册中心**：Feral 目前只有一个实验开关（`feral.chat.subagent`），现在建 `Entries/` 目录 + 生成脚本 + 已读迁移属于过度设计。我们只吸收 What’s New 的三条交互原则并落进具体功能：
-  1. **「填入提示词但绝不自动发送」**：所有 Starter prompt、Try It、Revert 恢复文字，一律放进草稿箱，由用户确认后再点发送。
-  2. **不覆盖已有草稿**：新提示词/恢复文字追加在现有草稿下方（上游叫 `typeBelow`）。
-  3. **开发者工具与普通功能分层**：调试入口收在开发者/高级设置里，不污染普通列表。
+- **全量 i18n / 56 语言 / RTL**：Feral 全库无 `.xcstrings`，文案硬编码简体中文（`project.yml` `developmentLanguage: zh-Hans`）。新代码顺手把方向性图标写成 `chevron.forward` 或注意语义镜像即可，不单开 i18n 项目。上游用 Gemini 批量翻译的做法等以后多语言化再参考。
+- **完整 What’s New + `All Experiments` 注册中心**：Feral 目前只有一个实验开关（`feral.chat.subagent`），现在建 `Entries/` 目录 + 生成脚本 + 已读迁移属于过度设计。只吸收三条交互原则落进具体功能：
+  1. **「填入提示词但绝不自动发送」**：Starter prompt、Try It、Revert/Undo 恢复文字一律进草稿箱，由用户确认后再发送（例外只有明确点「激活/发送」的指令本身，如 `:activate` 或队列操作，UI 文案须说清是「执行」）。
+  2. **不覆盖已有草稿**：新提示词/恢复文字追加在现有草稿下方（上游 `typeBelow`）。
+  3. **开发者工具与普通功能分层**：调试入口收在开发者/高级设置里。
 - **上游发版工程机制**（留作 Feral 未来上 TestFlight 外测 / CI 自动发版时的参考备忘，当前 Feral `MARKETING_VERSION` 0.1.0 不需要照搬）：
-  - iOS 版本号纯由 git diff 推导（基线 `0.528.0`，改动 ≥400 行跳 minor、`type!:` 跳 major，排除 lock/pbxproj），所以上游版本号从 `0.528.1` 跳到 `0.561.2` 是机制使然，不是手动跳号。
-  - TestFlight `MARKETING_VERSION` 固定写死 `9.0.0`，防止 App Store 审核通过后该版本号被 Apple 关闭上传；build 号完全交给 Xcode Cloud（手动 `asc`/Organizer 上传抢号曾导致 build 705–712、717–718 分发失败；stray 高版本 build 227 曾遮蔽 228–264）。
-  - 禁止手动发版的原因：每次 Release 都会推送通知外部测试员，上游 agent 曾一天手切 8 个 Release。定时任务用 UTC 写 4 个整点再按 `America/Chicago` 过滤，处理夏令时。
-  - Android 侧零 GitHub Secrets（OIDC → 限定 `dev` + `release` environment 的 AWS IAM Role → Secrets Manager 逐步取密钥）；先传 Play 成功再打 tag，失败不烧版本号；Play 审核中拒绝上传避免重排队；upload key 与侧载 APK key 分离（两者装的包不能互相覆盖升级）。
+  - iOS 版本号纯由 git diff 推导（基线 `0.528.0`，改动 ≥400 行跳 minor、`type!:` 跳 major，排除 lock/pbxproj），上游 `0.528.1` → `0.561.2` 跳号是机制使然。
+  - TestFlight `MARKETING_VERSION` 固定写死 `9.0.0` 防 Apple 审核后锁版本上传；build 号全交给 Xcode Cloud（手动上传抢号曾致 build 705–712、717–718 分发失败；stray build 227 曾遮蔽 228–264）。
+  - 禁止手动发版原因：每次 Release 都推送外测用户，上游 agent 曾一天手切 8 个。定时任务用 UTC 写 4 个整点再按 `America/Chicago` 过滤处理夏令时。
+  - Android 侧零 GitHub Secrets（OIDC → AWS IAM Role → Secrets Manager）；先传 Play 成功再打 tag，失败不烧版本号；Play 审核中拒绝上传避免重排队；upload key 与侧载 APK key 分离（不能互相覆盖升级）。
 
 ---
 
 ## 1. 需求优先级总表
 
-「端」列含义：本地 = 本地 LLM 聊天；OC = 远程 OpenCode server；Kimi = 远程 Kimi Code relay。
+「端」列含义：本地 = 本地 LLM 聊天；OC = 远程 OpenCode server；Kimi = 远程 Kimi Code（KAP / relay）。**除明确标注的差异外，OC 和 Kimi 都要实现并通过测试。**
 
-| 批次 | # | 需求 | 端 | 上游灵感来源 | 主要依赖/改动面 | 工作量 |
+| 批次 | # | 需求 | 端 | 上游灵感来源 | 主要改动面 | 工作量 |
 | --- | --- | --- | --- | --- | --- | --- |
-| P0 | 1 | Outbox 恰好一次与单条重试 | OC（Kimi 视 inbox 支持） | 弱网发送绝不重发（10-11） | `RemoteMonitorStore` 拆出 `RemoteOutboxCoordinator`、`RemoteClient.prompt` | 中 |
+| P0 | 1 | Outbox 恰好一次与单条重试（OC 核对去重，Kimi 优先 `PUT` 幂等） | OC + Kimi | 弱网发送绝不重发（10-11） | `RemoteOutboxCoordinator` 拆出、OC `prompt` 解析 receipt、Kimi 改 `PUT /prompts/{id}`（含 relay 降级） | 中 |
 | P0 | 2 | 语音听写切会话防串发 + 屏幕常亮 | 本地 + OC + Kimi | 录音不串会话、语音保持唤醒（12-20） | `VoiceInputController`、`ChatComposerHost` | 小 |
-| P0 | 3 | 权限卡 Deny 反馈、请求卡折叠、Stop 防连点 | OC + Kimi | Deny 填替代指令（10-12）、折叠问题（11-02）、Stop 立即反馈（10-11） | `RemoteRequestCards.swift` 拆子视图、`RemoteMonitorStore` | 小中 |
-| P0 | 4 | 连接抗闪烁与诊断分层 | OC + Kimi | Reconnecting 延迟出现（11-05）、错误码/DNS 详情（10-16）、RTT 均值（10-27） | `RemoteConnectionBanner`、`RemoteDiagnosticsView` | 小中 |
-| P0 | 5 | 会话目录丢失恢复（迁移重发） | OC | Sessions Outlive Their Folder（10-31） | `POST /api/session/:id/move`、失败气泡操作 | 小中 |
-| P1 | 6 | Steer/Queue 一键直达 + 失败运行操作行 | OC（部分降级） | Steer While It Works（10-11）、When a Run Fails（10-12） | `ChatComposer`、失败 run 卡 | 中 |
-| P1 | 7 | Revert to Here 与手动 Compact | OC | Revert to Here（10-20） | `/revert/stage`、`/revert`、`/compact` | 中 |
-| P1 | 8 | 长内容防爆与 Markdown 细节收口 | 本地 + OC + Kimi | 50k/10k 折叠、200 runs 降级（Releases）、`- [~]`（11-28）、Plain Text Code Blocks（12-20） | `FeralMarkdownTheme`、代码卡、气泡视图 | 中 |
-| P1 | 9 | 统一图片查看器 + 圈点标注 + Quote | 本地 + OC | Images Like Photos（10-10）、Draw on Images（11-13）、Quote Replies（10-18） | 新 `ImageViewerSheet`、PencilKit、草稿追加 | 中 |
-| P1 | 10 | 输入时内联 `@` / `/` 自动补全 | OC 完整，Kimi 简化 | Composer Autocomplete、`@` 建议文件夹（Android #200） | `ComposerTextEditor`、纯函数 token 解析器、`/api/fs/find` | 中 |
-| P1 | 11 | 后台工作统一胶囊 + Code Mode 行 | OC 为主 | Background Scripts（11-19）、Scripts 行展示调用（12-13）、Waiting for output（Android #238） | 合并 `RemoteSubagentBarView` 与 shells/jobs、轮询生命周期 | 中 |
-| P1 | 12 | Session Media 聚合 + OG 链接预览 | 本地（媒体）/ OC + Kimi（链接） | Session Media（11-17）、Link Previews（10-12） | 消息聚合模型、带 SSRF 防护的 OG 抓取与缓存 | 中 |
-| P2 | 13 | 模型选择器升级 | OC（部分本地） | New Model Picker（11-07）、默认/上次模型（11-08/11-20） | `ModelPickerPanel`、偏好存储 | 中 |
-| P2 | 14 | 语音听写增强：slide-to-lock、⌥ 键、原声附件 | 本地 + OC | 听写锁定、12-20 ⌥ 听写、12-12 Send Voice as Audio | `VoiceRecordingRules`、音频附件类型与压缩、模型模态判断 | 中大 |
-| P2 | 15 | 会话列表效率：Hide、拖拽置顶、Starter prompts、跨电脑列表 | OC（部分通用） | Hide Sessions（11-09）、Drag to Pin（10-18）、StarterPrompts | `RemoteSessionListView`、`UserDefaults` 隐藏集 | 小中 |
-| P2 | 16 | 外接键盘快捷键 + Return 行为开关 | 本地 + 远程 | Session Keyboard Shortcuts（12-12）、Return Key 反复史 | `keyboardShortcut`、`ComposerTextEditor` | 小 |
-| P2 | 17 | 视频选择、首帧时长磁贴与本体发送 | OC | 视频发成静态帧的修复（12-13、#180、#236） | PhotosPicker `.videos`、`AVAsset` 缩略图 | 中 |
+| P0 | 3 | 权限卡 Deny 反馈、请求卡本地折叠、Stop 防连点（含 Kimi 过期码映射） | OC + Kimi | Deny 填替代指令（10-12）、折叠问题（11-02）、Stop 立即反馈 | `RemoteRequestCards` 拆子视图、`RemoteMonitorStore` | 小中 |
+| P0 | 4 | 连接抗闪烁与分端诊断分层（OC 多地址 RTT；Kimi relay/登录/版本分层） | OC + Kimi | Reconnecting 延迟出现（11-05）、DNS/错误详情（10-16）、RTT 均值（10-27） | `RemoteConnectionBanner`、`RemoteDiagnosticsView`、`KimiClient.info` | 小中 |
+| P0 | 5 | 会话目录丢失恢复（OC 原地 `/move` 重发；Kimi 主目录新建会话接续） | OC + Kimi | Sessions Outlive Their Folder（10-31） | OC `/move`；Kimi `listDirectory` 预检 + 带 `workspace_id`/`workspace_root` 建会话 | 中 |
+| P1 | 6 | Steer/Queue 一键直达 + 失败运行操作行（Kimi `Try Again` 用原生 `:continue`，两端都有 Compact） | OC + Kimi | Steer While It Works（10-11）、When a Run Fails（10-12） | `ChatComposer`、失败 run 卡、`KimiClient` 加 `:continue`/`:compact` | 中 |
+| P1 | 7 | 回退到此处与手动 Compact（OC 可逆 stage；Kimi 分叉 `:fork` + 确认 `:undo`） | OC + Kimi | Revert to Here（10-20） | OC `/revert/stage`、`/revert`、`/compact`；Kimi `:fork`、`:undo`、`:compact` 与 compaction 状态/成败展示 | 中 |
+| P1 | 8 | 长内容防爆与 Markdown 细节收口（本地与两端共享渲染） | 本地 + OC + Kimi | 50k/10k 折叠、200 runs 降级（Releases）、`- [~]`（11-28）、Plain Text Code Blocks（12-20） | `FeralMarkdownTheme`、代码卡、两端气泡视图 | 中 |
+| P1 | 9 | 统一图片查看器 + 圈点标注 + Quote（本地与两端远程通用） | 本地 + OC + Kimi | Images Like Photos（10-10）、Draw on Images（11-13）、Quote Replies（10-18） | 新 `ImageViewerSheet`、PencilKit、草稿追加 | 中 |
+| P1 | 10 | 输入时内联 `@` / `/` 补全（OC 搜文件/命令；Kimi 用 `fs:search` 搜文件/目录 + `/skills` 技能） | OC + Kimi | Composer Autocomplete、`@` 建议文件夹（Android #200） | `ComposerTextEditor`、纯函数 token 解析、`RemoteClient` find 参数透传、`KimiClient` `fs:search` 与 `/skills` | 中 |
+| P1 | 11 | 后台工作统一胶囊 + Code Mode 行（OC 轮询，Kimi 复用 WS `KimiLive` 实时缓存） | OC + Kimi（Kimi 聚合 Shell/Job，不含子会话下钻） | Background Scripts（11-19）、Scripts 行展示调用（12-13）、Waiting for output（Android #238） | 统一胶囊/sheet 复用 `runningShells`/`runningJobs` 接口、OC 轮询生命周期、`execute` 解析 | 中 |
+| P1 | 12 | Session Media 会话媒体聚合 + OG 链接预览（两端通用 UI） | 本地 + OC + Kimi | Session Media（11-17）、Link Previews（10-12） | 消息聚合模型（Kimi 补 `file-history`）、带 SSRF 防护的 OG 抓取与缓存 | 中 |
+| P1 | 18 | **Kimi 专项：原生文件/视频上传与 `file_id`/`path` content 块补齐**（补编号 18 排此以保持 1–17 稳定） | Kimi（OC 同步核对文件引用） | 上游 Send Video 本体与附件保真（#179/#180）、多模态原生附件 | `KimiClient` 接 `/api/v1/files` 上传与 `file`/`video` content 块、`supportsFileUpload` 按 `file_upload` capability 判定 | 中 |
+| P2 | 13 | 模型选择器升级（OC variants；Kimi 按 `support_efforts` 门控开放 thinking） | OC + Kimi + 本地 | New Model Picker（11-07）、默认/上次模型（11-08/11-20） | `ModelPickerPanel`、偏好存储、`KimiClient.switchModel` 带 `thinking` 与 `profile_revision` | 中 |
+| P2 | 14 | 语音听写增强：slide-to-lock、⌥ 键、原声附件探测 | 本地 + OC + Kimi（原声受模型与 content 块限制） | 听写锁定、12-20 ⌥ 听写、12-12 Send Voice as Audio | `VoiceRecordingRules`、录音保留与压缩；OC files 音频验证、Kimi `file` MIME 探测 | 中大 |
+| P2 | 15 | 会话列表效率：Hide、拖拽置顶、Starter prompts、跨电脑列表（Kimi 可接批量归档/取消归档） | OC + Kimi | Hide Sessions（11-09）、Drag to Pin（10-18）、StarterPrompts | `RemoteSessionListView`、`UserDefaults` 隐藏集 | 小中 |
+| P2 | 16 | 外接键盘快捷键 + Return 行为开关 | 本地 + OC + Kimi | Session Keyboard Shortcuts（12-12）、Return Key 反复史 | `keyboardShortcut`、`ComposerTextEditor` | 小 |
+| P2 | 17 | 视频选择、首帧时长磁贴与本体发送（OC data URI/文件引用；Kimi 原生 `video` content 块） | OC + Kimi | 视频发成静态帧的修复（12-13、#179/#180/#236） | PhotosPicker `.videos`、`AVAsset` 缩略图、两端 prompt 编码 | 中 |
 
 ---
 
-## 2. P0：可靠性与防串扰（建议首批实施）
+## 2. P0：可靠性与防串扰（建议首批实施，OC 与 Kimi 同批覆盖）
 
-原则：数据安全优先，修掉现有实现里的确定性隐患，不依赖新后端大特性。每项独立实现、独立测试、独立提交合回 `master`。
+原则：数据安全优先，修掉现有实现里的确定性隐患。**每项交付时必须同时有 OpenCode 和 Kimi 的测试覆盖**，不允许只测 `FakeRemoteAPI` 而漏掉 `KimiClient` 真实 wire 编码。
 
 ### 需求 1：Outbox 恰好一次与单条重试加固
 
-- **用户故事**：隧道、地铁、Wi-Fi 切换时发出的消息不丢、不重；点某一条失败消息的重试只重发那一条。
+- **用户故事**：隧道、地铁、Wi-Fi 切换时发出的消息不丢、不重；点某一条失败消息的重试只重发那一条。无论连的是 OpenCode 电脑还是 Kimi Code 电脑都成立。
 - **现状证据**：
-  - `RemoteMonitorStore.flushOutbox()`（`Feral/Core/Remote/RemoteMonitorStore.swift:561` 起）：遍历 `outbox` 快照直接 `api.prompt`；没有并发互斥——`connect()` 成功自动 flush 与用户手动 retry 可同时跑，两边拿同一份快照各发一次。
-  - `retryOutbox(_ id:)`（`RemoteMonitorStore.swift:611`）忽略传入的 `id`，直接 `await flushOutbox()` 重试全部。
-  - 失败重试是盲重发：超时/断连时服务端可能已收到并入 inbox，直接重发会在服务端产生第二条消息。
-  - `RemoteClient.prompt`（`Feral/Core/Remote/RemoteClient.swift:656-696`）丢弃 HTTP 响应，硬编码返回 `RemotePromptReceipt(..., status: .running)`，导致 `RemoteMonitorStore.swift:1004` 附近的 `.queued` 分支成为死代码。
+  - `RemoteMonitorStore.flushOutbox()`（`Feral/Core/Remote/RemoteMonitorStore.swift:561` 起）与 `retryOutbox(_ id:)`（`611` 行）是两端共用的：flush 无并发互斥（`connect()` 自动 flush 与手动 retry 可并发重发同一快照）；`retryOutbox` 忽略 `id` 重试全部；失败后直接盲重发 `api.prompt`。
+  - OpenCode 侧：`RemoteClient.prompt`（`RemoteClient.swift:656-696`）丢弃 HTTP 响应写死 `.running`，`RemoteMonitorStore` 的 `.queued` 分支成死代码。
+  - Kimi 侧：
+    - `KimiClient.prompt`（`KimiClient+Prompts.swift`）把客户端 `messageID` 作为 `prompt_id` 传给 `POST /steer`（`.steer`）或 `POST /prompts`（其余），且已正确解析返回的 `prompt_id` / `user_message_id` / `status`。
+    - `KimiClient.inbox` 查 `GET .../prompts` 的 `queued` 数组，`RemoteInboxItem.id` 就是 `prompt.promptID`（等于客户端 `messageID`）。
+    - 官方 KAP Guide 指出 `POST /prompts` 已 deprecated，推荐 **`PUT /api/v1/sessions/{id}/prompts/{prompt_id}`**：`delivery` 字段可直接表达 `"queue"` / `"steer"`（省略则普通发送，避免把 `.queue` 当 nil 丢语义）；**同 body 重试服务端直接重放原响应，不会创建重复 prompt**；同 `prompt_id` 不同 body 返回 `40927`。
 - **实现方案**：
-  1. 新建 `Feral/Core/Remote/RemoteOutboxCoordinator.swift`（≤200 行），把 outbox 的 flush、单条 retry、过期文件清理从 `RemoteMonitorStore` 抽出（store 只做转发和 `@Published` 状态投影，避免继续膨胀 2120 行的大文件）。
-  2. 互斥：用单个在途 `Task` 句柄复用（或 actor 串行队列）保证同一时刻最多一个 flush；单条 retry 若 flush 正在进行则排队到其后执行，而非并行发。
-  3. 重发前 `serverHas(messageID:)` 核对（对齐上游 `SessionFeature+Delivery.swift:348-359`）：先查会话消息列表里是否已有该 `messageID`（Feral 客户端生成的稳定 ID 就是 `msg_<UUID>`，`RemoteClient` 已放在 body `id`），没有则调 `api.inbox(server:sessionID:)`（`RemoteClient.swift:642`）看待处理项是否包含该 ID。只有确认两端都没有才重新 POST。注意区分：查询本身失败（网络仍断）时不重发，保留 outbox 等下次。
-  4. `RemoteClient.prompt` 解析服务端真实响应（先核对上游 V2 prompt 返回 JSON 结构，确认 `status` 字段是 `queued` 还是 `running`），补全 `userMessageID` 与状态。
-  5. 失败消息气泡本身加「重试」「放回输入框」操作（目前只有 `RemoteTranscriptView.swift:193` 附近的红字，只能去队列里点）。
-- **适用端**：OpenCode 完整支持（`/inbox` 与客户端 `messageID` 已具备）；Kimi 需确认 `inbox` 返回项的 `id` 是否等于客户端 messageID（若不等则仅对 OpenCode 开启 `serverHas` 预检，Kimi 仍享互斥与单条重试）。
-- **测试与验收**（扩展 `FeralTests/MockRemoteServer.swift` 或 `FakeRemoteAPI`，Swift Testing）：
-  - 模拟 POST 超时但 inbox 已存在该 messageID：再次 flush 时 `prompt` 调用次数为 0，outbox 条目被清掉。
-  - 并发同时调用 `flushOutbox()` 和 `retryOutbox(id)`：服务端只收到一次该消息。
-  - `retryOutbox(A)` 时 outbox 里还有 B：只重试 A。
+  1. 新建 `Feral/Core/Remote/RemoteOutboxCoordinator.swift`（≤200 行），把 flush、单条 retry、过期文件清理从 `RemoteMonitorStore` 抽出（store 只做状态投影，控制文件职责）。
+  2. **通用层（两端共享）**：串行任务句柄复用互斥，保证同一时刻最多一个 flush；`retryOutbox(id)` 只处理该 id（若 flush 在跑则排到其后）；`prompt` 重试绝不更换 `messageID`。
+  3. **OpenCode 分支**：修复 `RemoteClient.prompt` 解析服务端真实响应返回 `RemotePromptReceipt`；重发前做 `serverHas(messageID:)` 核对（对齐上游 `SessionFeature+Delivery.swift:348-359`）：查会话消息 + `api.inbox`（`RemoteClient.swift:642`）是否已有该 `messageID`，查询失败时不重发、保留 outbox。
+  4. **Kimi 分支（首选 `PUT` 原生幂等）**：`KimiClient.prompt` 改用 `PUT .../prompts/{messageID}`，body 带 `prompt_id` 一致的 `content` 和 `delivery`（`.steer` → `"steer"`、`.queue` → `"queue"`、nil → 不带），解析 `accepted_as`（`turn`→`.running`、`queue`→`.queued`）与 `turn_id`。**同 body 重发由服务端幂等兜底，无需额外查询 `inbox`**。
+     - `40927` 处理：表示同 id 换了 body，属于客户端状态错误——不自动改 id 重发（会重复），把该 outbox 条目标为冲突失败并提示用户「编辑后重发」（编辑走新 `messageID`）。
+     - **Relay 降级**：若实测官方 relay 不放行 `PUT` 或返回 404/405，`KimiClient` 回退到现有 `POST /prompts`、`/steer`（`POST` 老路径服务端本身也按 `prompt_id` 去重入队，但在 Feral 侧仍加一层保守对账）：重发前先调 `inbox` 看 `prompt_id` 是否在 `queued` 中；不在 `queued` 则可能是已开始执行——对账已加载/最新 turn 的 `user_message` `prompt_ids`（`KimiWire` 已有 `promptIDs`，需在 `KimiMapping` 里把命中的 ID 映射出来或通过轻量查询检查最近 turn 的 `prompt_ids`），查到即视为已送达只清 outbox 不重发，查不到且网络恢复后才重发。
+  5. 失败气泡操作：目前 `RemoteTranscriptView.swift:193` 附近只有红字，补上该条「重试」「编辑后重发」（编辑走新 `messageID` 并移除原 outbox 项）。
+- **测试与验收**：
+  - 通用：Fake `RemoteAPI` 下并发同时调 `flushOutbox()` 和 `retryOutbox(A)`，A 在途请求数严格为 1；队列有 A、B 时 `retryOutbox(A)` 只发 A。
+  - OC：模拟 POST 超时但 inbox 已有该 messageID，flush 重试时 `prompt` POST 次数为 0 且 outbox 清空；receipt 为 queued 时状态正确更新。
+  - Kimi：用注入的 mock `URLSession`（`KimiClient` init 已支持 `session:` 参数，配合自定义 `URLProtocol`）断言请求为 `PUT .../prompts/msg_...` 且 body 不含旧 deprecation 字段；连续两次相同 body 调用只发相同请求并解析 `accepted_as`；模拟 relay 返回 405 时按设计回退并做对账。
 
-### 需求 2：语音听写切会话防串发 + 录音屏幕常亮
+### 需求 2：本地语音听写「切会话防串发」保护 + 屏幕常亮
 
-- **用户故事**：我在会话 A 按住说话，没松手切到了会话 B，说完松手后这句话绝不能自动发进 B。
+- **用户故事**：我在会话 A（本地、OpenCode 远程或 Kimi 远程）按住说话，中途切到会话 B，转写回来后这句话绝不能自动发进 B。
 - **现状证据**：
-  - `VoiceInputController`（`Feral/Core/Voice/VoiceInputController.swift`）只有 `phase` / `cancelArmed` / `editArmed` 等状态，不知道「这次录音属于哪个会话」；`onTranscript` 回调注释直接写明「宿主写入输入框并立即发送」。
-  - `ChatStore.switchTo`（`Feral/Features/Chat/ChatStore.swift:158`）切换会话时不处理正在进行的录音/转写；`ChatComposerHost` 收到 `onTranscript` 后往当前草稿写并立即发送，存在跨会话串话风险。
-  - 全仓库未使用 `isIdleTimerDisabled`，听写时屏幕会按系统时间自动熄灭。
+  - `VoiceInputController`（`Feral/Core/Voice/VoiceInputController.swift`）不知道录音归属哪个会话，`onTranscript` 注释写明「宿主写入输入框并立即发送」。本地与远程共用这套语音控制器（`RemoteSessionView` 也已接入，且默认自动发送）。
+  - `ChatStore.switchTo`（`Feral/Features/Chat/ChatStore.swift:158`）切换会话时不取消录音/转写；远程切换 `RemoteMonitorStore` 当前 session 或切换电脑 store 时同理可能把回调交给新宿主状态。
+  - 全仓库未使用 `isIdleTimerDisabled`，听写时屏幕会自动熄灭。
 - **实现方案**：
-  1. 在宿主层（`ChatComposerHost` 及远程录音宿主处）给每次录音打「归属标签」：开始录音时记录 `sessionID`（新建会话草稿态用草稿标识）；`onTranscript` 闭包捕获该 ID，交付时比对当前活跃会话 ID。
-  2. 归属不一致时：**绝不自动发送**；文字优先写回「原会话的草稿存储」或留在原草稿，并给出轻提示（如「录音文字已存回原会话草稿」）；若原草稿不存在对应存储机制，则直接丢弃并提示，不写入当前会话。
-  3. 切会话/退后台中断策略明确化：本地切会话默认 `voice.cancel()`（最简单且无歧义），若用户开启「后台继续听写」类偏好再保留并走第 2 步归属保护；本期默认切会话取消录音，仅给「转写已发出但尚未返回」的异步窗口做第 1、2 步保护。
-  4. 录音/转写期间设置屏幕常亮：封装一个小型 `ScreenAwakeController`（按 scene 或 app 级引用计数管理 `UIApplication.shared.isIdleTimerDisabled`，进入 `.active` scene 时同步，录音结束/取消/退后台立即恢复），参考上游 12-20 `Voice Stay-Awake` 条目提到的跨 active scenes 重新应用问题。
-- **测试与验收**：单测覆盖「转写异步返回时会话已切换 → 不触发 `send`」；模拟器/真机验证录音超过自动锁屏时间屏幕不灭、结束后恢复自动锁屏。
+  1. 宿主层（`ChatComposerHost` 统一收口本地与远程）在 `voice` 开始录音时记录 `boundSessionKey`（本地用 conversation UUID，远程用 `serverID + sessionID`，新会话草稿用草稿 ID）。`onTranscript` 交付时比对当前活跃 key：不一致则**绝不自动发送**，文字写入原会话草稿（若有独立草稿存储）或丢弃并轻提示「已取消在切走后完成的语音发送，避免发错会话」。
+  2. 切会话默认 `voice.cancel()`（最干净），保护逻辑兜底「录音已停、ASR 网络转写还在飞」的异步窗口；退后台（`scenePhase != .active`）沿用现有 cancel 逻辑并同步关闭屏幕常亮。
+  3. 屏幕常亮：封装小型引用计数/按 scene 管理的 `ScreenAwakeController`，录音或转写激活期间设 `isIdleTimerDisabled = true`（仅前台 `.active` scene），结束、取消、失败、切后台立即恢复 `false`（参考上游 12-20 跨 active scenes 重新应用的教训）。
+- **测试与验收**：单测覆盖本地与远程两种宿主下「开始录音→切 sessionID→转写返回→不触发 send」；模拟器验证长录音不息屏、取消后恢复息屏。
 
-### 需求 3：权限卡 Deny 反馈、请求卡本地折叠与 Stop 防连点
+### 需求 3：权限卡 Deny 反馈、请求卡本地折叠与 Stop 防连点（双端）
 
-- **用户故事**：拒绝一个危险操作时顺手告诉 agent「别删，改成移动」；agent 问的问题暂时不想答可以先折叠收起，而不是被迫点「取消」；按停止键立刻知道已经在停了。
 - **现状证据**：
-  - 链路早已就绪：`RemoteClient.replyPermission`（`RemoteClient.swift:732`）已在 body 里发送 `message`；`KimiClient+Interactions.swift:81-86` 把 `message` 映射为 Kimi 的 `feedback`；store 方法 `replyPermission`（`RemoteMonitorStore.swift:1979` 附近）也接受 `message: String?`。**唯独 UI 没传**：`RemotePermissionCard`（`Feral/Features/Remote/RemoteRequestCards.swift:1-60`）只有「允许一次 / 始终允许 / 拒绝」三个按钮。
-  - `RemoteFormCard` 或权限卡固定在 `RemoteSessionView` 的 `bottomBanners`（`RemoteSessionView.swift:578` 附近），只有取消（服务端取消 `cancelForm`），没有纯本地收起。
-  - `RemoteMonitorStore.stop()`（`RemoteMonitorStore.swift:1030`）`await api.interrupt` 期间没有任何本地 stopping 状态，按钮还是同一个 `stop.fill` 圆圈，可连续点击。
-  - 上游参考：Deny 把打字作为接下来要做的事（10-12）；下拉折叠成胶囊、失败等 Retry（11-02）；上游还有专门的 `StopAttempt(acknowledged:)` 结构（`SessionFeature+State.swift:74` 附近）。
+  - `RemoteClient.replyPermission`（`RemoteClient.swift:732`）发送 `message`；`KimiClient.replyPermission`（`KimiClient+Interactions.swift:81`）发送 `decision: "approved"|"rejected"`（`.always` 加 `scope:"session"`）和 **`feedback`**，非空才带。**两端只差 UI 传参**：`RemotePermissionCard`（`Feral/Features/Remote/RemoteRequestCards.swift`）只有三个按钮。
+  - Kimi `cancelForm` 发 `{kind:"question", dismissed:true}`（`KimiClient+Interactions.swift`）；OC `cancelForm` 发 DELETE。两者都是**服务端取消请求**，绝不能拿来当本地折叠用。
+  - 停止接口两端不同但都已通：OC `POST /api/session/:id/interrupt`（`interrupt?resume=true` 语义），Kimi `POST ...:cancel`（KAP 支持 body `include_background: true` 连带停止后台任务，Feral 目前空 body 只停前台轮次）。`RemoteMonitorStore.stop()` 无 stopping 状态，可连点。
+  - Kimi 特有错误码（KAP Guide 已核准）：`40902` interaction 已结束、`40404` 不存在、`41001` 审批过期、`41002` 提问过期——Feral 目前只对 HTTP 409 做「已在别处处理。」恢复，KAP 可能以信封 code 返回 `41001`/`41002`/`40902`/`40404` 时没走同一友好分支（实施时确认 `KimiClient` 对 HTTP 非 200 与 envelope 非 0 code 的错误封装是否保留原始 code，若丢失需补上 `RemoteError` 的 code 字段或 `KimiError` 透传）。
 - **实现方案**：
-  1. 权限卡交互：点「拒绝」直接拒（保持快捷），旁边加「拒绝并说明…」展开输入框（或长按拒绝弹出），填入文字点发送后调 `onDecision` 扩展回调携带 `message: String?`。注意把回调参数从单枚举改为小结构体或元组封装（控制参数 ≤4 个），同步更新 Kimi/OpenCode 两侧 store 调用；Kimi `.always` 目前写死 `scope: "session"`（`KimiClient+Interactions.swift:83`），本期不改 scope。
-  2. 本地折叠：权限卡/表单卡右上角加收起 chevron（或下拉手势），本地状态 `collapsedRequestIDs: Set<String>` 存在视图/store 内存里（不落盘，重新打开 App 恢复展开以保证不错过审批）；折叠后在原位置显示一行紧凑胶囊（图标 + action 摘要 + 展开箭头），**绝不触发 `cancelForm` 或 `reject`**。放在 `RemoteRequestCards` 的新拆子文件里（如 `RemoteCollapsibleRequestCard.swift`），函数 ≤40 行、新文件 ≤200 行。
-  3. Stop 状态：store 增加 `stoppingSessionIDs: Set<String>`，调 `stop()` 入口先 guard 不在集合中 → 插入集合 → `defer` 或收到流/会话状态变更确认已停后移除（interrupt 请求失败要移除并提示错误）；composer Stop 按钮在集合中时显示 `ProgressView` 并禁用重复点击，加无障碍标签「正在停止」。
-- **测试与验收**：Fake API 断言 OpenCode `replyPermission` 收到 `message`、Kimi HTTP body 收到 `feedback`；折叠前后 Fake API 的 `cancelForm` 调用次数为 0；连续点击 Stop 只触发一次 `interrupt`。
+  1. 权限卡 Deny 反馈：「拒绝」保持一键快捷，新增「拒绝并说明…」展开输入框，提交时把文字作为 `message` 传给 store（OC 自动发 `message`、Kimi 自动发 `feedback`）。回调签名把 decision 与可选 message 封装成一个小 struct（参数 ≤4 个），两端 store 调用同步更新。错误恢复把 Kimi 的 `40902` / `40404` / `41001` / `41002` 与现有 HTTP 409 一样映射为「已在别处处理或已过期」并刷新 `pendingRequests`，不显示吓人原始报错。
+  2. 本地折叠（共用视图状态）：权限卡/表单卡支持点击收起按钮（或下拉手势）折叠成 composer 上方紧凑胶囊（标题/工具名摘要 + 展开箭头）。折叠状态只存内存 `collapsedRequestIDs`，**绝不调用 `replyPermission` 或 `cancelForm`**；重新打开页面恢复展开防止漏批。新拆 `RemoteCollapsibleRequestCard.swift`（≤200 行、函数 ≤40 行）。
+  3. Stop 防连点与即时反馈（两端共用 store）：`stoppingSessionIDs: Set<String>`，点击即插入集合、发 interrupt、收到完成/流事件或请求返回后移除，失败移除并提示；按钮在集合中显示 `ProgressView`、禁用连点并设无障碍 label「正在停止」。
+  4. （小增强，可选）Kimi 长按或设置项提供「停止并清理后台任务」（`include_background: true`），默认仍只停前台轮次避免误杀后台长跑脚本。
+- **测试与验收**：
+  - OC Fake API 断言 `replyPermission` body `message`；Kimi 用 mock `URLSession` 断言 HTTP body JSON 含 `"feedback":"..."` 和 `"decision":"rejected"`。
+  - Kimi `41001`/`41002`/`40902` 信封响应被识别为已失效并触发刷新而非普通报错。
+  - 折叠权限卡和 question 表单卡前后 Fake API 无任何 reply/cancel 调用；连续点 Stop 只发一次 interrupt/cancel。
 
-### 需求 4：连接状态抗闪烁与诊断分层
+### 需求 4：连接状态抗闪烁与分端诊断分层
 
-- **用户故事**：拉一下控制中心、解锁手机、Wi-Fi 短暂切蜂窝，界面不闪「重连中」；真连不上时能一眼看出是地址错了、Tailscale 没开还是电脑服务没启动。
-- **现状证据**：
-  - 多地址并发竞速（`chooseAddress`）和 SSE watchdog 已有，但 `RemoteConnectionBanner`（`Feral/Features/Remote/RemoteConnectionBanner.swift`）在 `RemoteSessionListView.swift:66-74` 对 `.connecting` / `.disconnected` 立即展示；会话详情工具栏在状态变化时立刻换 spinner。
-  - `RemoteDiagnosticsView`（`Feral/Features/Remote/RemoteDiagnosticsView.swift:63-84`）按顺序串行探测 `candidateURLs`，只调 `/api/info` 打印版本/pid 或错误文本，无 RTT 计时、无 DNS/TCP/HTTP 分层。
+- **现状差距**：
+  - 两端共用 `RemoteConnectionBanner`（`RemoteSessionListView.swift:66-74` 一 `.connecting` 立即显示）；详情页状态变化立即换 spinner。Kimi 还有 `401` token 失效（`RemoteConnectionBanner` 已有「重新登录」分支逻辑）与普通断连的区别。
+  - 连接模型差异（实施必须尊重）：
+    - **OC**：`server.candidateURLs` 有多个候选地址，`chooseAddress()` 并发竞速 `/api/info` 有意义。
+    - **Kimi**：`KimiClient.deviceBase` 强制 `KimiRelay.isOfficial(root)`（`code-rc.kimi.com`）+ `/devices/<deviceID>`。候选 `alternateURLs` 也必须指向官方 relay，所以**不存在 LAN/Tailscale 多地址竞速场景**；Kimi 的失败层级是「本机网络 → 官方 relay 可达 → OAuth token 是否过期（401）→ 远端设备是否在线/被唤醒 → KAP `/meta` 产品、KAP 版本与 server_version ≥2.7 门控 → WS 订阅流是否活着（`KimiLive`）」。Kimi `info` 目前把产品/KAP 版本不符统一抛「这台设备不是受支持的 Kimi Code。」（`KimiClient.swift`），太笼统。
 - **实现方案**：
-  1. 抗闪烁策略：区分「首次从未连上」（立即显示连接中）和「已连接后短暂掉线/重连」（延迟 2.5s 才显示断连/重连横幅）。用一个可取消的 `Task` 延迟任务管理，状态在 2.5s 内恢复 `.connected` 即取消任务，横幅从未出现。会话详情工具栏 spinner 同理加延迟，避免一闪而过。
-  2. 诊断并发与指标：候选地址用 `withTaskGroup` 并发探测（注意限制并发数或直接按 `candidateURLs` 数量，通常 2–3 个）；记录每次 `/api/info` 的往返毫秒数，内存里保留最近 5 次成功样本显示均值。
-  3. 分层错误文案：识别 `URLError.code`（`.cannotFindHost` / `.dnsLookupFailed` → DNS 解析失败；`.cannotConnectToHost` → 对端拒绝连接/端口未开；`.timedOut` → 连接超时，提示可能在不同网络；`.secureConnectionFailed` → HTTPS/证书问题）与 `RemoteError.statusCode`（401/403 → 配对 token 失效，引导重新配对；404 → 不是 OpenCode 服务或版本过旧）。若地址是 `*.ts.net` 或 Tailscale 域名解析到非公网地址异常，提示「确认本机 Tailscale 已开启」（参考上游 10-16 条目）。
-- **测试与验收**：用可注入时钟/休眠的 banner 状态逻辑单测 1s 抖动不出横幅、4s 持续断开出横幅；诊断解析函数单测覆盖各 `URLError` 分类。
+  1. 抗闪烁（两端共用）：区分「首次未连上」（立即显示）和「已连接后掉线」（2.5s 可取消延迟任务后再显示横幅和详情 spinner），2.5s 内恢复 `.connected` 即取消不闪。Kimi 的 `401` 登录失效属于确定状态，不延迟、立即显示「重新登录」。
+  2. OC 诊断升级：`RemoteDiagnosticsView` 候选地址并发探测 `/api/info` 并记录 RTT（内存保留最近 5 次均值）；按 `URLError`（DNS / 连接拒绝 / 超时 / TLS）与 HTTP 状态码给分层原因，401 提示重新配对，Tailscale 域名给开启 Tailscale 提示。
+  3. Kimi 诊断重做适配：不按 OC 地址列表平铺，改为按上述 6 层顺序/并发显示检查结果：
+     - 探测方法统一走 `api.info`（Kimi 即 `GET /api/v1/meta`）记录往返 RTT 与均值；错误文案直接透传 KAP 校验具体原因（产品名不对、KAP 版本非 1.x、server_version 低于 2.7 或缺失），不要全合并成一句「不受支持」。
+     - 若返回 401，显示「Kimi 登录已过期，去重新登录」并跳转现有 Kimi 登录区；若设备离线，显示「这台 Kimi 电脑当前不在线或 Remote Control 未开启」；WS 状态读取 `KimiLive` 连接状态一并展示。UI 列表项隐藏 OC 专有的局域网候选地址/替代地址编辑概念。
+- **测试与验收**：纯函数 banner 延迟逻辑单测（1s 抖动不出横幅、4s 断开出横幅、401 立即出重新登录）；Kimi `info` 各失败分支单测断言各自具体文案与 RTT 解析。
 
-### 需求 5：会话目录丢失恢复（worktree 被删后一键迁移重发）
+### 需求 5：会话目录丢失恢复（OC 原地迁移重发；Kimi 新建同仓会话接续）
 
-- **用户故事**：电脑上的临时 git worktree 删掉了，手机里对应的旧会话发消息报错时，能一键把它搬到项目主目录接着发，不用在电脑终端手动处理。
-- **现状证据**：
-  - Feral 已解析 `.sessionMoved` SSE 事件并更新 `session.directory`（`Feral/Core/Remote/RemoteEvent.swift:176-178`），但 `RemoteClient` 没有 move 接口，发送失败也没有恢复入口。
-  - 上游精确契约（已核对源码）：
-    - 判断错误：服务端 location 不存在时返回固定错误消息 **`"The folder is gone"`**（`OpenCodeClientError.folderGoneMessage`，`OpenCodeClientError.swift:32`；`isLocationMissing` 比较 `message == folderGoneMessage`；上游客户端把该消息透传为 failed send 的 `reason`）。
-    - 迁移接口：`POST /api/session/{id}/move`，JSON body `{"directory": "<target>"}`，超时 15s（`OpenCodeClient+Sessions.swift:210-225`）。上游标注 **非幂等（`.unsafe`）**：重复调用会再排一次移动，**绝不能自动重试**，失败后只能由用户手动再点。
-    - 目标目录选择：`missingFolderMoveTarget`（`SessionFeature+State.swift:64-69`）= 会话所属 project 的根目录，且必须满足 `project.directory != session.directory` 且项目不是 home 目录（`!isHomeFolder`）。没有满足条件的目标时不显示「迁移重发」按钮。
+- **用户故事**：电脑上的临时 worktree 或工作目录被删了，不管是 OpenCode 会话还是 Kimi Code 会话，手机上发消息失败时都能一键恢复到有效目录继续干活，不丢原话。
+- **现状与契约差异（关键，不能共用同一套 move 实现）**：
+  - **OpenCode**：有原地迁移接口 `POST /api/session/{id}/move`，body `{"directory":"..."}`，超时 15s（`OpenCodeClient+Sessions.swift:210-225`），**非幂等禁止自动重试**。目录丢失错误消息为固定串 **`"The folder is gone"`**（`OpenCodeClientError.folderGoneMessage`）。目标目录 = 会话所属 project 根目录（须不同于当前 `session.directory` 且非 home 目录，上游 `missingFolderMoveTarget`）。迁移成功后原 sessionID 不变，可直接重发原消息。
+  - **Kimi Code KAP**：**没有会话级 `:move` 接口**；`PATCH /api/v1/workspaces/{id}` 只能改 managed workspace 的根目录（implicit 抛 `40941`），且不会改变已创建非根会话的 `cwd`（KAP Guide 明确「会话 cwd 由创建时的 `workspace_root` 决定；从根目录启动的跟随根变化，在别处的保持自己的目录」）。但 KAP 允许用同一个 `workspace_id` 加另一个 `workspace_root` 创建新会话，规则是：**`workspace_root` 必须等于 workspace root，或属于同一 git 仓库（主 checkout、linked worktree 或其子目录）**，否则 `40001`。Feral 已有 `KimiClient.createSession(server:directory:)`（按 root 匹配 workspace，找不到匹配 workspace 时退化为只传 `workspace_root`——注意官方 Guide 提醒：只传 `workspace_root` 且落在 git 子目录/worktree 时会路由到 `implicit` workspace，所以**已有 `session.workspace_id` 时应显式传 `workspace_id` 保证落在原 workspace**）。
+  - Kimi 如何判定「目录丢失」：客户端无法在电脑本地 `stat`，但可用现成接口 `listDirectory(server:directory: session.directory, path: session.directory)`（KAP `fs:list` 路径不存在会报 `FS_PATH_NOT_FOUND`）做轻量预检，或在发送失败时捕获 KAP 目录不存在类错误（实施时以 mock + 真机确认 cwd 不存在时 `POST /prompts` 返回的精确 code，避免靠中文 message 匹配）。
 - **实现方案**：
-  1. `RemoteAPI` 增加 `moveSession(server:sessionID:directory:)`，默认在协议扩展里抛不支持错误，`KimiClient` 不实现；`RemoteClient` 实现上述 `POST .../move`，并加单测断言请求 method、path、body 与超时。
-  2. 在 `RemoteCapabilities`（`Feral/Core/Remote/RemoteModels.swift:10` 附近）或现有 feature 判断中加 `supportsSessionMove`（OpenCode true，Kimi false），并检查 OpenCode 服务端版本门槛（实施时核对上游 `/move` 引入版本或按 404 优雅降级）。
-  3. 失败识别与错误透传：确认 `RemoteClient` 的 `send` 把服务端返回的错误 message 保留在 `RemoteError` 里（实施时先读 `RemoteClientError`/`RemoteError` 的 message 提取逻辑），把 `"The folder is gone"` 识别为 folder-gone 原因存到 outbox item / 失败气泡视图模型上。
-  4. UI：folder-gone 失败项显示目标项目名 + 按钮「移到「{项目名}」并重发」和次按钮「编辑后重发」。点击后：调 `moveSession` → 本地立即更新 `session.directory`（上游注释说明：不能干等 SSE move 事件，客户端自己先推进状态）→ 触发该条消息的单条重发（复用需求 1 的单条重试入口）。迁移过程中该条显示进度并防重复点击；迁移失败保留 outbox 原项和原草稿，提示迁移失败原因。
-- **测试与验收**：Fake API 模拟首次 `prompt` 抛 `"The folder is gone"` → 用户点迁移 → 断言 `/move` 收到正确目标目录且只调用一次 → 断言原消息（同一 `messageID`）自动重发成功；move 失败时不重发消息、草稿不丢。
+  1. `RemoteAPI` 扩展两个能力方法（默认抛不支持）：
+     - `moveSession(server:sessionID:directory:)` → 仅 OC `RemoteClient` 实现（`POST .../move`）。
+     - 复用现有 `createSession(server:directory:)` 但**扩展一个可选 `workspaceID` 参数或新增 `createSession(server:workspaceID:directory:)`**（注意参数 ≤4 个：可传一个小 struct `SessionCreateTarget{workspaceID, directory}` 或 extension 专用方法 `createSession(inWorkspace:directory:server:)`），让 Kimi 重建会话时优先带原 `workspaceID` 与原模型 `agent_config.model`（Kimi `createSession` 目前 body 没带 `agent_config`，新建会话延续原模型避免跳默认模型，扩展 `CreateSessionBody` 支持可选 `agent_config`）。OC 不需要这个方法（走原地 move）。
+  2. `RemoteCapabilities` 增加明确的恢复模式枚举或布尔（状态词命名，如 `sessionFolderRecovery: .moveInPlace / .recreateInDirectory / .none`）：OC 为 `.moveInPlace`（并按服务端版本/404 降级），Kimi 为 `.recreateInDirectory`。
+  3. 失败气泡恢复操作（OC）：显示「移到「{项目名}」并重发」+「编辑后重发」。点击 → `moveSession`（期间防连点、不自动重试）→ 本地立即更新 `session.directory`（不等 SSE `.sessionMoved`）→ 调需求 1 的单条重试接口重发原消息（OC 同一 `messageID` 先过 `serverHas` 核对）。
+  4. 恢复操作（Kimi）：显示「在原项目「{项目名}」目录新建会话继续」+「编辑文字」。点击 → 用原 `workspaceID`（若有）与项目根目录 `workspace_root` 调 `createSession` → 得到**新 sessionID** 的新会话 → 导航切到新会话，并把失败消息的文字和文件引用放入新会话草稿（**默认填入草稿让用户确认再发**；若用户希望无感也可提供开关，但首版遵守不自动发送原则，避免跨会话误发带副作用命令）→ 旧会话保留并提示可手动归档（`setArchived` 已支持）。若目标 `workspace_root` 因 git 仓库边界被 KAP 拒 `40001`，原样展示「目标目录不在同一仓库内，不能迁入该工作区」，保留草稿不丢。
+- **测试与验收**：
+  - OC：模拟 `"The folder is gone"` → `/move` 调用一次且 body 正确 → 原 `messageID` 重发一次成功；`/move` 失败时不发 prompt、outbox 保留。
+  - Kimi：模拟 cwd 目录不存在 → 触发恢复 → 断言 `POST /api/v1/sessions` body 带上了原 `workspace_id` 和项目根 `workspace_root` 及原模型 → 新会话草稿包含原失败文本、未自动 POST prompt、原会话未被删除或归档。
 
 ---
 
-## 3. P1：核心交互与阅读体验
+## 3. P1：核心交互与阅读体验（双端默认支持）
 
-### 需求 6：Steer / Queue 一键直达 + 失败运行操作行
+### 需求 6：Steer / Queue 一键直达 + 失败运行操作行（OC + Kimi）
 
-- **现状差距**：`ChatComposer.swift:504-521` 在会话运行中把 Send 变成一个点开再选「插话/排队」的 Menu，发一条插话固定多点一次；`RemoteSessionView.swift:14` 的 `@State private var delivery` 从未被读取（死代码）。失败 run 只有红字，上游 `When a Run Fails`（10-12）给一条平白原因 + 单一明确出路（Edit / Compact / Switch Model / Try Again）。
+- **现状差距**：`ChatComposer.swift:504-521` 运行中 Send 变 Menu 固定多点一下；`RemoteSessionView.swift:14` 有未读取的死状态 `delivery`。失败 run 只有红字。上游 `When a Run Fails`（10-12）给 Edit / Compact / Switch Model / Try Again 动作，而**两端后端都有比上游 OC 原方案更原生的接口**：
+  - OC：重试靠发 steer 继续提示词（上游 `SessionFeature+Send.swift:114-125` 做法，因为 V2 无 retry 端点）；压缩 `POST /api/session/:id/compact`。
+  - Kimi：Steer/Queue 后端已通（且 `PUT` 可用 `delivery` 字段）；**失败继续有原生 `POST :continue`**（`session_continue` gate，不可继续报 `40940`）；**压缩有原生 `POST :compact`**（运行中可调用，自动排到当前轮后执行）。
 - **实现方案**：
-  1. 记忆用户默认 delivery（`UserDefaults` key 如 `feral.remote.delivery`，默认 `.steer`）：运行中点 Send 直接按默认方式发送；Send 旁提供小箭头或长按菜单切换本次/默认 delivery。保留 `ComposerTrailingControls` 现有结构，抽纯函数控制分支。
-  2. 删除未读取的 `delivery` State，消除死代码。
-  3. 失败 run 卡（`RemoteTranscriptView` 错误展示处）新增操作行：
-     - `Try Again`：OpenCode V2 没有专门的 retry 端点，上游做法是发一条固定「继续/重试」prompt 且 `delivery: .steer`（`SessionFeature+Send.swift:114-125`）。Feral 复用该策略，提示词文案定成中文或上游一致的简短指令（实施时定稿为「请继续完成刚才中断的任务」）。
-     - `Edit`：走需求 7 的 revert/stage（OpenCode），Kimi 降级为把失败前的用户消息复制回草稿。
-     - `Compact`：调 `POST /api/session/:id/compact`（仅 OpenCode 显示，Kimi 隐藏）。
-     - `Switch Model`：打开现有 `ModelPickerPanel`（注意当前 `RemoteSessionView` 在运行中禁止切模型，需允许失败停止态切换）。
-- **验收**：运行中单击 Send 只点一次即发出 steer/queue；失败卡四个动作各自触达对应接口或 UI，按 capability 隐藏不可用项。
+  1. 一键直达：记住用户默认 delivery（`UserDefaults` 如 `feral.remote.delivery`，默认 `.steer`）。运行中点 Send 直接按默认方式发送；旁边小 chevron / 长按菜单切换「插话优先 / 排队优先」。两端 `RemoteDelivery` 编码都已支持，清理 `RemoteSessionView` 死 `@State delivery`。
+  2. 失败 run 卡操作行（按端映射，四个按钮两端都尽量有）：
+     - `Try Again`（继续执行）：OC 发「请继续完成刚才中断的任务」steer prompt（新 `messageID`）；**Kimi 优先调 `POST :continue`**（body `{}` 即可），若 `meta.capabilities` 缺 `session_continue` 或返回 `40940`（不可继续）则自动降级为发同样的继续 prompt（`/prompts` 普通或 steer，按当前 activity 判断）。
+     - `Compact`（压缩上下文）：OC 调 `POST /compact`；**Kimi 调 `POST :compact`**（body `{}` 或带可选 `instruction`/`prompt_id`），若当前正在运行则 toast 提示「已排在本轮结束后压缩」（依据返回 `accepted_as: "queue"`），并在 composer/状态区显示 Kimi `agent` 帧带来的 `compacting` 状态（`KimiLive` 已有 `agent` 帧处理，需确认是否已把 `compacting` 字段透传出来，没有就补上），排程中的手动压缩允许在请求卡/状态胶囊上取消（调 `/prompts/{prompt_id}:abort`）。Kimi `KimiMapping` 同步修正：compaction `system` 条目按 `outcome` 区分 `completed`（「上下文已压缩」）与 `failed`（「上下文压缩失败：{error.message}」），`trigger` 可标「手动/自动」（需给 `KimiItemDTO` 补解码 `outcome`/`error` 字段）。
+     - `Edit`（撤回编辑）：OC 走需求 7 的 `revert/stage`；Kimi 走需求 7 的「确认后 `:undo` + 文字进草稿」，**必须先弹确认框说明会直接移除这些轮次**。
+     - `Switch Model`：打开 `ModelPickerPanel`；仅停止/空闲态可选并立即调 `switchModel`（两端都已实现模型切换；运行中失败的末轮已停，只要 `activeSessionIDs` 不包含它就不应锁死）。
+- **测试与验收**：Fake 单测覆盖 Kimi `:continue` 成功路径与 `40940` 降级路径、Kimi `:compact` 返回 `queue` 时显示排程提示与 abort 取消；Kimi compaction `outcome:"failed"` 映射成失败文案而非「上下文已压缩」。
 
-### 需求 7：Revert to Here 与手动 Compact（OpenCode 限定）
+### 需求 7：回退到此处与手动 Compact（OC 可逆 stage；Kimi 分叉或确认撤回）
 
-- **上游语义核对**（避免做成「一键永久删历史」）：
-  - `POST /api/session/{id}/revert/stage`，body `{"messageID": "<id>"}`：把会话回退到该消息边界（隐藏该消息及之后轮次、回滚文件改动），文字可放回输入框（上游 `SessionFeature+Send.swift:127-141` 的 Edit/Undo 同款接口）。
-  - `DELETE /api/session/{id}/revert`：撤销 staging（恢复被隐藏的轮次与文件改动），幂等。
-  - 发送下一条新消息后 staging 被服务端提交生效，Undo 机会消失。
-  - 对应上游 What’s New（10-20）：*Revert to Here* —— 文字、照片、文件回到输入框；在发出新消息之前都能用 Undo 把轮次和文件改动恢复回来。
+- **上游语义**：OC 的 `POST /api/session/:id/revert/stage {messageID}` 回滚轮次和文件改动、文字回输入框，`DELETE /api/session/:id/revert`（幂等）在发新消息前可 Undo 恢复全部。
+- **Kimi 对应能力差异（必须如实反映在 UI，不能伪装成可逆）**：
+  - KAP `POST ...:undo {turn_id, agent_id?}` 从指定 turn 直接移除轮次并返回 `removed_turn_ids`（无 staged/恢复接口）；`KimiTurnDTO.turnID`（`turn_id`）在 DTO 层已存在，但 `KimiMapping` 生成 `RemoteMessage` 时目前只放消息自身 id（`itemID`），**需要给 `RemoteMessage` 增加可选 `turnID: String?` 字段并在 `KimiMapping.userMessage` 填入 `turn.turnID`**（OC 侧默认 nil，不影响现有解析）。
+  - KAP `POST ...:fork {turn_index?, title?}` 可从指定 `turn_index`（0-based `Turn.ordinal`）分叉出新会话而不破坏原会话，Feral 已实现不带参数的 `forkSession`，扩展可选 `turnIndex` 即可。**对 Kimi 来说「分叉」其实是更安全的 Revert to Here 等价物**（原会话保留、文件不丢、可以从新会话重新发指令）。
 - **实现方案**：
-  1. `RemoteAPI` 新增 `compactSession`、`stageRevert`、`clearRevert` 三个方法（默认抛不支持；`KimiClient` 保持默认，通过 `capabilities` 暴露 `supportsRevert` / `supportsCompact`）。
-  2. 在 `RemoteMonitorStore`（或新的 `RemoteSessionEditStore` 辅助类型）维护 `stagedRevert: RemoteStagedRevert?`（含 `messageID`、恢复的文本、是否进行中）；状态同步依赖 SSE `session.revert.staged` / `cleared` / `committed` 事件（`RemoteEvent.swift` 需先确认是否已解析这三类事件，没解析就补上 payload 解析，解析失败安全忽略）。
-  3. UI 入口：
-     - 长按用户消息气泡（当前用户消息无 context menu，顺手补上复制 + Revert）→ 「Revert to Here」：运行中禁用；确认后调 `stageRevert` → 成功后文字追加到草稿（`typeBelow` 规则，不覆盖已有草稿）→ composer 上方显示「已回退到此处 · 撤销」胶囊。
-     - 点「撤销」→ 调 `clearRevert` → 成功后移除胶囊、恢复原草稿前文本（避免覆盖用户回退后新打的字，只移除本次恢复进去的那段）。
-     - 会话 `...` 菜单加「压缩上下文」→ 确认后调 `compactSession`（复用现有 compaction 系统提示展示）。
-- **测试与验收**：Fake API + 事件回放测试 `stage → Undo(clear)` 恢复与 `stage → 发送新消息` 提交两条路径；阶段进行中重复点击被拦截。
+  1. `RemoteAPI` 增加回退与压缩抽象（默认抛不支持）：OC 实现 `stageRevert`、`clearRevert`、`compactSession`；Kimi 实现 `undoTurns(turnID:)`（调 `:undo`）与带分叉点的 `forkSession(..., turnIndex:)` 及需求 6 的 `compactSession`（调 `:compact`）。用 `capabilities` 区分两端可用的具体动作（如 `sessionUndoStyle: .reversibleStage / .turnRemoval / .none`）。
+  2. **OC UI（Revert to Here）**：长按用户消息 → 「Revert to Here」→ 运行中禁用 → `stageRevert` 成功后文字/附件追加到草稿（不覆盖草稿）→ composer 上方显示「已回退到此处 · 撤销」胶囊，点撤销调 `clearRevert`（只移除本次恢复进草稿的那段文字，不删用户新打的字）→ 发送新消息后清除 Undo 胶囊。同步解析 SSE revert staged/cleared/committed 事件刷新列表（先确认 `RemoteEvent` 是否已解析，缺则补容错解析）。
+  3. **Kimi UI（长按用户消息给两个清晰选项）**：
+     - 「从这一点分叉」（推荐主按钮，安全无损）：调 `forkSession` 带该轮 `turn_index` → 打开分叉出的新会话，把该用户消息文字放进草稿供修改（不自动发送）。
+     - 「撤回此处及之后轮次」（次级、destructive 确认）：弹确认框写明「将移除这一轮及其之后的 N 轮对话（服务端直接删除，不可在 App 内恢复）」→ 确认后调 `:undo`（带 `turn_id`，需要时可传主 agent id 或 nil）→ 成功后刷新 turns（注意 `turns.removed` WS 帧，`KimiFrameRouter`/`RemoteEvent` 是否已支持移除事件？**先检查 `RemoteEvent` 与 `KimiFrameRouter` 对 `turns.removed` 的处理**，若未处理需补 `messagesReplaced` 或重拉 `messages` 兜底——对 Kimi 直接重拉当前页 `messagesPage` 最稳妥）→ 把被撤回首条消息文字追加进草稿。因为服务端没有恢复接口，**不显示假的「撤销恢复」按钮**。
+  4. 会话 `...` 菜单「压缩上下文」：OC 与 Kimi 都显示（调各自 `compact`）。
+- **测试与验收**：OC 测试 `stage → clear` 与 `stage → send` 两路径；Kimi 测试 `fork(turnIndex)` body 正确、`:undo` 收到精确 `turn_id` 且失败后草稿不丢、移除后触发消息重拉；映射单测确认 `KimiMapping` 输出 `RemoteMessage.turnID` 等于 `turn_id`。
 
-### 需求 8：长内容防爆与 Markdown 细节收口（本地 + 远程共享）
+### 需求 8：长内容防爆与 Markdown 细节收口（本地 + OC + Kimi 共享）
 
-- **上游对照**：上游合并了 inline runs 线性化（Android #283），并给各处设上限：展开的用户气泡最多排版 50,000 字符（#170）、折叠态 10,000（#466）、单段未换行 16 KiB（#314）、超过 200 个样式 run 后按纯文本显示（#487）。另有两条很直观的细节：
-  - `- [~]` 渲染为「进行中」复选框，复制/引用还原为 `- [~]`（11-28）。
-  - `text` / `plaintext` / `markdown` 或无语言围栏**不做语法高亮**，避免普通英文单词和撇号被染色（12-20 PR #361）。
-- **Feral 现状**：
-  - 远程用户气泡 `Text(message.text)` 无折叠无上限（`RemoteTranscriptView.swift:186-192`）；本地用户气泡 `ChatTranscript.swift` 同样直接全文渲染。
-  - 展开工具 `toolRow` 的 output 无长度/高度限制（`RemoteTranscriptView.swift:458-479`），只在 `RemoteActivitySheet` 里看，超长输出会卡布局。
-  - `CodeBlockCard` 把 `language ?? "plaintext"` 交给 `CodeHighlightCache`（`Feral/Core/Support/CodeHighlightCache.swift:61`），高于 8,000 字符已跳过高亮（这点已具备）；需核实 Highlightr 的 `plaintext` 语言是否真的原样返回，以及 `text` / `markdown` 围栏是否被当成语言染色。
+- **上游对照**：展开用户气泡最多排版 50,000 字符（#170）、折叠 10,000（#466）、单段未换行 16 KiB（#314）、超 200 样式 run 后纯文本（#487）；`- [~]` 进行中任务框且复制/引用还原（11-28）；无语言/`text`/`plaintext`/`markdown` 代码围栏不做语法高亮（12-20 PR #361）。
+- **Feral 现状**：远程用户气泡 `Text(message.text)` 无折叠（`RemoteTranscriptView.swift:186-192`），本地 `ChatTranscript` 用户气泡同样全文展开（两端视图不同，需共用折叠逻辑或组件）；展开工具 output 无截断（`RemoteTranscriptView.swift:458-479`）；`CodeBlockCard` 把 `language ?? "plaintext"` 交给 `CodeHighlightCache`（`CodeHighlightCache.swift:61`），需确认无语言与 `text`/`markdown` 不被 Highlightr 染色（8k 上限已有）。
 - **实现方案**：
-  1. 折叠与截断：用户气泡超过阈值（默认折叠超过 12 行或 2,000 字符，展开态软上限 50,000 字符超出截断并提供「查看完整文本」全屏页）默认折叠显示「展开全文」；工具 output 展开默认只排前 50,000 字符并提示「已截断，点查看全部」，全屏查看页用只读 `UITextView`（或分页 Text）承载超大字符串。
-  2. `- [~]` 支持：放在 Markdown 预处理层（与 `MarkdownImagePreprocessor` 同层），匹配行首任务标记 `- [~]` 转成 MarkdownUI 支持的自定义呈现（或先转成带符号前缀的列表项 + 自定义主题样式，选改动最小的方式）；提供纯函数测试确保普通代码块里的 `- [~]` 不被误替换（只在围栏外替换！）。复制整条消息用原文，天然保留 `- [~]`。
-  3. 纯文本围栏：在代码块入口处（`CodeBlockCard` 或 MarkdownUI code block 配置）对 `nil`、空串、`text`、`plaintext`、`plain`、`markdown`（markdown 源码块通常也不该当代码染）直接走无高亮的等宽文本视图，不进 Highlightr；其他语言保持现状（流式期间不高亮、落库后高亮、8k 上限、64 条 LRU 缓存均不变）。
-- **测试与验收**：预处理与纯文本语言判断抽纯函数做单测；用 100KB 用户消息和 200KB 工具输出验证滚动流畅不卡死。
+  1. 抽共享小组件 `CollapsibleUserBubble`（或通用 `CappedTextBlock`）供本地 `ChatTranscript` 与远程 `RemoteTranscriptView` 的用户气泡同时使用：超 12 行或 2,000 字默认折叠显示「展开全文」，展开超 50,000 字截断并提供「全屏查看」只读 `UITextView` 页。工具 output 展开同样用 `CappedTextBlock` 限前 50,000 字符（Kimi 工具 output 也走同一 `toolRow` 组件，自动覆盖）。
+  2. `- [~]` 预处理：在与 `MarkdownImagePreprocessor` 同层的纯函数里处理，**跳过代码围栏内部**（避免把 shell 代码里的 `- [~]` 改掉）；渲染成 accent 色进行中标记；整条复制用原始字符串自然保留 `- [~]`（若将来做富文本复制需单独序列化，本期保持复制原文 Markdown）。
+  3. 纯文本围栏：语言为 `nil`、空、`text`、`plaintext`、`plain`、`markdown`（或 `md`）时直接走无高亮等宽文本，不进 Highlightr；其余语言保持现有流式不高亮、落库高亮、8k 上限和 LRU 缓存不变。
+- **测试与验收**：预处理纯函数单测（围栏内 `- [~]` 不动、正文 `- [~]` 生效、正文 `text` 围栏不染色）；100KB 用户气泡和 200KB 工具输出滚动流畅。
 
-### 需求 9：统一图片查看器 + 圈点标注（Draw on Image）+ 引用回复（Quote）
+### 需求 9：统一图片查看器 + 圈点标注 + 引用回复（本地 + OC + Kimi）
 
-- **现状差距**：
-  - 本地 `ChatTranscript` 的图片只能内联显示不能点开（`ChatTranscript.swift:136` 附近）；Markdown 网络图片点卡片加载后也不能放大。
-  - 远程 `RemoteImagePreview`（`RemoteTranscriptView.swift:511-539`）是一张固定 `scaledToFit` 图片加关闭按钮，不能捏合缩放、双击放大、左右翻页。
-  - 附件编辑只有 Mantis 裁剪/旋转（`ImageAttachmentEditorFlowView`），不能圈画；Mantis 裁剪和画标注是两个动作，上游是「全屏看图 → Draw on Image → 画圈 → Add to Prompt（原图不变，标注副本进草稿，不自动发送）」（11-13）。
-  - 没有 Quote：本地/远程都没有把选中或某段回复以 blockquote 插入草稿的功能（只有整条复制 `MessageCopyButton`）。
+- **现状差距**：本地图片不能点开全屏（`ChatTranscript`）；远程 `RemoteImagePreview`（`RemoteTranscriptView.swift:511-539`）不支持缩放与左右翻页（Kimi 历史图片经 `RemoteImageRef` 懒加载拿到字节后也应进同一个查看器）；附件编辑只有 Mantis 裁剪（`ImageAttachmentEditorFlowView`）不能画圈；无 Quote。
 - **实现方案**：
-  1. `ImageViewerSheet`（放 `Feral/Core/Support/` 或 `Feral/Features/Chat/`，本地远程共用）：
-     - 接收 `[UIImage]`（或可懒加载的 provider）+ 初始 index；用 `TabView(.page)` 左右翻页（外层套缩放容器，缩放非 1x 时禁用翻页滑动冲突，注意手势协调）。
-     - 缩放：双击 1x↔2x 切换 + 捏合 `MagnifyGesture`（缩放范围 1x–4x）+ 拖动平移，下拉关闭手势在缩放为 1x 时生效。用 UIKit `UIScrollView` 包装（`UIScrollView` 自带 `viewForZooming`、双击、边界回弹最稳，比纯 SwiftUI 手写手势少踩坑）包装成 `UIViewRepresentable`，内部继承/组合 UIImageView。
-     - 底部操作：分享/保存到相册（`UIImageWriteToSavedPhotosAlbum`）、以及「标注」入口（若当前图来自附件或允许标注）。
-  2. 标注：用 `PencilKit` 的 `PKCanvasView`（`UIViewRepresentable` 薄包装，≤100 行）叠在图片上，系统自带画笔/橡皮/颜色选择与撤销重做，不手写绘图引擎；保存时 `drawing.image(from:scale:)` 或绘制到原图 canvas 生成**新** `UIImage` 导出压缩，原图字节不动；返回结果接入现有 `PendingAttachment.image` / `pendingImages` 附件流（遵守现有最多 4 张图限制 `ImageLoader.maxImages`）。
-  3. Quote：
-     - 每条助手回复/用户消息长按菜单加「引用本条」（最稳，不依赖跨 MarkdownUI 块选择）。同时保留 `.textSelection(.enabled)` 系统选择，若系统菜单能接 `UIEditMenuInteraction` 自定义「引用」动作可二期再加，本期先做消息级引用。
-     - 生成 Markdown 引用：逐行前缀 `> `，空行保留为 `>`，追加到草稿末尾（草稿非空先补换行，不覆盖草稿，不自动发送）。
-- **测试与验收**：标注合成图像尺寸/非空与「原图 Data 不变」单测；Quote 格式化纯函数单测（多段/代码/列表行加 `> `）；模拟器验证缩放与翻页手势不打架。
+  1. `ImageViewerSheet`（共享）：接收 `[ImageViewerItem]`（可直接持 `UIImage` 或异步加载闭包，兼容 Kimi `session_media` 懒加载）+ 初始 index。用 `UIViewRepresentable` 包 `UIScrollView`（原生 pinch/double-tap/pan 最稳）承载 `UIImageView`，外层 `TabView(.page)` 或自定义横向容器翻页（缩放 >1x 时禁用横向翻页手势），支持下拉关闭（仅 1x 时）、保存相册、分享。本地 `ChatTranscript` 图片、远程 `message.images`、Markdown 已加载内联图片都接它。
+  2. 标注：用 `PencilKit` `PKCanvasView`（`UIViewRepresentable` ≤100 行）叠图，系统画笔/撤销重做；保存时把 drawing 合成到原图像素尺寸画布导出**新** `UIImage`（原图 Data 不变），经压缩后走现有附件添加流程（不自动发送），遵守 `ImageLoader.maxImages` 上限。
+  3. Quote：本地 `ChatTranscript` 与远程 `RemoteTranscriptView` 的用户/助手消息长按菜单统一加「引用」（消息级引用稳定，不依赖跨 MarkdownUI 块选择）：逐行加 `> ` 生成 blockquote，追加到草稿末尾（已有草稿先补换行，不覆盖不发送）。
+- **测试与验收**：标注导出图像非空且原图字节未变单测；Quote 格式化纯函数单测；模拟器验证缩放与翻页手势协调、Kimi 懒加载大图点开有占位加载态。
 
-### 需求 10：输入时内联 `@` / `/` 自动补全（含文件夹）
+### 需求 10：输入时内联 `@` / `/` 自动补全（OC 与 Kimi 双端完整做）
 
-- **现状差距**：目前只有 `+` 菜单里的「提及文件」（`ChatComposer.swift:420` 附近，顶层目录前 30 个非目录项）和 `RemoteFileTreeView` 手动选择；输入 `@` 不弹内联候选，目录被过滤掉了。OpenCode 的 `RemoteClient` 已实现 `/api/fs/find`（`supportsFileFind = true`），Kimi 默认 `supportsFileFind = false`。
+- **现状差距**：只有 `+` 菜单里「提及文件」顶层前 30 个非目录项；输入 `@` 无内联候选。Kimi `commands` 返回 `[]`（斜杠菜单对 Kimi 隐藏），但 KAP 有 `fs:search` 和 `/skills`：
+  - OC 文件/目录：`RemoteClient` 已支持 `/api/fs/find`（`supportsFileFind = true`），需确认 store 层 `findFiles` 是否写死了 `query: ""` 并改成透传搜索词；OC 命令走已有 `store.commands`（`/api/command`）。
+  - Kimi 文件/目录：新增 `KimiClient` 方法调 `POST /api/v1/workspace/fs:search`，body `{workspace: <解析出的 workspace root>, query, limit: 50, follow_gitignore: true, exclude_globs: [".git", ".git/**"]}`，返回 `items` 含 `kind`（directory/file，命中目录也返回——正好实现上游 Android #200「@ 建议文件夹」），结果按现有 `KimiClient.listDirectory` 同样的规则把相对 `path` 归一成绝对路径（先读 `fs:search` 返回 `path` 是 workspace 相对还是绝对，写纯函数处理两种输入并单测）。门控：`meta.capabilities.fs_query`（schema 中必需 true，老版本若 404 则降级为仅当前目录列表过滤）。`workspace` 参数解析沿用现有 `listDirectory` 的 root/最长前缀 owning workspace 规则。
+  - Kimi `/` 补全（对应上游 slash 菜单）：拉 `GET /api/v1/sessions/{id}/skills`（新会话或已有 sessionID 时），把每个 skill 映射成候选（名称 + 描述）。选中后的行为要区分「补全文本」与「执行技能」：点击候选只把技能引用写进输入框（例如 `/<skill-name> ` 文本——**需先实测 Kimi Code prompt 文本是否原生解析 `/skill` 触发**，若不解析则改为在该技能候选行右侧放一个明确的「激活」小按钮，点击才调 `POST .../skills/{name}:activate`，或者选中后在草稿上方出现一个可点的「技能：xxx（点此激活）」chip）。**原则：补全选中本身绝不偷偷发送 prompt，明确点「激活」才走 `:activate`。**
+- **通用实现**：
+  1. 纯函数 `ComposerMentionParser`（≤200 行）：输入 `text` 与 `selection`（UTF-16 `NSRange`），返回 `Trigger`（kind：file / command，query，replaceRange）。`@` 在光标前非空白片段触发；`/` 只在「整个草稿以 `/` 开头且尚未输入空格」时触发命令补全（避免把文件路径 `/usr/...` 误判成命令）。光标移出 token 返回 nil。
+  2. 数据层防抖 150ms（新输入取消旧 `Task`），键盘上方弹候选列表，文件和目录用不同 SF Symbol（`folder` vs `doc`），命令/技能显示描述。
+  3. 选中替换 `replaceRange` 为 `@相对路径 `（目录同样带尾空格）并保持 `UITextView` 光标在其后、键盘不收起；两端选中文件 token 后，最终发送时除了文本里的 `@path` 引用外，还要走需求 18 的正式 `files` content 块（Kimi）/ OC 文件引用编码，不能只在文本里拼 `Attached file:` 字符串了事。
+- **测试与验收**：解析器单测覆盖中文、emoji 代理对 `NSRange`、光标在中间、`@a/b` 路径、非行首 `/` 不触发；Kimi `fs:search` mock `URLSession` 断言 body 带 `follow_gitignore: true` 与正确 `workspace`、结果含目录；skills 候选不自动发送、点「激活」才请求 `:activate`。
+
+### 需求 11：后台工作统一胶囊 + Code Mode 行（OC 轮询；Kimi 用 WS 实时缓存）
+
+- **现状差距**：`RemoteShellsView`（`RemoteFilesView.swift:4-104`）藏在「电脑控制」里且不轮询；subagent 胶囊 `RemoteSubagentBarView` 独立。但 Kimi 的 `runningShells` / `shellOutput` / `stopShell` / `runningJobs` / `cancelJob`（`KimiClient+Files.swift`）**已经全部接到 `KimiLive` 的 WS `task.list` / `task.output` / `task.stop` 实时缓存上**——Kimi 的任务状态是 WebSocket 实时推送的，根本不需要轮询！`RemoteAPI` 接口两端签名一致，统一胶囊可以直接调这些接口。
 - **实现方案**：
-  1. 纯函数解析器 `ComposerMentionParser`（新文件 ≤200 行，纯函数零 UI 依赖）：
-     - 输入 `text` + `selection`（NSRange），只看光标前、且从光标往前回溯到行首/空白分隔符的片段。
-     - 匹配 `@query`（`query` 不含空白；排除 `@@` 等）或**行首** `/query`（斜杠只在行首或空白后触发，避免把路径 `/usr/bin` 中间段误判成命令，规则定死：仅整个输入以 `/` 开头且未含空格时触发命令补全，最简单可靠）。
-     - 输出 `Trigger`（kind：file / command，query：String，replaceRange：NSRange）；光标移出 token 立即返回 nil。写足单测（中英文、空格、光标在中间、emoji 代理对范围计算——`NSRange` 用 UTF-16 长度，UITextView 天然兼容）。
-  2. 候选数据：
-     - 文件/文件夹：`store` 侧加防抖（150ms）查询，OpenCode 走 `findFiles`（确认 `RemoteMonitorStore` 现有 `findFiles` 是否硬编码 `query: ""`，若是改为透传 query 参数）返回文件 + 目录两类行，复用 `RemoteGitignore` 过滤；Kimi 无 find 能力时退化为对最近目录 `listDirectory` 结果的内存过滤，标注只支持当前层。
-     - 命令：用 `store.commands`（OpenCode `/api/command` 已加载）按名称/描述过滤，显示名称 + 一行描述；选中插入 `/name ` 留在草稿不发送。
-  3. 插入与焦点：选中候选替换 `replaceRange` 为 `@相对路径 `（文件夹也带尾部空格），通过 `UITextView` 的 `selectedTextRange` 保持光标在插入内容之后，键盘不收起（参考上游「键盘不掉下来」细节）。
-- **测试与验收**：解析器单测覆盖特殊光标位置；Fake API 断言输入 `@foo` 调了 `/api/fs/find`（OpenCode）且候选含目录；选中插入后光标位置正确。
+  1. 合并胶囊：composer 上方把子代理胶囊与 Shell/Job 合并成一个「后台工作」胶囊：
+     - OC：计数 = 活跃/等待子代理（`RemoteSubagentPresenter`）+ 运行中 shells + 运行中 jobs。子代理计数显示与刷新沿用现有（OC shells/jobs 在胶囊可见且会话打开时低频轮询，比如 5s，点开后 sheet 打开期间 2–3s 轮询；无活跃 shell/job 时可只维持已有 subagent 刷新机制，不额外空跑网络）。
+     - Kimi：计数 = 运行中 shells（`KimiLive` task kind `shell` & running）+ 运行中后台 jobs（其余 kind）；**不显示子会话下钻入口**（遵守 backlog），数据来源走 WS 实时缓存——由于 `KimiLive` 收到 `task` 帧会更新内部状态，胶囊/sheet 需要能被通知刷新：把 `KimiLive` 的 task 版本号或 `RemoteEvent` 已有的 `.tasks`/`.context` 更新接入 store 的 `@Published` 触发重算（`RemoteEvent` 已有 tasks 事件处理链路，复用之），无需定时器轮询。
+  2. 统一 sheet：三段（子代理仅 OC / Shell / 后台任务）。Shell 行显示命令、运行状态、输出摘要（无输出且运行中显示「等待输出…」，上游 Android #238），点击看输出（OC 拉 `/output` 并在 sheet 打开时随轮询刷新；Kimi 直接读 `shellOutput` 的 WS 缓冲），提供停止按钮；Job 行显示 kind/status 和取消按钮。关闭 sheet 或切后台立即停掉 OC 轮询 `Task`。
+  3. Code Mode `execute` 行：`RemoteActivitySummary.kind`（`RemoteModels.swift:703` 附近）给 `execute` 增加专属 kind；先用只读方式查上游 `opencode-mobile` 中 execute 行解析代码确认内层调用字段结构，再写纯函数解析器输出 `[ScriptCallSummary]`（内部工具名、命令/文件摘要、重复合并 `×N`、失败标红）。OC 完整支持；Kimi 若工具调用本身有内嵌脚本/多调用字段（KAP `tool_call` 的 `input`/`display`/`fields`）则按同规则解析，结构不符时安全回退普通工具行，不硬解析失败。
+- **测试与验收**：execute 解析纯函数单测（合并计数、失败标红、缺字段回退）；OC sheet 关闭后轮询计数不再增长；Kimi 侧 Fake `KimiLive`/帧回放触发 task 更新后胶囊计数即时变化且未启动定时器轮询。
 
-### 需求 11：后台工作统一胶囊（Subagent + Shell + Job）与 Code Mode 行
+### 需求 12：Session Media 会话媒体聚合 + OG 链接预览（两端通用）
 
-- **现状差距**：
-  - `RemoteSubagentBarView` 只聚合子代理；shells 和 jobs 在 `RemoteShellsView`（`Feral/Features/Remote/RemoteFilesView.swift:4-104`），入口藏在「电脑控制 → Shell 面板」，只 `.task` 加载一次 + 手动下拉刷新，开着的时候新输出不会自己刷新。
-  - `RemoteActivitySummary.kind`（`RemoteModels.swift:703-718`）不认识 `execute` 工具，归入 `.other` 只统计成「N 个工具」。上游 PR #185（open Code Mode scripts into the calls they made）和 12-13 `Clearer Script Rows` 专门展示了脚本内部调了什么命令、读/写了什么文件，重复调用合并计数、失败标红。
+- **现状差距**：`RemoteTurnDocumentsView` 只展示最新一轮变更文件卡，且 Kimi 因无 `/diff` 缓存只能依赖工具 `changedFiles`；链接卡只显示首个 URL 的 host（`RemoteTranscriptView.swift:280-299`）。上游 Session Media（11-17）聚合全会话图片/视频/文件/链接。
 - **实现方案**：
-  1. 合并入口胶囊：在 composer 上方把现有 subagent 胶囊扩展为「后台工作」胶囊（显示子代理 + 运行中 shell + 运行中 job 的总数和分项小图标；没有活跃项时不显示，和现状一致）。点击打开统一 sheet：
-     - 分三区或分段控件：子代理（复用现有卡片与 `RemoteSubagentSheet` 下钻）、Shell（命令、运行状态、最近输出摘要、停止按钮）、后台任务（job kind/status + 取消按钮）。
-     - 轮询生命周期：sheet 打开且 scene active 时用 `.task` 循环每 3s 拉取运行中 shells/jobs 与 active sessions，离开/关闭 sheet 自动 cancel（严禁在后台空转轮询）。Kimi 侧复用现有 `shell`/`job` API 映射结果（若无对应接口则只显示已有的子代理/活动项）。
-     - 无输出 shell：最近输出为空且仍在运行时，行内显示「等待输出…」（上游 Android #238 的小细节）。
-  2. `execute` 脚本行：
-     - 先核对 OpenCode V2 SSE/消息里 `execute` 工具的 `input` / `output` / metadata 结构（可直接查 `opencode/opencode-mobile/ios` 中 execute 行渲染代码，确认内层调用列表字段名，不在 Feral 里瞎猜 schema）。
-     - 解析器做成独立纯函数（输入 `RemoteTool` 字典/JSON，输出 `[ScriptCallSummary]`：工具名、目标摘要如命令/文件路径、计数、是否失败），容错字段缺失回退 `.other`。
-     - 折叠行标题显示「脚本 · 调用 N 个工具」（或上游同款「Used N」中文风格），展开按内部调用逐行列出，同名连续调用合并 `×N`，失败项标红。
-- **测试与验收**：execute 解析纯函数单测（正常、嵌套缺失字段、重复合并、失败标红）；sheet 关闭后 Fake API 计数确认轮询停止。
+  1. Session Media 客户端聚合（两端通用，无需 OC 专属新接口）：
+     - 数据源：当前会话已加载 `messages`（两端用户图片附件——Kimi 的 `RemoteImageRef` 懒加载缩略图也可入网格；两端文本中的图片/文件链接与 URL）+ OC 的 diff `changedFiles` + **Kimi 的 `GET .../file-history/changes`（和 `/content` 读快照）**（在 `KimiClient` 新增只读方法，门控 404 降级为仅用工具 `changedFiles`）。
+     - 聚合纯函数去重（同一文件路径或规范化 URL 只保留最新一张卡），分为「媒体（图片/视频）」「文件」「链接」三个分段。入口放会话 `...` 菜单「媒体与文件」。
+     - 图片点开复用需求 9 的 `ImageViewerSheet` 左右滑；文件复用 `PreviewTempStore` + QuickLook/文本预览；链接复用需求 12.2 的预览卡；未加载更早历史时提供「加载更早消息补全」手动按钮（走 `messagesPage` 分页）。
+  2. OG 链接预览（两端助手回复都可用，本地聊天同样受益）：
+     - 新建 `LinkPreviewFetcher`（actor + 内存/磁盘缓存），**安全校验必做**：仅 `http`/`https`；拦截 `localhost`、`.local`、环回 `127/8` 与 `::1`、私网 `10/8`、`172.16/12`、`192.168/16`、`fc00::/7`、链路本地 `169.254/16` —— **私网/内网链接不自动抓取**（仍显示可点击 host 卡，避免探测内网服务和隐私泄露）；重定向最多 3 次且每次跳转后重新校验目标 IP/域名（防公网 302 跳内网 SSRF）。
+     - 限制：超时 5s、最多读前 512KB 响应体、只解析 `<head>` meta（`og:title`/`og:description`/`og:site_name`/`og:image`/`title`/favicon，不引新依赖），对 X/Twitter 链接合并 `x.com`/`twitter.com` 别名并剥离 `s`/`t` 参数去重（上游 12-18）。
+     - 只在流式结束后对每条回复前 3 个外链异步抓取，失败静默回退现有 host 卡；缩略图遵循现有 `TapToLoadImageProvider` 点击加载思路或受控缓存加载。
+- **测试与验收**：聚合去重单测（含 Kimi `file-history` DTO 映射与 404 降级）；OG 校验单测覆盖私网/环回/302 跳内网（断言未发起底层请求）、meta 属性乱序/单双引号/entity 解析；模拟器验证两端会话媒体页都能打开查看。
 
-### 需求 12：Session Media 会话媒体聚合 + OG 链接预览（带安全边界）
+### 需求 18（P1，Kimi 专项）：原生文件/视频上传与 `file_id`/`path` content 块补齐
 
-- **现状差距**：
-  - 上游 `Session Media`（11-17）把会话分享过的图片、视频、语音、文件、链接聚合到一个地方（按月/列表，全屏滑动）。Feral 的 `RemoteTurnDocumentsView` 只展示**最新一轮已完成 turn** 的变更文件卡（`RemoteTurnDocuments.swift` 过滤 changedFiles + 最新 diff），不是全session媒体库。
-  - 链接卡片：只取回复里第一个 URL（`LinkDetector.firstURL`）显示静态链接图标 + host + 原始 URL（`RemoteTranscriptView.swift:280-299`），没有标题/缩略图，多个链接只显示第一个。
+> 编号定为 18 是为了不打乱前面 1–17 的引用，但优先级属于 **P1**，排在 P1 小节末尾。
+
+- **为什么必须做**：目前 Kimi 远程 composer 有两个比 OpenCode 差的硬伤——
+  1. `supportsFileUpload`（`RemoteMonitorStore.swift:802` 附近）要求 `serverInfo.paths.tmp` 非空，Kimi 的 `info` 没有 `paths`，所以「上传文件」按钮对 Kimi 根本不显示。
+  2. 即使通过「选择服务端文件」选出了 `RemoteFileReference` 放进 `files` 参数，`KimiClient.prompt`（`KimiClient+Prompts.swift`）的 body 也只拼了 `text` 和 `images`，**`files` 参数完全没进 content**，Kimi 模型收到的只有文本和 `Attached file:` 之类字样（若上游 store 拼了的话）而读不到结构化文件附件。
+  - 实际上 KAP 原生支持上传和 `file` / `video` 块（见 0.2.1 核准表），补上后 Kimi 在文件附件能力上不再残缺。
 - **实现方案**：
-  1. Session Media 第一版纯客户端聚合（不依赖新的后端 media 接口）：
-     - 数据源：当前会话已加载的 `messages`（用户图片附件、Markdown 中的图片/文件链接、链接 URL）+ 已拉取的各轮 diff/changedFiles（复用 `loadTurnDiff` 结果缓存）+ `RemoteTurnDocuments` 的路径提取规则。
-     - 模型：`SessionMediaItem`（kind：image / file / link，id 去重 key 用 URL 或路径+消息 ID，title，createdAt，预览缩略数据），抽纯函数聚合 + 去重（同一文件多次提及只保留一张卡，上游 #453 也是这个细节）。
-     - UI：会话 `...` 菜单加「媒体与文件」，打开分页 Tab（媒体网格 / 文件列表 / 链接列表），图片点进需求 9 的 `ImageViewerSheet` 左右滑，文件走现有 QuickLook/文本预览（`PreviewTempStore`）。
-     - 历史分页提示：未加载更早消息时提供「加载更早内容以补全」按钮（复用 `messagesPage` 游标分页），不偷偷一次性拉爆整段历史。
-  2. OG 链接预览（受控、安全优先）：
-     - 新建 `LinkPreviewFetcher`（actor，内存 NSCache + 磁盘缓存，key 为规范化 URL）：
-       - **入界与安全校验（必须做）**：只接受 `http` / `https`；解析主机后拦截 localhost、`.local`、`.internal`、环回 `127.0.0.0/8` / `::1`、私网 `10/8`、`172.16/12`、`192.168/16`、`fc00::/7`、链路本地 `169.254/16` —— 防 SSRF 把内网路由器/电脑服务网页抓回来渲染，也避免外发请求打到敏感内网（即使请求发自手机本机，图片卡片内容也可能误导用户）。**注意**：OpenCode 会话里用户本来就可能想预览局域网服务链接——所以对私网地址采取「不自动抓取，仍显示可点击的 host 卡」的折中策略，并在代码注释写明理由。
-       - 请求限制：`URLSession` 超时 5s、最大响应体读取限制（流式读取前 512KB 即可解析 `<head>`，不下载几十 MB 整页）、重定向最多 3 次且每次重定向后重新过 SSRF 检查（防公网 URL 302 跳到 127.0.0.1）。
-       - HTML 解析只提取 `<meta property="og:title" ...>`、`og:description`、`og:site_name`、`og:image`、`<title>` 与 favicon（手写轻量属性扫描器即可，不引入新 HTML parser 依赖；实体转义处理常见 `&amp;` 等）。
-       - 只对**流式已结束**的消息抓取，同一回复最多自动抓取前 3 个外链（避免一屏发 50 个请求），图片缩略图走已有 `TapToLoadImageProvider` 或点击加载策略，失败静默回退现有 host 卡。对 X/Twitter 链接去重规范化（上游 12-18 `Share Link Dedupe` 提到合并 `x.com`/`twitter.com` host 别名、剥离 `s`/`t` 参数）可顺手在链接去重函数里做。
-- **测试与验收**：聚合去重纯函数单测；OG URL 安全校验单测覆盖私网/环回/重定向跳内网（用注入的 URLProtocol/Fake session 测试不发起连接）；HTML meta 解析单测（属性顺序颠倒、单双引号、HTML entity）。
+  1. `KimiClient.info` 解码并缓存 `meta.capabilities`（新建小 DTO `KimiCapabilities: Decodable`），`supportsFileUpload` 改为优先看 `capabilities.file_upload`（而非 `paths.tmp`）；OC 保持原有 `paths.tmp` 上传逻辑不变。
+  2. 上传接口与数据模型设计（注意不能直接照搬 OC 的 `uploadFile` 语义）：
+     - 现有 `RemoteAPI.uploadFile(server:directory:sourceURL:name:tmp:progress:)`（`RemoteClient.swift:36`）返回的是 OC 服务端 tmp 目录下的路径字符串，被 `RemoteSessionView.swift:818` 写入 `RemoteFileReference.path`；而 `RemoteFileReference`（`RemoteModels.swift:218-223`）只有 `name` / `mime` / `path` 三个字段，装不下 `file_id`。
+     - 给 `RemoteFileReference` 新增 **`var fileID: String?`**（必须声明为 Optional，利用 Swift 合成 Codable 的 `decodeIfPresent` 保证旧 `RemoteCache` 持久化 JSON 无此字段时仍能解码；不要给非 Optional 字段加默认值导致旧缓存解码失败）。`id` 计算属性改为 `fileID ?? path` 避免上传文件间重名冲突。
+     - 上传方法不在 OC 旧签名上硬挤 `file_id` 返回值：在 `RemoteAPI` 扩展新增 Kimi 上传方法（默认抛不支持），如 `uploadPromptAttachment(server:sourceURL:name:mime:) async throws -> String`（返回 `file_id`），`KimiClient` 实现 `POST /api/v1/files`（`multipart/form-data` 字段名 `file`，带 `filename` 与正确 MIME `Content-Type`），按 OpenAPI 上传响应 schema 解析 `id`（实施时先核对字段名是 `id` 还是 `file_id`）。`RemoteMonitorStore.uploadFile` 在 Kimi 分支调用它并构造 `RemoteFileReference(name: 原文件名, mime: ..., path: 原文件名或展示路径, fileID: 返回的id)`（此时 `path` 仅作展示与兜底文本，不再冒充服务端 tmp 路径），同时 `RemoteSessionView` 的附件添加分支按 `serverInfo.product` 或 `supportsFileUpload` 走对应路径。
+  3. `KimiClient.prompt` 构造 `content` 时补齐非文本块（每类块拆纯函数 builder，控制函数行数与分支数）：
+     - `images`：保留现有 base64 内联（简单可靠），大图后续可选改用上传后的 `image` + `{kind:"file", file_id}`。
+     - `files: [RemoteFileReference]` 按 `fileID` 与来源分两类：
+       - **`file.fileID != nil`（手机端已上传到 KAP `/files` 的文件）**：编码 `{"type":"file", "file_id": fileID, "name": file.name, "media_type": file.mime}`；若 `file.mime.hasPrefix("video/")` 且模型支持视频则改编码 `{"type":"video", "source":{"kind":"file","file_id": fileID}, "name": file.name}`。
+       - **`file.fileID == nil`（来自 `RemoteFileTreeView` 选择的电脑本地文件）**：`fileContentSchema` 原生支持 `path`！`RemoteFileEntry.path` 在 `KimiClient.listDirectory` 里已统一拼成绝对路径，直接编码 `{"type":"file", "path": file.path, "name": file.name, "media_type": file.mime}`，**不用把电脑上的文件重新上传一遍**。注意 `file_id` 与 `path` 二选一不能同时发（schema `superRefine` 会报 `40001`）。
+     - 文本处理：Kimi 分支不要再用 `RemoteFileReference.modelText` 把 `Attached file: ...` 路径行重复拼进 `text`（结构化 `file` content 块已带 `name`/`path`，拼两遍会让模型看到重复文件引用）。OC 分支保持现有 `modelText` + `metadata.attachments` 不动。
+  4. **临时文件与清理**：上传成功的临时本地文件在 prompt POST 成功（或确认幂等重放成功）后删除；若失败进 outbox 则保留本地字节/缓存文件直到过期（复用现有 outbox 清理思路）；KAP 提供 `DELETE /api/v1/files/{file_id}`，若上传成功但后续放弃发送可在合适时机清理（非必须，服务端有过期 `41003 FILE_EXPIRED` 机制）。
+  5. 错误处理：413 / `41301 FILE_TOO_LARGE` 提示「文件过大，Kimi 不支持上传」；404/405 或 `file_upload` 缺失表示当前 relay/版本不支持上传，隐藏上传按钮并优雅降级为服务端 `path` 引用；`41003 FILE_EXPIRED`（服务端 file_id 过期）在 outbox 重试时用保留的本地文件重新上传一次再发（重新上传产物幂等绑定原 messageID）。
+- **测试与验收**：mock `URLSession` 捕获请求体，断言 multipart 字段名为 `file`、上传返回 `file_id` 后 `content` 含 `{"type":"file","file_id":...}` 或 `video` 块；服务端路径文件不触发 `/files` 上传而是直接编码 `path` 块；`supportsFileUpload` 在 `file_upload=true` 时显示按钮；OC 原有 `files` 上传与编码测试不回归。
 
 ---
 
-## 4. P2：体验增强与后续批次（按需挑选）
+## 4. P2：体验增强与后续批次（双端按需挑选）
 
-### 需求 13：模型选择器升级
-- **上游参考**：New Model Picker（10-12 / 11-07，行内直接改 thinking level、Favorites 收藏滑动置顶、搜索框在底部、输入模型名后空格直接跟 level 过滤）；默认模型策略两次修正（11-08 用默认模型 + 上次思考等级，11-20 未设默认时用上次手选模型而非最新模型）。
-- **Feral 现状**：`ModelPickerPanel`（`Feral/Core/Composer/ModelPickerPanel.swift`）底部只有一行 `Picker(.menu)` 给当前选中模型切 effort（`204-224` 行）；无收藏；远程只有 `feral.remote.lastModel.<serverID>` 上次模型记忆（`RemoteMonitorStore.swift:666`），没有独立「默认模型」设置；运行中禁止切模型（`RemoteSessionView.swift:424-448`）。
+### 需求 13：模型选择器升级（OC + Kimi + 本地）
+- **上游参考**：New Model Picker（11-07，行内直接切 thinking level、Favorites 收藏置顶、底部搜索）；默认/上次模型两次修正（11-08 默认模型 + 上次思考等级，11-20 未设默认时用上次手选模型）。
+- **Feral 现状**：`ModelPickerPanel` 只有底部一行 `Picker(.menu)` 给当前选中模型切 effort；无收藏；远程只有 `feral.remote.lastModel.<serverID>`。Kimi `switchModel` 写死只发 `agent_config.model`（注释称无思考档），但 KAP schema 中 `/models` 有 **`support_efforts`** 且 `agent_config` 支持 **`thinking`**（还有 `permission_mode` 等），并带 `profile_revision` 防 WS/HTTP 乱序覆盖。
 - **实现要点**：
-  - `ModelPickerOption` 或包装层加收藏状态，按 `serverID + providerID/modelID` 存 `UserDefaults`（Codable 数组/集合），列表排序「收藏 > 最近使用 > 其余」，行滑动或长按切换收藏（注意与点按选择手势不冲突）。
-  - 每行 `trailing` 放紧凑 level 菜单（仅该模型有 variants 时显示），点 level 直接选该模型 + 该 level 一并关闭面板，不再先点模型再去底部改。
-  - 设置 › 会话/模型增加可选「默认模型」（不选则沿用现有 `lastModel` 行为，保证老用户无感）。
+  - 收藏模型按 `serverID + modelID` 存 `UserDefaults`，列表排序「收藏 > 最近使用 > 其余」，滑动或长按切收藏；每行 `trailing` 放紧凑 level 菜单，点 level 直接选「该模型 + 该 level」关闭面板。
+  - **Kimi thinking 支持**：`KimiMapping.model` 映射 `support_efforts` 到 `RemoteModelInfo.variants`（先核对字段实际返回），`KimiClient.switchModel` 把 `variant` 编码进 `agent_config.thinking`；加 `profile_revision` 或最新 `agent` 帧状态对齐（若本地 variant 与服务端 `thinking` 不一致，以服务端最新 revision 为准刷新 UI）。对不支持 `support_efforts` 的老版本 Kimi Code 保持隐藏 level 菜单（现状不变）。
+  - 设置加可选「默认模型」；不设置时保持现有 `lastModel` 回退行为，老用户无感。OC 运行中切模型限制按现状保留或按上游松开（上游允许在运行会话里切并打分隔线，可二期）。
 
-### 需求 14：语音听写增强（不含通话）
-- **slide-to-lock（免按录音）**：上游手势是按住说话、上滑锁定免提、左滑取消（10-08 条目）。Feral 现在上滑 60pt 是取消（`VoiceRecordingRules` / `HoldToTalkModifier`），**不能直接改上滑含义否则老用户肌肉记忆全乱**。建议改为：按住说话 → 右滑或点录音条上的「锁定」按钮切换 hands-free 模式（或上滑锁定、左滑取消，但需产品拍板，默认推荐「点按锁定按钮」最不容易误触）。锁定后进入松手持续录音，点击「完成」转写、「发送」直接发（需松手不自动发，面板提供两个明确按钮）。改 `VoiceRecordingRules` 纯函数状态机并补全单测。
-- **外接键盘 ⌥ 长按听写**（上游 12-20 条目）：在 Composer 加 `onKeyPress` 监听 Option 按下/松开（或硬件键盘快捷键设置里可配修饰键），开始/结束听写；注意模拟器无实体键盘时仅在 `GCKeyboard` 存在时启用，不与 Option 特殊字符输入冲突（按住 ≥300ms 才触发录音）。
-- **Send Voice as Audio（语音原声发给多模态模型）**：
-  - 上游 PR #165（12-12 `Send Voice as Audio`）把录音音频直接作为附件发给支持 audio 输入的模型，让模型听语气和停顿；点「Stop/编辑」则只给转写文本。
-  - Feral 差距：`AttachmentKind` 只有 `image`/`textFile`；`VoiceInputController` 转写后立即删除 WAV（`VoiceInputController.swift:239-253`），120s 16k WAV 约 3.8MB；本地 LLM 请求层只拼文本与图片 content part；远程 `RemoteClient.prompt` 的 `files` 目前只装图片 data URI；Kimi prompt 只编码 `text` 和 `images`（`KimiClient+Prompts.swift:13-27`）。
-  - 实现路径（只有确有需要才做）：先给 OpenCode prompt 验证音频附件格式（MIME `audio/wav` 或转 m4a `audio/mp4` data URI 放 `files`），加模型模态能力判断（不支持 audio 的模型不显示该开关，走原 ASR 文字路径），保留一份录音临时文件直到发送成功或用户删除（失败重试需要它，发完清理临时文件并保证进程重启后能从 outbox 记录找到或标记附件失效）。体积优化：用 `AVAssetExportSession` 转 AAC/m4a 而非裸 WAV。工作量偏大，明确放 P2 末尾。
+### 需求 14：语音听写增强：slide-to-lock、⌥ 键、原声附件探测
+- **slide-to-lock（免按录音）**：上游手势是按住说话、上滑锁定、左滑取消（10-08）。Feral 现在**上滑是取消**（`VoiceRecordingRules` / `HoldToTalkModifier`），不能直接翻转手势坑老用户。默认采用「按住说话时录音面板出现『免按锁定』按钮（或向右滑锁定）」，锁定后松手继续录，面板给「取消 / 转写编辑 / 发送」三个明确按钮；状态机逻辑放 `VoiceRecordingRules` 纯函数并补全单测。本地、OC、Kimi 共用一套控制器自动同时受益。
+- **外接键盘 ⌥ 长按听写**（上游 12-20）：Composer 监听 Option 按住 ≥300ms 开始录音、松开结束；普通点按 Option 打特殊字符不受影响。
+- **原声附件（Send Voice as Audio）**：
+  - 上游 PR #165（12-12）把录音原声发给支持 audio 输入的模型听语气停顿，「Stop」则只给转写文字。
+  - Feral 现状：`AttachmentKind` 只有 `image`/`textFile`；WAV 16k 单声道 120s 约 3.8MB，转写后即删（`VoiceInputController`）。OC `RemoteClient.prompt` 的 `files` 目前只装图片 data URI；KAP prompt content 已核准有 `text`/`image`/`video`/`file`（`file` 支持 `file_id` 与 `media_type`），**未发现独立 `audio` 内容块 schema**。
+  - 实现路径（先做技术验证 spike 再立项完整 UI）：
+    1. 本地多模态模型请求层确认支持音频 content part（`input_audio` 等）的模型名单。
+    2. OC 侧核对上游 PR #165 把音频放在哪个字段（`files` data URI `audio/...` 还是专门 part），用只读上游代码核实后实现。
+    3. Kimi 侧通过 `POST /api/v1/files` 上传 m4a 后以 `{type:"file", file_id, media_type:"audio/mp4"}` 试发，实测服务端/模型是否把音频转成音频输入而非当二进制文件拒绝；若 KAP 不接受音频输入，Kimi 明确只保留 ASR 转文字路径并在 UI 文案中不承诺「听语气」，**不盲目塞未知 `type:"audio"` 撞 40001**。
+    4. 录音格式用 `AVAssetExportSession` 转 AAC/m4a 控制体积；保留录音临时文件直到发送成功（失败进 outbox 供重试），成功后清理。
 
-### 需求 15：会话列表效率（Hide、拖拽置顶、Starter prompts、跨电脑列表）
-- **本地 Hide**（上游 11-09 `Hide Sessions`）：与服务端 Archive 区分——只把 session ID 加进本机 `hiddenSessionIDs`（存 `UserDefaults` 按 serverID 隔离），列表默认隐藏，搜索仍能搜到，上下文菜单可「取消隐藏」。上游 Android 11 月还有一条「从选择菜单去掉 Hide 但保留 Unhide」（#241），说明他们对入口位置收敛过：Feral 把 Hide 放长按菜单即可，不做多选批量 Hide。
-- **拖拽置顶**（上游 10-18）：`List` 或拖拽手势把 session 拖到 Pinned 分组固定位置，拖回 Recents 取消置顶；注意修正现有 `touch(_:)` 只按 `updatedAt` 排序忽略置顶权重的小不一致（`RemoteMonitorStore.swift:2077` 附近）。
-- **Starter prompts**（backlog 第 10 项 + 上游 10-28 首配对就绪会话）：空会话不显示干巴巴的「等待输出…」，改为居中显示项目名 + 3 个可点建议（例如「总结这个仓库的结构」「跑一下测试看看有没有失败」「最近有哪些未提交的改动」）；**点击只填入草稿并聚焦键盘，绝不自动发送**（对齐 What’s New `tryIt` 铁律）。点一次后可正常编辑再发。
-- **其他电脑会话入口**（上游 Android #431 实验「显示其他 server 的会话」）：`RemoteComputerStatusStore` 已经抓到了其他电脑的 `sessions`/`runningSessions`，在会话列表加一个可选折叠区「其他电脑」，只展示标题和在线状态；点击时切换 `ComputerHomeModel` 的活跃 store 并打开该会话（不直接在当前 store 上跨 server 加载，避免打破单 server store 假设）。
+### 需求 15：会话列表效率（OC + Kimi）
+- **本地 Hide**（上游 11-09）：本机 `hiddenSessionIDs` 按 `serverID` 隔离存 `UserDefaults`（不动服务端 Archive），列表隐藏但搜索仍能找到，长按菜单可「取消隐藏」（或撤销条）。OC 与 Kimi 通用（Hide 不依赖后端）。拖拽置顶修正 `touch(_:)` 排序忽略 pin 权重的小不一致。
+- **拖拽置顶**（上游 10-18）：长按拖入 Pinned 区固定位置、拖回取消；两端通用本地状态。
+- **Starter prompts**：空会话不显示干巴巴的「等待输出…」，改为项目名 + 3 个可点建议卡（如「总结这个仓库的结构」「跑一下测试看看失败项」「检查未提交改动」）。**点击只把提示词填进草稿并聚焦键盘，绝不自动发送**；本地与两端远程通用。
+- **多电脑会话入口**：复用 `RemoteComputerStatusStore` 已抓取的 `sessions`/`runningSessions` 加可选折叠区「其他电脑」，点击切换 `ComputerHomeModel` 活跃 store 后打开对应会话（不打破单 server store 假设）。OC 与 Kimi 设备混排都支持。
+- **Kimi 批量操作加分项**：KAP 支持 `POST /api/v1/sessions:archive` 和 `:restore` body `{ids:[...]}`（返回 `data.results` 和 `data.failed`）——如果 Feral 做多选归档/恢复，Kimi 可直接走批量端点，OC 逐个 PATCH（失败项保留并提示）。
 
-### 需求 16：外接键盘快捷键 + Return 行为开关
-- **上游参考**：12-12 `Session Keyboard Shortcuts`（`⌘1`–`⌘9` 打开侧边栏前九个会话、`⌥⌘↑`/`⌥⌘↓` 上下切换、`⌘F` 打开并聚焦搜索、`⇧⌘N` 新会话；按住 `⌘` 弹出系统快捷键一览）。上游 Return 键两天反转：10-18 加开关默认回车发送 → 10-20 改成默认回车换行、⌘Return 发送。Feral 当前 `ComposerTextEditor`（`Feral/Core/Composer/ComposerTextEditor.swift:185-193`）回车固定调 `onSend()`，换行只能长按菜单点「换行」。
+### 需求 16：外接键盘快捷键 + Return 行为开关（本地 + OC + Kimi）
+- **上游参考**：12-12 `⌘1–9` 切前九会话、`⌥⌘↑/↓` 切相邻、`⌘F` 聚焦搜索、`⇧⌘N` 新会话；Return 键 10-18→10-20 反复后支持可配。
+- **实现要点**：隐藏按钮 `.keyboardShortcut` 实现会话切换/搜索/新会话（带 `⌘` 修饰键不与文本输入冲突），本地、OC、Kimi 列表都生效；`ComposerTextEditor` 增加「回车键发送」设置开关（**默认保持 Feral 现状开启**避免习惯突变），提供 `⌘Return` 发送、Shift+Return 换行逻辑，抽纯函数做单测。
+
+### 需求 17：视频选择、首帧时长磁贴与本体发送（OC + Kimi）
+- **上游教训**：PR #179（不要发成静态帧，要发视频本体）、PR #180 / Android #236（显示首帧缩略图 + 时长磁贴而非通用文件卡）。
+- **Feral 现状**：`PhotoAttachmentPicker` 只 `matching: .images`；视频变成通用 `doc.text` 图标；OC `RemoteClient.prompt` 的 `files` body 只放图片 data URI；Kimi `prompt` 忽略 `files` 且只拼图片块。
 - **实现要点**：
-  - 在会话列表/详情用隐藏按钮 `.keyboardShortcut` 实现上述快捷键（注意在文本框聚焦输入 `/` 或数字时不被 `⌘1` 抢——`⌘` 修饰键组合不会与普通输入冲突，安全）。
-  - Return 策略给开关：「回车键发送」设置项（建议默认保持 Feral 现状开，避免老用户突变；开启时外接键盘 `⌘Return` 仍可发送、Shift+Return 换行）。开关逻辑在 `ComposerTextEditor` 的 `keyCommands` / `pressesBegan` 层处理并加单测（抽纯判断函数）。
-
-### 需求 17：视频选择、首帧时长磁贴与本体发送
-- **上游教训**：`fix(ios): send photo-grid videos as the video, not a still frame`（PR #179）和「相册选的视频显示为首帧缩略图 + 时长的磁贴而不是文件卡」（PR #180 / Android #236）——都是很实际容易踩的坑。
-- **Feral 现状**：`PhotoAttachmentPicker` 只 `matching: .images`（`Feral/Core/Attachments/PhotoAttachmentPicker.swift:22`），文件选择器选到的视频只显示通用 `doc.text` 图标（`ChatComposer.swift:593-649`），且远程 prompt 只把图片放进 `files`，其他文件作为服务端路径文本引用（视频二进制根本没传给模型/ agent 内容流，只给了路径）。
-- **实现要点**：PhotosPicker 改 `.any(of: [.images, .videos])`；用 `PHAsset` / `AVURLAsset` 取首帧缩略图与 `duration` 秒数，附件 chip 显示缩略图 + 右下角时长角标（如 `0:12`）；发送时走 `loadTransferable(type: VideoTransferable.self)` 拿到视频原始文件拷贝到临时目录上传（不是拿 `UIImage` 截帧！）。模型侧是否支持视频输入另说，至少要保证发给 agent 的是完整视频文件路径且附件卡可预览播放（QuickLook 自带视频播放）。
+  - PhotosPicker 改支持视频；`PHAsset` / `AVURLAsset` 生成首帧缩略图与时长角标（如 `0:12`）；`loadTransferable` 拿**原始视频文件**拷贝临时目录（不是 UIImage 截帧），QuickLook 支持点击预览播放视频。
+  - **OC 发送**：核对 OpenCode prompt 对视频文件的编码（`files` URI 支持哪些 mime / 上游 PR #165 或附件编码方式，或先上传到服务端路径后以 file 引用 + `metadata.attachments`），确保发的是视频文件而非只写个文件名。
+  - **Kimi 发送**：直接复用需求 18 做好的 `/api/v1/files` 上传 → `{type:"video", source:{kind:"file", file_id}, name}` 原生 `video` 内容块（`videoContentSchema` 已核准存在，`source` 同 `imageSourceSchema` 也支持 base64 小视频）；模型不支持视频输入时按服务端错误原样提示，不退化成静态图片糊弄用户。
 
 ---
 
 ## 5. 全局实施约束（后续每个批次都要遵守）
 
-1. **最小侵入与复用**：优先复用 `ChatComposer`、`ModelPickerPanel`、`RemoteFileTreeView`、`CodeBlockCard`、`RemoteCache`、`PreviewTempStore` 与 `RemoteCapabilities` 能力门控；新增抽象必须解决当前真实问题（如 Outbox 抽取、OG 抓取器、内联 token 解析纯函数），不为未来扩展提前建通用框架。
-2. **代码约束与文件拆分**：新代码遵循函数 ≤40 行、新文件 ≤200 行、参数 ≤4 个、`if/else/switch` ≤3、嵌套 ≤2、无嵌套三元、early return 优先；新布尔变量优先用状态词（如 `collapsed`、`recordingLocked`），但不强行批量改名周边既有的 `isSending` 等造成无关 diff。改大文件（`RemoteMonitorStore.swift` 2120 行、`ChatComposer.swift` 734 行、`ChatStore.swift` 842 行）时把新增职责放到邻近 extension 或新小组件文件，不继续往 `body` 里堆视图。
-3. **分层边界**：视图只装配与渲染，业务规则/解析/去重/防重判断下沉到纯函数或 store/coordinator；UI 不直接拼 URLSession 请求，统一走 `RemoteAPI` / 对应 client 协议，方便 Fake 测试。
-4. **数据安全**：
-   - 持久化 outbox、缓存、草稿保持原子写（先写临时文件再 rename 或沿用 `RemoteCache` 现有原子写方式），任何时刻杀进程重启后持久层自洽，内存态可从持久层重建。
-   - 非幂等接口绝不盲目自动重试（`POST /move`、prompt 未确认未送达前、stage revert 连续点）。
-   - 草稿保护：所有「引用 / Revert / Starter / 语音编辑交付」默认填草稿不自动发送，且不覆盖用户已有草稿。
-   - 外部输入入界校验：OG URL 与重定向防 SSRF、HTML 长度上限、工具/文件路径规范化。
-5. **文案与可访问性**：沿用项目现状（简体中文硬编码字符串），图标按钮补中文无障碍 label（如 Stop 转圈时 label 为「正在停止」）；折叠/展开不破坏 VoiceOver 顺序；长文本提供 `textSelection(.enabled)` 或复制出口。
-6. **工程生成与测试**：
-   - 新增/删除/移动 Swift 文件后运行 `make generate`（或 `xcodegen generate`），`Feral.xcodeproj` 不入库但测试依赖它包含新文件。
-   - 单测使用 Swift Testing（`@Suite` / `@Test` / `#expect`），测试替身沿用项目手写 Fake（如 `FakeRemoteAPI`、`FakeKimiLoginHTTP` 模式），不引第三方 Mock 框架；测试通过公开接口验证行为，不依赖私有内部状态。
-   - 验证命令用裸 `xcodebuild test` 加 `-only-testing:FeralTests/<Suite>`（**不要直接信 `make test` 退出码**，其管道末尾有 `|| true`）；全量回归时检查输出里的失败标记。
-   - 触达 UI 手势/布局的改动除单测外在模拟器（`iPhone 17`）实际跑一遍对应场景验证。
-7. **提交与落地节奏**：P0 的 5 项按 `1 → 2 → 3 → 4 → 5` 顺序，**每项独立分支或独立 commit、独立测试通过后合回 `master` 并 push**（遵循 `git-commit` skill 与全局 §5）；P1 由用户指定下一批打包范围；P2 按需排期。不要把功能、重构和顺手优化混进一个 commit。
+1. **最小侵入与复用**：复用 `ChatComposer`、`ModelPickerPanel`、`RemoteFileTreeView`、`CodeBlockCard`、`RemoteCache`、`PreviewTempStore` 与 `RemoteCapabilities` 能力门控；新增抽象解决当前真实重复或边界问题（Outbox 抽取、OG 抓取器、内联 token 解析纯函数），不提前造未来框架。
+2. **双端同步验收是硬指标**：凡「端」列含 Kimi 的需求，提交里必须同时包含 OC 与 Kimi 两侧实现与测试（或明确经用户同意的降级），测试替身要测到真实请求编码（用 mock `URLSession` / `URLProtocol` 或 Fake HTTP 层断言 Kimi HTTP body/方法/路径，不能只 mock `KimiClient` 上层方法后自说自话）。
+3. **Kimi 能力门控与 Relay 兼容**：
+   - `KimiClient` 启动 `info` 时解析并缓存 `meta.capabilities`，功能开关先看 capability；端点首次返回 HTTP 404/405 时本会话内缓存为不支持并走降级，不反复打 404。
+   - 新 HTTP 方法（尤其 `PUT`）和 multipart 上传上线前必须在官方 relay `code-rc.kimi.com` 真机链路实测一次转发。
+   - 错误处理以 KAP 信封 `code` 为准（保留业务 code 到 `RemoteError`/`KimiError` 供分支判断），不解析易变的中文/英文 message 文本做逻辑分支（OC 的 `"The folder is gone"` 是上游固定常量除外，但也需配合 HTTP/status 确认）。
+4. **代码约束与文件拆分**：新代码函数 ≤40 行、新文件 ≤200 行、参数 ≤4 个（超了封装小 struct）、`if/else/switch` ≤3、嵌套 ≤2、无嵌套三元、early return 优先；新布尔用状态词（如 `collapsed`、`recordingLocked`），不强改周边既有 `isSending` 等造成无关 diff。改大文件（`RemoteMonitorStore.swift` 2120 行、`ChatComposer.swift` 734 行、`ChatStore.swift` 842 行）时把新增逻辑抽到邻近 extension 或新小组件文件。
+5. **分层边界**：视图只装配渲染，解析/去重/防重/状态机规则下沉纯函数或 store/coordinator；网络统一走 `RemoteAPI` / `KimiClient` 封装，UI 不直接建 `URLRequest`。
+6. **数据安全**：
+   - outbox、缓存、草稿原子写；重启后持久层自洽、内存态可重建。
+   - 非幂等请求禁止盲目自动重试（OC `/move`、未确认未送达前的 `POST` prompt、`:undo`）；Kimi 用 `PUT` 幂等也要固定原 body 不得中途换附件集合，否则撞 `40927`。
+   - 草稿保护：引用 / Revert / Starter / 分叉恢复文字一律进草稿不自动发送、不覆盖已有草稿。跨会话恢复（如 Kimi 目录丢失新建会话）只在用户明确点按钮后发生并给出说明。
+   - 外部输入入界校验：OG URL 与重定向防 SSRF、HTML 长度上限、文件路径标准化与越界拦截（对齐 `RemoteGitignore` 和 KAP `fs` 规则）。
+7. **文案与可访问性**：沿用简体中文硬编码文案，图标按钮补中文无障碍 label（如「正在停止」）；收起/展开不破坏 VoiceOver；危险操作（Kimi `:undo` 移除轮次）必须保留清晰后果确认。
+8. **工程生成与测试**：
+   - 新增/删除 Swift 文件后跑 `make generate`（或 `xcodegen generate`），`Feral.xcodeproj` 不入库。
+   - 单测用 Swift Testing（`@Suite`/`@Test`/`#expect`），测试替身沿用项目手写 Fake + `URLProtocol` 拦截 `KimiClient` HTTP，不引第三方 Mock 框架；测公开接口行为。
+   - 验证用裸 `xcodebuild test ... -only-testing:FeralTests/<Suite>`（**不要只看 `make test` 退出码**，其管道有 `|| true`）；UI 手势/布局改动在 `iPhone 17` 模拟器实际跑场景验证；涉及 relay 的新请求有条件时真机连 Kimi Code 设备实测。
+9. **提交与落地节奏**：P0 的 5 项按 `1 → 2 → 3 → 4 → 5`（或按最小落地包并行分组）推进，**每项独立 commit、独立测试通过后 push 到 `master`**（遵循 `git-commit` skill 与全局 §5，多逻辑不混一个 commit）；P1 由用户指定批次；P2 按需。
 
 ---
 
-## 6. 推荐第一批最小落地包
+## 6. 推荐第一批最小落地包（全部 OC + Kimi 双端交付）
 
-如果只想先拿一批「投入小、感知强、几乎无副作用」的需求练手，推荐第一批只做这 4 项（全部在 P0）：
+第一批只做下面这 4 项，**每一项都明确要求 Kimi Code 与 OpenCode 同时可用并通过测试**：
 
-1. **权限卡 Deny 反馈输入框 + Stop 防连点**（需求 3 的 1、3 两块）：链路已通，半天量级，立即提升远程审批体验。
-2. **语音听写切会话防串发**（需求 2）：修掉一个真实存在的数据串扰隐患，改动小。
-3. **Outbox 互斥与单条重试 + `serverHas` 防重**（需求 1 的互斥与防重，不含 store 大拆分也能先在小扩展里收口）：保护消息不丢不重。
-4. **断连横幅延迟抗闪烁**（需求 4 的前半）：纯客户端体验改善，几十行代码级别。
+1. **权限卡 Deny 反馈输入框 + Stop 防连点 + 请求卡本地折叠**（需求 3 全部）：
+   - OC 发 `message`、Kimi 发 `feedback`（UI 传同一个参数，各自 client 已会编码）。
+   - Kimi `41001`/`41002`/`40902`/`40404` 与 OC HTTP 409 一样友好显示「已处理或已过期」。
+   - 折叠纯本地状态，绝不触发 OC `cancelForm` 或 Kimi `dismissed:true`；Stop 两端防重复 interrupt/cancel。
+2. **语音听写切会话防串发 + 录音屏幕常亮**（需求 2 全部）：
+   - 本地聊天、OC 远程、Kimi 远程三处共用宿主保护，转写返回时绑定会话已切换就不自动发送。
+3. **Outbox 互斥、单条重试与双端防重**（需求 1 全部）：
+   - 通用互斥 + 按 id 重试两端共享；
+   - OC 修 `prompt` receipt 解析 + `serverHas` 预检；
+   - Kimi 改 `PUT /prompts/{prompt_id}` 原生幂等提交（先用真机 relay 验证一次 `PUT` 转发；若被拦走写明的 `POST` + `inbox`/`prompt_ids` 对账回退，且同样交付可用行为）。
+4. **断连横幅延迟抗闪烁 + 分端诊断可读性**（需求 4）：
+   - 已连接后掉线延迟 2.5s 出横幅（两端共享；Kimi 401 登录失效立即提示重新登录）；
+   - 诊断页 OC 显示多地址并发 RTT 与 DNS/TCP/HTTP 分层，Kimi 显示 relay / token / 设备在线 / KAP 版本门与具体 meta 错误原因（Kimi 401 能一眼看出是登录过期而不是「设备不受支持」）。
 
-这 4 项合计不涉及新后端协议探索，全部能用现有 Fake/Mock 测试覆盖。其余 P0（目录丢失恢复）与 P1 按兴趣点后续单独立项实施。
+如果你还想让 Kimi 在第一批就补上最明显的功能短板，建议**加带第 5 项：需求 18（Kimi 原生文件上传与 `file`/`video` content 块支持）**——它直接让 Kimi 远程获得上传本地文件、发送服务端文件真实引用、发视频附件的能力，与 OC 对齐。
