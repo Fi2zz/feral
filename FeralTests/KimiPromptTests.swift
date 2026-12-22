@@ -116,6 +116,45 @@ struct KimiPromptTests {
         #expect(store.inbox.map(\.text) == ["排队"])
     }
 
+    @Test("Kimi active 插话不进入展示 inbox，queued 保留")
+    func storeHidesActiveInbox() async {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(
+            version: "2.9", pid: nil, urls: nil,
+            product: "kimi-code-cli", kapVersion: "1.0.0"
+        ) }
+        api.sessionsHandler = { _ in [RemoteSession(
+            id: "s1", projectID: "p", title: "A", directory: "/a",
+            updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil,
+            model: nil, parentID: nil
+        )] }
+        api.messagesHandler = { _, _, _ in RemoteMessagesPage(messages: [
+            RemoteMessage(id: "u1", role: .user, text: "同一条", promptIDs: ["active"])
+        ]) }
+        api.inboxHandler = { _, _ in [
+            RemoteInboxItem(
+                id: "active", sessionID: "s1", text: "同一条",
+                delivery: .steer, isCompaction: false
+            ),
+            RemoteInboxItem(
+                id: "queued", sessionID: "s1", text: "下一条",
+                delivery: .queue, isCompaction: false
+            ),
+        ] }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        let cache = RemoteCache(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("feral-active-inbox-\(UUID().uuidString)"))
+        let store = RemoteMonitorStore(
+            server: testKimiServer(), api: api, cache: cache,
+            persistServer: { _ in }, sleep: { _ in }
+        )
+        await store.connect()
+        await store.select("s1")
+
+        #expect(store.inbox.map(\.id) == ["queued"])
+        #expect(cache.loadInbox(sessionID: "s1")?.map(\.id) == ["queued"])
+    }
+
     private func body(of request: URLRequest?) -> Data? {
         guard let request else { return nil }
         if let body = request.httpBody { return body }

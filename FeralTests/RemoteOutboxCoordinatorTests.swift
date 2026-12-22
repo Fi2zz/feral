@@ -209,6 +209,29 @@ struct RemoteOutboxCoordinatorTests {
         #expect(postAttempts == 2)
     }
 
+    @Test("Kimi active 对账命中后清 outbox 且不重复发送")
+    func kimiActiveReconcilesWithoutResend() async {
+        let cache = tempCache("active-reconcile")
+        var item = RemoteOutboxItem(
+            id: "active", sessionID: "s1", text: "已执行", delivery: .steer,
+            submissionMode: .put, contentData: Data("[]".utf8)
+        )
+        item.attemptedSubmission = true
+        item.autoAttemptCount = 5
+        cache.saveOutbox([item])
+        let api = FakeRemoteAPI()
+        let store = await makeStore(server: kimiServer, api: api, cache: cache)
+        api.inboxHandler = { _, _ in [RemoteInboxItem(
+            id: "active", sessionID: "s1", text: "已执行",
+            delivery: .steer, isCompaction: false
+        )] }
+
+        await store.retryOutbox("active")
+
+        #expect(store.outbox.isEmpty)
+        #expect(api.promptCalls.isEmpty)
+    }
+
     @Test("其他会话 outbox 重试 queued 不污染当前 inbox，只写对应缓存")
     func outboxInboxIsSessionScoped() async {
         let cache = tempCache("inbox-scope")

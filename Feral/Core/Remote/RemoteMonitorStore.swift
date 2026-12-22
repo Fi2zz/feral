@@ -2195,8 +2195,9 @@ final class RemoteMonitorStore {
         guard let loaded = try? await api.inbox(server: server, sessionID: sessionID),
               generation == self.generation, selectedSessionID == sessionID
         else { return }
-        inbox = loaded
-        cache.saveInbox(loaded, sessionID: sessionID)
+        let visible = loaded.filter { server.provider != .kimiCode || $0.delivery == .queue }
+        inbox = visible
+        cache.saveInbox(visible, sessionID: sessionID)
     }
 
     private func refreshPending(generation: Int) async {
