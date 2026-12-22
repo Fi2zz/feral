@@ -1,10 +1,19 @@
 import SwiftUI
 
 /// 权限请求卡：允许一次 / 始终允许 / 拒绝。
+struct RemotePermissionReply {
+    var decision: RemotePermissionDecision
+    var message: String?
+}
+
 struct RemotePermissionCard: View {
     let request: RemotePermissionRequest
     var isSubagent = false
-    let onDecision: (RemotePermissionDecision) -> Void
+    let onDecision: (RemotePermissionReply) -> Void
+    var feedback: Binding<String> = .constant("")
+    var onCollapse: () -> Void = {}
+
+    @State private var showingFeedback = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -12,13 +21,12 @@ struct RemotePermissionCard: View {
                 Label("需要权限", systemImage: "hand.raised.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.orange)
-                if isSubagent {
-                    Text("子代理")
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.orange.opacity(0.15), in: .capsule)
-                }
+                if isSubagent { Text("子代理").font(.caption2) }
+                Spacer()
+                Button("收起", action: onCollapse)
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .accessibilityLabel("收起权限卡")
             }
 
             Text(request.action)
@@ -36,27 +44,50 @@ struct RemotePermissionCard: View {
                 DisclosureGroup("查看 diff") {
                     Text(diff)
                         .font(.system(.caption2, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(.secondary.opacity(0.06), in: .rect(cornerRadius: 8))
                         .textSelection(.enabled)
                 }
                 .font(.caption)
             }
 
-            HStack(spacing: 8) {
-                Button("允许一次") { onDecision(.once) }
-                    .buttonStyle(.borderedProminent)
-                Button("始终允许") { onDecision(.always) }
-                    .buttonStyle(.bordered)
-                Button("拒绝", role: .destructive) { onDecision(.reject) }
-                    .buttonStyle(.bordered)
-            }
-            .font(.caption)
+            controls
+            if showingFeedback { feedbackEditor }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(.thinMaterial, in: .rect(cornerRadius: 16))
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button("允许一次") { onDecision(RemotePermissionReply(decision: .once, message: nil)) }
+                    .buttonStyle(.borderedProminent)
+                Button("始终允许") { onDecision(RemotePermissionReply(decision: .always, message: nil)) }
+                    .buttonStyle(.bordered)
+                Button("拒绝", role: .destructive) {
+                    onDecision(RemotePermissionReply(decision: .reject, message: nil))
+                }
+                .buttonStyle(.bordered)
+            }
+            Button("拒绝并说明…") { showingFeedback.toggle() }
+                .font(.caption)
+                .buttonStyle(.plain)
+        }
+        .font(.caption)
+    }
+
+    private var feedbackEditor: some View {
+        HStack(spacing: 8) {
+            TextField("说明替代方案（可选）", text: feedback)
+                .textFieldStyle(.roundedBorder)
+            Button("提交拒绝") {
+                let text = feedback.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                onDecision(RemotePermissionReply(decision: .reject, message: text.isEmpty ? nil : text))
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(feedback.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .font(.caption)
     }
 }
 
@@ -64,23 +95,28 @@ struct RemotePermissionCard: View {
 struct RemoteFormCard: View {
     let form: RemoteFormRequest
     var isSubagent = false
+    let answers: Binding<[String: RemoteFormValue]>
+    let otherKeys: Binding<Set<String>>
     let onSubmit: ([String: RemoteFormValue]) -> Void
     let onCancel: () -> Void
-
-    @State private var answers: [String: RemoteFormValue]
-    @State private var otherKeys: Set<String> = []
+    var onCollapse: () -> Void = {}
 
     init(
         form: RemoteFormRequest,
         isSubagent: Bool = false,
+        answers: Binding<[String: RemoteFormValue]>,
+        otherKeys: Binding<Set<String>>,
         onSubmit: @escaping ([String: RemoteFormValue]) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onCollapse: @escaping () -> Void = {}
     ) {
         self.form = form
         self.isSubagent = isSubagent
+        self.answers = answers
+        self.otherKeys = otherKeys
         self.onSubmit = onSubmit
         self.onCancel = onCancel
-        _answers = State(initialValue: form.defaultAnswers)
+        self.onCollapse = onCollapse
     }
 
     var body: some View {
@@ -96,6 +132,11 @@ struct RemoteFormCard: View {
                         .padding(.vertical, 2)
                         .background(.blue.opacity(0.15), in: .capsule)
                 }
+                Spacer()
+                Button("收起", action: onCollapse)
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .accessibilityLabel("收起表单")
             }
 
             Text(form.title)
@@ -108,7 +149,7 @@ struct RemoteFormCard: View {
             HStack {
                 Button("取消", role: .cancel, action: onCancel)
                 Spacer()
-                Button("提交") { onSubmit(answers) }
+                Button("提交") { onSubmit(answers.wrappedValue) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canSubmit)
             }
@@ -125,7 +166,7 @@ struct RemoteFormCard: View {
             guard field.required == true else { return true }
             switch field.type {
             case .string, .multiselect:
-                if let value = answers[field.key] {
+                if let value = answers.wrappedValue[field.key] {
                     switch value {
                     case let .string(text):
                         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -140,7 +181,7 @@ struct RemoteFormCard: View {
                 }
                 return false
             case .number, .integer, .boolean, .external:
-                return answers[field.key] != nil
+                return answers.wrappedValue[field.key] != nil
             }
         }
     }
@@ -168,10 +209,10 @@ struct RemoteFormCard: View {
             case .boolean:
                 Toggle("", isOn: Binding(
                     get: {
-                        if case let .boolean(value) = answers[field.key] { return value }
+                        if case let .boolean(value) = answers.wrappedValue[field.key] { return value }
                         return false
                     },
-                    set: { answers[field.key] = .boolean($0) }
+                    set: { answers.wrappedValue[field.key] = .boolean($0) }
                 ))
                 .labelsHidden()
 
@@ -179,8 +220,8 @@ struct RemoteFormCard: View {
                 TextField("数字", text: Binding(
                     get: { stringValue(field.key) },
                     set: { text in
-                        if text.isEmpty { answers[field.key] = nil }
-                        else if let number = Double(text) { answers[field.key] = .number(number) }
+                        if text.isEmpty { answers.wrappedValue[field.key] = nil }
+                        else if let number = Double(text) { answers.wrappedValue[field.key] = .number(number) }
                     }
                 ))
                 .keyboardType(.decimalPad)
@@ -218,17 +259,17 @@ struct RemoteFormCard: View {
                 if let options = field.options, field.custom == true {
                     Picker("", selection: Binding(
                         get: {
-                            otherKeys.contains(field.key)
+                            otherKeys.wrappedValue.contains(field.key)
                                 ? "__other__"
                                 : stringValue(field.key)
                         },
                         set: { value in
                             if value == "__other__" {
-                                otherKeys.insert(field.key)
-                                answers[field.key] = .selection([], otherText(field.key))
+                                otherKeys.wrappedValue.insert(field.key)
+                                answers.wrappedValue[field.key] = .selection([], otherText(field.key))
                             } else {
-                                otherKeys.remove(field.key)
-                                answers[field.key] = value.isEmpty
+                                otherKeys.wrappedValue.remove(field.key)
+                                answers.wrappedValue[field.key] = value.isEmpty
                                     ? nil
                                     : .selection([value], nil)
                             }
@@ -241,17 +282,17 @@ struct RemoteFormCard: View {
                         Text("其他…").tag("__other__")
                     }
                     .labelsHidden()
-                    if otherKeys.contains(field.key) {
+                    if otherKeys.wrappedValue.contains(field.key) {
                         TextField("回答", text: Binding(
                             get: { otherText(field.key) },
-                            set: { answers[field.key] = .selection([], $0) }
+                            set: { answers.wrappedValue[field.key] = .selection([], $0) }
                         ))
                         .textFieldStyle(.roundedBorder)
                     }
                 } else if let options = field.options {
                     Picker("", selection: Binding(
                         get: { stringValue(field.key) },
-                        set: { answers[field.key] = $0.isEmpty ? nil : .string($0) }
+                        set: { answers.wrappedValue[field.key] = $0.isEmpty ? nil : .string($0) }
                     )) {
                         Text("选择…").tag("")
                         ForEach(options) { option in
@@ -262,7 +303,7 @@ struct RemoteFormCard: View {
                 } else {
                     TextField("回答", text: Binding(
                         get: { stringValue(field.key) },
-                        set: { answers[field.key] = $0.isEmpty ? nil : .string($0) }
+                        set: { answers.wrappedValue[field.key] = $0.isEmpty ? nil : .string($0) }
                     ))
                     .textFieldStyle(.roundedBorder)
                 }
@@ -271,7 +312,7 @@ struct RemoteFormCard: View {
     }
 
     private func stringValue(_ key: String) -> String {
-        switch answers[key] {
+        switch answers.wrappedValue[key] {
         case let .string(value): return value
         case let .number(value): return value.formatted()
         case let .selection(ids, other): return ids.first ?? other ?? ""
@@ -280,28 +321,28 @@ struct RemoteFormCard: View {
     }
 
     private func otherText(_ key: String) -> String {
-        if case let .selection(_, other) = answers[key] { return other ?? "" }
+        if case let .selection(_, other) = answers.wrappedValue[key] { return other ?? "" }
         return ""
     }
 
     private func selectedIDs(_ key: String) -> [String] {
-        if case let .selection(ids, _) = answers[key] { return ids }
-        if case let .strings(ids) = answers[key] { return ids }
+        if case let .selection(ids, _) = answers.wrappedValue[key] { return ids }
+        if case let .strings(ids) = answers.wrappedValue[key] { return ids }
         return []
     }
 
     @ViewBuilder
     private func otherField(_ field: RemoteFormField) -> some View {
-        if otherKeys.contains(field.key) {
+        if otherKeys.wrappedValue.contains(field.key) {
             TextField("回答", text: Binding(
                 get: { otherText(field.key) },
-                set: { answers[field.key] = .selection(selectedIDs(field.key), $0) }
+                set: { answers.wrappedValue[field.key] = .selection(selectedIDs(field.key), $0) }
             ))
             .textFieldStyle(.roundedBorder)
         } else {
             Button("其他…") {
-                otherKeys.insert(field.key)
-                answers[field.key] = .selection(selectedIDs(field.key), "")
+                otherKeys.wrappedValue.insert(field.key)
+                answers.wrappedValue[field.key] = .selection(selectedIDs(field.key), "")
             }
             .buttonStyle(.plain)
             .font(.caption)
@@ -310,8 +351,8 @@ struct RemoteFormCard: View {
     }
 
     private func selected(_ value: String, for key: String) -> Bool {
-        if case let .selection(ids, _) = answers[key] { return ids.contains(value) }
-        if case let .strings(values) = answers[key] { return values.contains(value) }
+        if case let .selection(ids, _) = answers.wrappedValue[key] { return ids.contains(value) }
+        if case let .strings(values) = answers.wrappedValue[key] { return values.contains(value) }
         return false
     }
 
@@ -319,12 +360,12 @@ struct RemoteFormCard: View {
         var values = selectedIDs(key)
         if let index = values.firstIndex(of: value) { values.remove(at: index) }
         else { values.append(value) }
-        if otherKeys.contains(key) {
-            answers[key] = .selection(values, otherText(key))
-        } else if case .selection = answers[key] {
-            answers[key] = .selection(values, nil)
+        if otherKeys.wrappedValue.contains(key) {
+            answers.wrappedValue[key] = .selection(values, otherText(key))
+        } else if case .selection = answers.wrappedValue[key] {
+            answers.wrappedValue[key] = .selection(values, nil)
         } else {
-            answers[key] = .strings(values)
+            answers.wrappedValue[key] = .strings(values)
         }
     }
 }

@@ -52,6 +52,10 @@ final class RemoteMonitorStore {
     private(set) var pinnedProjectIDs: Set<String> = []
     private(set) var mutedSessionIDs: Set<String> = []
     private(set) var activeSessionIDs: Set<String> = []
+    private(set) var stoppingSessionIDs: Set<String> = []
+    private var stopTokens: [String: UUID] = [:]
+    private var stopTasks: [String: Task<Void, Never>] = [:]
+    private let stopTimeout: TimeInterval
     private(set) var messages: [RemoteMessage] = []
     private(set) var earlierMessagesCursor: String?
     private(set) var isLoadingEarlier = false
@@ -120,7 +124,8 @@ final class RemoteMonitorStore {
         },
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
             try? await Task.sleep(for: .seconds(seconds))
-        }
+        },
+        stopTimeout: TimeInterval = 20
     ) {
         self.server = server
         self.capabilities = .forProvider(server.provider)
@@ -129,6 +134,7 @@ final class RemoteMonitorStore {
         self.defaults = defaults
         self.persistServer = persistServer
         self.sleep = sleep
+        self.stopTimeout = stopTimeout
         self.models = self.cache.loadModels() ?? []
         self.outbox = self.cache.loadOutbox()
         self.pinnedSessionIDs = Set(defaults.stringArray(forKey: "feral.remote.pins.\(server.id)") ?? [])
@@ -1029,11 +1035,43 @@ final class RemoteMonitorStore {
 
     func stop() async {
         guard let sessionID = selectedSessionID else { return }
+        let token = UUID()
+        guard stoppingSessionIDs.insert(sessionID).inserted else { return }
+        stopTokens[sessionID] = token
         do {
             try await api.interrupt(server: server, sessionID: sessionID)
+            scheduleStopTimeout(sessionID, token: token)
         } catch {
+            guard finishStop(sessionID, token: token) else { return }
             if let message = Self.visibleMessage(error) { sendError = message }
         }
+    }
+
+    private func scheduleStopTimeout(_ sessionID: String, token: UUID) {
+        guard stopTokens[sessionID] == token else { return }
+        let timeout = stopTimeout
+        stopTasks[sessionID] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(timeout))
+            } catch { return }
+            self?.stopTimedOut(sessionID, token: token)
+        }
+    }
+
+    private func stopTimedOut(_ sessionID: String, token: UUID) {
+        guard finishStop(sessionID, token: token) else { return }
+        guard selectedSessionID == sessionID else { return }
+        sendError = "停止结果未知，请确认会话状态后重试。"
+    }
+
+    @discardableResult
+    private func finishStop(_ sessionID: String, token: UUID? = nil) -> Bool {
+        guard let current = stopTokens[sessionID] else { return false }
+        guard token == nil || current == token else { return false }
+        stopTokens.removeValue(forKey: sessionID)
+        stopTasks.removeValue(forKey: sessionID)?.cancel()
+        stoppingSessionIDs.remove(sessionID)
+        return true
     }
 
     func cancelInbox(_ inputID: String) async {
@@ -1515,6 +1553,7 @@ final class RemoteMonitorStore {
             activeSessionIDs.insert(sessionID)
             touch(sessionID)
         case let .executionEnded(sessionID):
+            _ = finishStop(sessionID)
             activeSessionIDs.remove(sessionID)
             touch(sessionID)
             if sessionID == selectedSessionID {
@@ -1609,6 +1648,7 @@ final class RemoteMonitorStore {
             activeSessionIDs.subtract(tree)
             for id in tree {
                 parentIDs.removeValue(forKey: id)
+                _ = finishStop(id)
             }
             if selectedSessionID == sessionID {
                 selectedSessionID = nil
@@ -1988,13 +2028,10 @@ final class RemoteMonitorStore {
                 decision: decision, message: message
             )
             pendingPermissions.removeAll { $0.id == request.id }
-        } catch let error as RemoteError {
-            if error.statusCode == 409 {
-                report("已在别处处理。", scope: errorScope)
-                await refreshPending(generation: generation)
-            } else {
-                report(error.message, scope: errorScope)
-            }
+        } catch let error as RemoteError where Self.expiredInteraction(error) {
+            pendingPermissions.removeAll { $0.id == request.id }
+            report("已在别处处理或已过期。", scope: errorScope)
+            await refreshPending(generation: generation)
         } catch {
             if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
         }
@@ -2010,13 +2047,10 @@ final class RemoteMonitorStore {
                 server: server, sessionID: form.sessionID, formID: form.id, answer: answer
             )
             pendingForms.removeAll { $0.id == form.id }
-        } catch let error as RemoteError {
-            if error.statusCode == 409 {
-                report("已在别处处理。", scope: errorScope)
-                await refreshPending(generation: generation)
-            } else {
-                report(error.message, scope: errorScope)
-            }
+        } catch let error as RemoteError where Self.expiredInteraction(error) {
+            pendingForms.removeAll { $0.id == form.id }
+            report("已在别处处理或已过期。", scope: errorScope)
+            await refreshPending(generation: generation)
         } catch {
             if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
         }
@@ -2029,9 +2063,19 @@ final class RemoteMonitorStore {
         do {
             try await api.cancelForm(server: server, sessionID: form.sessionID, formID: form.id)
             pendingForms.removeAll { $0.id == form.id }
+        } catch let error as RemoteError where Self.expiredInteraction(error) {
+            pendingForms.removeAll { $0.id == form.id }
+            report("已在别处处理或已过期。", scope: errorScope)
+            await refreshPending(generation: generation)
         } catch {
             if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
         }
+    }
+
+    private static func expiredInteraction(_ error: RemoteError) -> Bool {
+        guard error.statusCode != 409 else { return true }
+        guard let code = error.code else { return false }
+        return [40902, 40404, 41001, 41002].contains(code)
     }
 
     private func report(_ message: String, scope: RemoteErrorScope) {

@@ -71,7 +71,10 @@ extension KimiClient {
             "decision": decision == .reject ? "rejected" : "approved",
         ]
         if decision == .always { body["scope"] = "session" }
-        if let message, !message.isEmpty { body["feedback"] = message }
+        if let message {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { body["feedback"] = trimmed }
+        }
         try await post(
             "/api/v1/sessions/\(sessionID)/interactions/\(requestID)", body: body
         )

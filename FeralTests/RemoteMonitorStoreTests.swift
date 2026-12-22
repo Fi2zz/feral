@@ -1023,7 +1023,7 @@ struct RemoteMonitorIsolationTests {
 
         await store.replyPermission(store.pendingPermissions[0], decision: .once)
 
-        #expect(store.sendError == "已在别处处理。")
+        #expect(store.sendError == "已在别处处理或已过期。")
         #expect(api.pendingCalls.count > before)
     }
 

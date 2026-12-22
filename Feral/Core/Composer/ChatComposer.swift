@@ -6,6 +6,7 @@ import UIKit
 struct ChatComposer: View {
     @Binding var text: String
     let isSending: Bool
+    var isStopping = false
     let isSearching: Bool
     let keyboardVisible: Bool
     let attachments: [PendingAttachment]
@@ -484,7 +485,13 @@ struct ChatComposer: View {
         delivery: ((RemoteDelivery) -> Void)?,
         sendIdentifier: String = "composer.send"
     ) -> some View {
-        if isSearching {
+        if isStopping {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: Self.controlSize, height: Self.controlSize)
+                .accessibilityLabel("正在停止")
+                .accessibilityIdentifier("composer.stop")
+        } else if isSearching {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: Self.controlSize, height: Self.controlSize)
@@ -718,11 +725,12 @@ struct ComposerTrailingControls: Equatable {
 
     static func resolve(
         isSending: Bool,
+        isStopping: Bool = false,
         canSend: Bool,
         hasDeliveryChoice: Bool
     ) -> ComposerTrailingControls {
         var controls = ComposerTrailingControls()
-        if isSending { controls.showsStop = true }
+        if isSending || isStopping { controls.showsStop = true }
         guard canSend else { return controls }
         if isSending {
             controls.showsDeliveryMenu = hasDeliveryChoice

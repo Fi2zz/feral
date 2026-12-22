@@ -296,26 +296,30 @@ struct RemoteSubagentSheet: View {
         if !pendingPermissions.isEmpty || !pendingForms.isEmpty {
             Divider()
             VStack(spacing: 10) {
-                ForEach(pendingPermissions) { request in
-                    RemotePermissionCard(request: request) { decision in
+                RemotePendingRequestList(
+                    permissions: pendingPermissions,
+                    forms: pendingForms,
+                    selectedSessionID: target.sessionID,
+                    onReplyPermission: { request, reply in
                         _Concurrency.Task {
                             await store.replyPermission(
-                                request, decision: decision, errorScope: .subagent
+                                request, decision: reply.decision,
+                                message: reply.message, errorScope: .subagent
                             )
                         }
-                    }
-                }
-                ForEach(pendingForms) { form in
-                    RemoteFormCard(form: form) { answer in
+                    },
+                    onReplyForm: { form, answer in
                         _Concurrency.Task {
                             await store.replyForm(form, answer: answer, errorScope: .subagent)
                         }
-                    } onCancel: {
+                    },
+                    onCancelForm: { form in
                         _Concurrency.Task {
                             await store.cancelForm(form, errorScope: .subagent)
                         }
                     }
-                }
+                )
+                .id(target.sessionID)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

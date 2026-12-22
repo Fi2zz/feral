@@ -567,23 +567,25 @@ struct RemoteSessionView: View {
             }
         }
 
-        ForEach(store.pendingPermissions) { request in
-            RemotePermissionCard(request: request, isSubagent: request.sessionID != store.selectedSessionID) { decision in
+        RemotePendingRequestList(
+            permissions: store.pendingPermissions,
+            forms: store.pendingForms,
+            selectedSessionID: store.selectedSessionID,
+            onReplyPermission: { request, reply in
                 _Concurrency.Task {
-                    await store.replyPermission(request, decision: decision)
+                    await store.replyPermission(
+                        request, decision: reply.decision, message: reply.message
+                    )
                 }
-            }
-        }
-
-        ForEach(store.pendingForms) { form in
-            RemoteFormCard(form: form, isSubagent: form.sessionID != store.selectedSessionID) { answer in
-                _Concurrency.Task {
-                    await store.replyForm(form, answer: answer)
-                }
-            } onCancel: {
+            },
+            onReplyForm: { form, answer in
+                _Concurrency.Task { await store.replyForm(form, answer: answer) }
+            },
+            onCancelForm: { form in
                 _Concurrency.Task { await store.cancelForm(form) }
             }
-        }
+        )
+        .id(session.id)
         .padding(.horizontal, 12)
 
         if let pendingError = store.pendingError {
@@ -621,6 +623,7 @@ struct RemoteSessionView: View {
         ChatComposer(
             text: $draft,
             isSending: store.isSelectedSessionWorking,
+            isStopping: store.stoppingSessionIDs.contains(session.id),
             isSearching: false,
             keyboardVisible: keyboardVisible,
             attachments: attachments,
