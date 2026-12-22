@@ -462,7 +462,7 @@ nonisolated struct RemoteClient: RemoteAPI {
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError {
-            throw RemoteError(Self.urlMessage(error))
+            throw RemoteError(Self.urlMessage(error), urlErrorCode: error.code.rawValue)
         }
         guard let http = response as? HTTPURLResponse else {
             throw RemoteError("这台电脑返回了无法识别的响应。")
@@ -520,7 +520,7 @@ nonisolated struct RemoteClient: RemoteAPI {
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError {
-            throw RemoteError(Self.urlMessage(error))
+            throw RemoteError(Self.urlMessage(error), urlErrorCode: error.code.rawValue)
         }
         guard let http = response as? HTTPURLResponse else {
             throw RemoteError("这台电脑返回了无法识别的响应。")
@@ -873,7 +873,7 @@ nonisolated struct RemoteClient: RemoteAPI {
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError {
-            throw RemoteError(Self.urlMessage(error))
+            throw RemoteError(Self.urlMessage(error), urlErrorCode: error.code.rawValue)
         }
         guard let http = response as? HTTPURLResponse else {
             throw RemoteError("这台电脑返回了无法识别的响应。")

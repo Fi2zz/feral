@@ -906,11 +906,23 @@ nonisolated struct RemotePendingRequests: Equatable, Sendable {
 nonisolated struct RemoteError: LocalizedError, Equatable, Sendable {
     var message: String
     var statusCode: Int?
+    var code: Int?
+    var urlErrorCode: Int?
+    var endpointUnavailable: Bool
 
     var errorDescription: String? { message }
 
-    init(_ message: String, statusCode: Int? = nil) {
+    init(
+        _ message: String,
+        statusCode: Int? = nil,
+        code: Int? = nil,
+        urlErrorCode: Int? = nil,
+        endpointUnavailable: Bool = false
+    ) {
         self.message = message
         self.statusCode = statusCode
+        self.code = code
+        self.urlErrorCode = urlErrorCode
+        self.endpointUnavailable = endpointUnavailable
     }
 }

@@ -32,33 +32,59 @@ nonisolated enum KimiAuthError: LocalizedError, Equatable {
 /// relay 与 KAP 的错误统一映射成 `RemoteError`。
 nonisolated enum KimiError {
     static func map(status: Int, data: Data) -> RemoteError {
+        let code = envelopeCode(data)
         let message = relayMessage(data) ?? envelopeMessage(data)
         let detail = message ?? "Kimi 请求失败（HTTP \(status)）。"
 
+        if code == 40101 || status == 401 {
+            return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401, code: code)
+        }
         if status == 404, detail.lowercased().contains("device tunnel is offline") {
             return RemoteError("设备离线，或电脑上已关闭远程控制。", statusCode: 404)
         }
-        if status == 401 {
-            return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
-        }
-        if let code = envelopeCode(data) {
-            switch code {
-            case 40101:
-                return RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
-            case 40401:
-                return RemoteError(detail, statusCode: 404)
-            case 40901, 40931:
-                return RemoteError(detail, statusCode: 409)
-            case 40001, 40927:
-                return RemoteError(detail, statusCode: 400)
-            default:
-                break
-            }
-        }
-        if status == 413 {
+        if status == 413, code == nil {
             return RemoteError("文件太大，relay 限制约 10 MiB / 30 秒。", statusCode: 413)
         }
-        return RemoteError(detail, statusCode: status)
+        let mappedStatus = mappedStatus(status: status, code: code)
+        return RemoteError(
+            detail,
+            statusCode: mappedStatus,
+            code: code,
+            endpointUnavailable: endpointUnavailable(status: status, data: data, code: code)
+        )
+    }
+
+    static func envelopeCode(_ data: Data) -> Int? {
+        struct Payload: Decodable { var code: Int? }
+        return (try? JSONDecoder().decode(Payload.self, from: data))?.code
+    }
+
+    private static func mappedStatus(status: Int, code: Int?) -> Int {
+        switch code {
+        case 40401: 404
+        case 40901, 40931: 409
+        case 40001, 40927: 400
+        default: status
+        }
+    }
+
+    private static func endpointUnavailable(status: Int, data: Data, code: Int?) -> Bool {
+        guard (status == 404 || status == 405), code == nil, !relayErrorEnvelope(data) else {
+            return false
+        }
+        if status == 405 { return true }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["statusCode"] as? Int == 404,
+              object["error"] as? String == "Not Found"
+        else { return false }
+        return true
+    }
+
+    private static func relayErrorEnvelope(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return object["error"] is [String: Any]
     }
 
     private static func relayMessage(_ data: Data) -> String? {
@@ -67,11 +93,6 @@ nonisolated enum KimiError {
             var error: Error?
         }
         return (try? JSONDecoder().decode(Payload.self, from: data))?.error?.message
-    }
-
-    private static func envelopeCode(_ data: Data) -> Int? {
-        struct Payload: Decodable { var code: Int? }
-        return (try? JSONDecoder().decode(Payload.self, from: data))?.code
     }
 
     private static func envelopeMessage(_ data: Data) -> String? {

@@ -149,6 +149,9 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         guard status == 200 else {
             throw KimiError.map(status: status, data: data)
         }
+        if let code = KimiError.envelopeCode(data), code != 0 {
+            throw KimiError.map(status: status, data: data)
+        }
     }
 
     private func send(
@@ -169,7 +172,12 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
-            throw RemoteError("Kimi 请求超时（relay 限制约 30 秒）。")
+            throw RemoteError(
+                "Kimi 请求超时（relay 限制约 30 秒）。",
+                urlErrorCode: error.code.rawValue
+            )
+        } catch let error as URLError {
+            throw RemoteError(error.localizedDescription, urlErrorCode: error.code.rawValue)
         }
     }
 
