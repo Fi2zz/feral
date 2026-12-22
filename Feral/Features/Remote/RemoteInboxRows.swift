@@ -43,6 +43,7 @@ struct RemoteOutboxRows: View {
     let items: [RemoteOutboxItem]
     let onRetry: (String) -> Void
     let onCancel: (String) -> Void
+    var onEdit: (String) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -51,16 +52,22 @@ struct RemoteOutboxRows: View {
                     Image(systemName: "arrow.clockwise.circle")
                         .font(.caption)
                         .foregroundStyle(.orange)
-                    Text("待发送")
+                    Text(statusText(item))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.orange)
-                    Text(item.text)
+                    Text(summary(item))
                         .font(.caption)
                         .lineLimit(1)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Button("重试") { onRetry(item.id) }
-                        .font(.caption2)
+                    Button(actionTitle(item)) {
+                        if item.state == .conflict || item.state == .attachmentExpired {
+                            onEdit(item.id)
+                        } else {
+                            onRetry(item.id)
+                        }
+                    }
+                    .font(.caption2)
                     Button {
                         onCancel(item.id)
                     } label: {
@@ -75,5 +82,24 @@ struct RemoteOutboxRows: View {
                 .background(.orange.opacity(0.08), in: .rect(cornerRadius: 12))
             }
         }
+    }
+
+    private func statusText(_ item: RemoteOutboxItem) -> String {
+        switch item.state {
+        case .pending: "待发送"
+        case .uncertain: "送达未确认"
+        case .conflict: "内容冲突"
+        case .attachmentExpired: "附件不可用"
+        }
+    }
+
+    private func actionTitle(_ item: RemoteOutboxItem) -> String {
+        item.state == .conflict || item.state == .attachmentExpired ? "编辑后重发" : "重试"
+    }
+
+    private func summary(_ item: RemoteOutboxItem) -> String {
+        if !item.text.isEmpty { return item.text }
+        let count = item.images.count + item.files.count
+        return count > 0 ? "\(count) 个附件" : (item.lastError ?? "空消息")
     }
 }

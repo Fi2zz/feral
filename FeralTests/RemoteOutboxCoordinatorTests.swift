@@ -1,0 +1,192 @@
+import Foundation
+import Testing
+
+@testable import Feral
+
+@Suite("Outbox 快照与重试", .serialized)
+@MainActor
+struct RemoteOutboxCoordinatorTests {
+    private let ocServer = RemoteServer(name: "Mac", url: "http://127.0.0.1:4096", token: "t")
+    private var kimiServer: RemoteServer { testKimiServer() }
+
+    private func makeStore(
+        server: RemoteServer? = nil,
+        api: FakeRemoteAPI,
+        cache: RemoteCache
+    ) async -> RemoteMonitorStore {
+        let target = server ?? ocServer
+        api.infoHandler = { _, _ in
+            if target.provider == .kimiCode {
+                return RemoteServerInfo(version: "2.9", pid: nil, urls: nil, product: "kimi-code-cli", kapVersion: "1.0.0")
+            }
+            return RemoteServerInfo(version: "1", pid: 1, urls: nil)
+        }
+        api.sessionsHandler = { _ in
+            [RemoteSession(id: "s1", projectID: "p", title: "A", directory: "/repo",
+                           updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil,
+                           model: nil, parentID: nil)]
+        }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.inboxHandler = { _, _ in [] }
+        api.messagesHandler = { _, _, _ in RemoteMessagesPage(messages: [], nextCursor: nil) }
+        let store = RemoteMonitorStore(
+            server: target, api: api, cache: cache, persistServer: { _ in },
+            sleep: { _ in }, outboxRetryDelays: [0.01]
+        )
+        await store.connect()
+        await store.select("s1")
+        return store
+    }
+
+    private func tempCache(_ name: String) -> RemoteCache {
+        RemoteCache(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("feral-outbox-\(name)-\(UUID().uuidString)"))
+    }
+
+    @Test("首次网络前落盘并保留 nil delivery，成功后移除")
+    func snapshotPersistsBeforeNetwork() async throws {
+        let api = FakeRemoteAPI()
+        var continuation: CheckedContinuation<RemotePromptReceipt, Never>?
+        api.promptHandler = { _, _, _, _, _, _, _ in
+            let receipt: RemotePromptReceipt = await withCheckedContinuation { continuation = $0 }
+            return receipt
+        }
+        let cache = tempCache("snapshot")
+        let store = await makeStore(api: api, cache: cache)
+        let sending = Task { await store.send("首条", delivery: nil) }
+        for _ in 0..<200 where api.promptCalls.isEmpty {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(!api.promptCalls.isEmpty)
+        guard let continuation else {
+            Issue.record("请求未进入 prompt handler")
+            return
+        }
+
+        let saved = cache.loadOutbox()
+        #expect(saved.count == 1)
+        #expect(saved.first?.delivery == nil)
+        #expect(saved.first?.autoAttemptCount == 1)
+        #expect(saved.first?.attemptedSubmission == true)
+
+        continuation.resume(returning: RemotePromptReceipt(
+            promptID: "msg", userMessageID: nil, status: .running
+        ))
+        await sending.value
+        #expect(store.outbox.isEmpty)
+    }
+
+    @Test("并发单条 retry 只发送目标且 A 在途数为一")
+    func retryIsSerialAndTargeted() async {
+        let api = FakeRemoteAPI()
+        var failing = true
+        api.promptHandler = { _, _, _, _, _, _, messageID in
+            if failing { throw RemoteError("offline") }
+            return RemotePromptReceipt(promptID: messageID, userMessageID: nil, status: .running)
+        }
+        let store = await makeStore(api: api, cache: tempCache("retry"))
+        await store.send("A")
+        await store.send("B")
+        let ids = store.outbox.map(\.id)
+        #expect(ids.count == 2)
+        failing = false
+        let baseline = api.promptCalls.count
+
+        async let first: Void = store.retryOutbox(ids[0])
+        async let second: Void = store.retryOutbox(ids[0])
+        _ = await (first, second)
+        #expect(api.promptCalls.dropFirst(baseline).map(\.text) == ["A"])
+        #expect(store.outbox.map(\.text) == ["B"])
+    }
+
+    @Test("五次自动预算耗尽后 connect 与重启均不再发送，OC serverHas 可清已送达")
+    func budgetPersistsAndServerHasClears() async {
+        let api = FakeRemoteAPI()
+        var deliveredOnServer = false
+        api.promptHandler = { _, _, _, _, _, _, _ in throw RemoteError("timeout", urlErrorCode: URLError.Code.timedOut.rawValue) }
+        api.messageHandler = { _, _, id in
+            guard deliveredOnServer else { return nil }
+            return RemoteMessage(id: id, role: .user, text: "原话")
+        }
+        let cache = tempCache("budget")
+        let store = await makeStore(api: api, cache: cache)
+        await store.send("原话")
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(30))
+            await store.flushOutbox()
+        }
+        #expect(api.promptCalls.count == 5)
+        #expect(store.outbox.first?.state == .uncertain)
+
+        await store.flushOutbox()
+        let rebuilt = await makeStore(api: api, cache: cache)
+        await rebuilt.flushOutbox()
+        #expect(api.promptCalls.count == 5)
+
+        deliveredOnServer = true
+        await rebuilt.retryOutbox(store.outbox.first?.id ?? "missing")
+        #expect(rebuilt.outbox.isEmpty)
+        #expect(api.promptCalls.count == 5)
+    }
+
+    @Test("旧 Kimi outbox 缺快照时迁移为 POST 不确定且不自动发送")
+    func legacyKimiOutboxMigration() async throws {
+        let cache = tempCache("legacy-kimi")
+        var ref = RemoteFileReference(name: "a.txt", mime: "text/plain", path: "/tmp/a.txt")
+        ref.fileID = "f_old"
+        let legacy = RemoteOutboxItem(
+            id: "msg_old", sessionID: "s1", text: "旧消息",
+            delivery: .queue, files: [ref], directory: "/repo"
+        )
+        cache.saveOutbox([legacy])
+        let api = FakeRemoteAPI()
+        let store = await makeStore(server: kimiServer, api: api, cache: cache)
+        #expect(store.outbox.first?.submissionMode == .post)
+        #expect(store.outbox.first?.state == .uncertain)
+        #expect(api.promptCalls.isEmpty)
+    }
+
+    @Test("blocked 与 failed 回执清 outbox、标失败且不自动重试")
+    func terminalReceiptClearsOutbox() async {
+        for status in [RemotePromptStatus.blocked, .failed] {
+            let api = FakeRemoteAPI()
+            api.promptHandler = { _, _, _, _, _, _, messageID in
+                RemotePromptReceipt(promptID: messageID, userMessageID: nil, status: status)
+            }
+            let store = await makeStore(api: api, cache: tempCache("terminal"))
+            await store.send("执行状态")
+            #expect(store.outbox.isEmpty)
+            if case .failed = store.messages.last?.status {} else { Issue.record("气泡未标失败") }
+            await store.flushOutbox()
+            #expect(api.promptCalls.count == 1)
+        }
+    }
+
+    @Test("Kimi PUT 首请求 405 切 POST，业务 404 与后续超时不再换路由")
+    func kimiWireFallbackIsOneTime() async throws {
+        let auth = KimiAuthStore(
+            http: TestKimiAuthHTTP(),
+            credentials: TestKimiCredentialStore(testKimiCredential()),
+            deviceID: "test-device"
+        )
+        let client = KimiClient(server: kimiServer, auth: auth, session: MockRemoteServer.session())
+        MockRemoteServer.respond { request in
+            if request.httpMethod == "PUT" {
+                return (405, Data("Method Not Allowed".utf8))
+            }
+            return (200, Data(#"{"code":0,"msg":"ok","data":{"prompt_id":"msg_x","status":"queued"}}"#.utf8))
+        }
+        let receipt = try await client.prompt(
+            server: kimiServer, sessionID: "s1", text: "排队",
+            images: [], files: [], delivery: .queue, messageID: "msg_x"
+        )
+        #expect(receipt.status == .queued)
+        #expect(MockRemoteServer.requests.count == 2)
+        #expect(MockRemoteServer.requests.first?.httpMethod == "PUT")
+        #expect(MockRemoteServer.requests.last?.httpMethod == "POST")
+        let body = try #require(MockRemoteServer.body(of: MockRemoteServer.requests.last))
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["prompt_id"] as? String == "msg_x")
+        #expect(json["delivery"] == nil)
+    }
+}

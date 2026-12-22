@@ -51,11 +51,15 @@ protocol RemoteAPI: Sendable {
     ) async throws -> [String]
     func inbox(server: RemoteServer, sessionID: String) async throws -> [RemoteInboxItem]
     func cancelInbox(server: RemoteServer, sessionID: String, inputID: String) async throws
+    func message(
+        server: RemoteServer, sessionID: String, messageID: String
+    ) async throws -> RemoteMessage?
     func prompt(
         server: RemoteServer, sessionID: String, text: String,
         images: [RemoteImage], files: [RemoteFileReference],
         delivery: RemoteDelivery?, messageID: String
     ) async throws -> RemotePromptReceipt
+    func prompt(_ request: RemotePromptRequest) async throws -> RemotePromptReceipt
     func media(server: RemoteServer, sessionID: String, fileID: String) async throws -> Data
     func interrupt(server: RemoteServer, sessionID: String) async throws
     func markViewed(server: RemoteServer, sessionID: String, idle: Int64) async throws
@@ -74,6 +78,21 @@ protocol RemoteAPI: Sendable {
 }
 
 extension RemoteAPI {
+    func message(
+        server: RemoteServer, sessionID: String, messageID: String
+    ) async throws -> RemoteMessage? {
+        try await messagesPage(server: server, sessionID: sessionID, cursor: nil)
+            .messages.first { $0.id == messageID }
+    }
+
+    func prompt(_ request: RemotePromptRequest) async throws -> RemotePromptReceipt {
+        try await prompt(
+            server: request.server, sessionID: request.sessionID, text: request.text,
+            images: request.images, files: request.files,
+            delivery: request.delivery, messageID: request.messageID
+        )
+    }
+
     /// Kimi 的 `messagesPage` 游标是轮次 ordinal，可按数字比较；OpenCode 保持不透明。
     var cursorIsNumericOrdinal: Bool { false }
 
@@ -653,6 +672,19 @@ nonisolated struct RemoteClient: RemoteAPI {
         )
     }
 
+    func message(
+        server: RemoteServer, sessionID: String, messageID: String
+    ) async throws -> RemoteMessage? {
+        do {
+            let payload: DataPayload<MessagePayload> = try await getRaw(
+                "/api/session/\(sessionID)/message/\(messageID)", server: server
+            )
+            return Self.message(from: payload.data)
+        } catch let error as RemoteError where error.statusCode == 404 {
+            return nil
+        }
+    }
+
     func prompt(
         server: RemoteServer, sessionID: String, text: String,
         images: [RemoteImage], files: [RemoteFileReference],
@@ -686,12 +718,21 @@ nonisolated struct RemoteClient: RemoteAPI {
             delivery: delivery?.rawValue,
             metadata: files.isEmpty ? nil : Body.Metadata(attachments: files)
         )
-        try await send(
+        let data = try await send(
             "/api/session/\(sessionID)/prompt",
             method: "POST", server: server, body: try encode(body), timeout: 30
         )
+        return Self.promptReceipt(data: data, messageID: messageID)
+    }
+
+    private static func promptReceipt(data: Data, messageID: String) -> RemotePromptReceipt {
+        struct Payload: Decodable { var status: String? }
+        struct Envelope: Decodable { var data: Payload? }
+        let statusText = (try? JSONDecoder().decode(Envelope.self, from: data))?.data?.status
+            ?? (try? JSONDecoder().decode(Payload.self, from: data))?.status
         return RemotePromptReceipt(
-            promptID: messageID, userMessageID: nil, status: .running
+            promptID: messageID, userMessageID: nil,
+            status: RemotePromptStatus(rawValue: statusText ?? "running") ?? .running
         )
     }
 

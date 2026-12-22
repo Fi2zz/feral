@@ -61,6 +61,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     var messagesHandler: (RemoteServer, String, String?) async throws -> RemoteMessagesPage = { _, _, _ in
         RemoteMessagesPage(messages: [])
     }
+    var messageHandler: (RemoteServer, String, String) async throws -> RemoteMessage? = { _, _, _ in nil }
     var inboxHandler: (RemoteServer, String) async throws -> [RemoteInboxItem] = { _, _ in [] }
     var cancelInboxHandler: (RemoteServer, String, String) async throws -> Void = { _, _, _ in }
     var promptHandler: (
@@ -84,7 +85,7 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
 
     private(set) var infoCalls: [(server: RemoteServer, url: String)] = []
     private(set) var activeCalls: [RemoteServer] = []
-    private(set) var promptCalls: [(
+    var promptCalls: [(
         sessionID: String, text: String, images: [RemoteImage],
         files: [RemoteFileReference], delivery: RemoteDelivery?, messageID: String
     )] = []
@@ -246,6 +247,10 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         return try await messagesHandler(server, sessionID, cursor)
     }
 
+    func message(server: RemoteServer, sessionID: String, messageID: String) async throws -> RemoteMessage? {
+        try await messageHandler(server, sessionID, messageID)
+    }
+
     func sessionDiffFiles(
         server: RemoteServer, sessionID: String, from userMessageID: String
     ) async throws -> [String] {
@@ -259,6 +264,14 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
 
     func cancelInbox(server: RemoteServer, sessionID: String, inputID: String) async throws {
         try await cancelInboxHandler(server, sessionID, inputID)
+    }
+
+    func prompt(_ request: RemotePromptRequest) async throws -> RemotePromptReceipt {
+        try await prompt(
+            server: request.server, sessionID: request.sessionID, text: request.text,
+            images: request.images, files: request.files,
+            delivery: request.delivery, messageID: request.messageID
+        )
     }
 
     func prompt(

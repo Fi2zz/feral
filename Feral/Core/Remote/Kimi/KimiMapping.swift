@@ -171,7 +171,8 @@ extension KimiMapping {
             id: item.itemID,
             role: .user,
             text: item.text ?? "",
-            images: images
+            images: images,
+            promptIDs: item.promptIDs ?? []
         )
     }
 

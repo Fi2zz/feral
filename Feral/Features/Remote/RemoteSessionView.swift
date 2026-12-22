@@ -15,6 +15,9 @@ struct RemoteSessionView: View {
     @State private var attachments: [PendingAttachment] = []
     @State private var editingAttachmentID: UUID?
     @State private var remoteFiles: [RemoteFileAttachment] = []
+    @State private var restoredOutboxFiles: [RemoteFileReference] = []
+    @State private var restoredOutboxImages: [RemoteImage] = []
+    @State private var editingOutboxID: String?
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
@@ -493,6 +496,9 @@ struct RemoteSessionView: View {
         attachments = []
         editingAttachmentID = nil
         remoteFiles = []
+        restoredOutboxFiles = []
+        restoredOutboxImages = []
+        editingOutboxID = nil
         previewFile = nil
         previewContent = .loading
         quickLookURL = nil
@@ -649,8 +655,28 @@ struct RemoteSessionView: View {
                 _Concurrency.Task { await store.retryOutbox(id) }
             } onCancel: { id in
                 store.cancelOutbox(id)
+            } onEdit: { id in
+                guard let item = store.outbox.first(where: { $0.id == id }) else { return }
+                draft = item.text
+                restoredOutboxFiles = item.files
+                restoredOutboxImages = item.images
+                editingOutboxID = item.id
             }
             .padding(.horizontal, 12)
+        }
+
+        if !restoredOutboxFiles.isEmpty || !restoredOutboxImages.isEmpty {
+            HStack {
+                Text("已恢复 \(restoredOutboxFiles.count + restoredOutboxImages.count) 个附件")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Button("移除恢复附件") {
+                    restoredOutboxFiles = []
+                    restoredOutboxImages = []
+                }
+                .font(.caption2)
+            }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -704,23 +730,26 @@ struct RemoteSessionView: View {
             return
         }
         let text = explicitText ?? draft
-        let images = pendingImages
-        let files = remoteFiles.compactMap(\.reference)
+        let images = pendingImages + restoredOutboxImages
+        let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
+        let replacingID = editingOutboxID
         draft = ""
         attachments = []
         remoteFiles = []
+        restoredOutboxFiles = []
+        restoredOutboxImages = []
+        editingOutboxID = nil
         uploadTasks.removeAll()
         _Concurrency.Task {
-            await store.send(
-                text, images: images, files: files, delivery: selectedDelivery
-            ) { messageID in
-                // 远程也走 ConversationKit 的 Push and Pin：本地这条用户消息
-                // 一出现就钉在顶部，回答在下面长出来。
+            await store.sendDraft(RemoteSendDraft(
+                sessionID: session.id, text: text, images: images,
+                files: files, delivery: selectedDelivery
+            ), onUserMessageAppended: { messageID in
                 scroll.userDidSend()
                 scroll.pinToTop(messageID)
-            }
+            }, replacingOutboxID: replacingID)
         }
     }
 

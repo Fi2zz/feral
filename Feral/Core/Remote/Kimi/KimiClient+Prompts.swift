@@ -10,44 +10,73 @@ extension KimiClient {
         delivery: RemoteDelivery?,
         messageID: String
     ) async throws -> RemotePromptReceipt {
-        var content: [[String: Any]] = [["type": "text", "text": text]]
-        for image in images {
-            guard let data = image.data else { continue }
-            content.append([
-                "type": "image",
-                "source": [
-                    "kind": "base64",
-                    "media_type": image.mime,
-                    "data": data.base64EncodedString(),
-                ],
-            ])
+        try await prompt(RemotePromptRequest(
+            server: server, sessionID: sessionID, text: text, images: images,
+            files: files, delivery: delivery, messageID: messageID,
+            submissionMode: nil, contentData: nil, allowRouteFallback: true
+        ))
+    }
+
+    func prompt(_ request: RemotePromptRequest) async throws -> RemotePromptReceipt {
+        let mode = request.submissionMode ?? .put
+        do {
+            return try await performPrompt(request, mode: mode)
+        } catch let error as RemoteError
+            where mode == .put && request.allowRouteFallback && error.endpointUnavailable {
+            return try await performPrompt(request, mode: .post)
         }
-        let body = try JSONSerialization.data(withJSONObject: [
-            "prompt_id": messageID,
-            "content": content,
-        ])
-        let path = delivery == .steer
-            ? "/api/v1/sessions/\(sessionID)/steer"
-            : "/api/v1/sessions/\(sessionID)/prompts"
+    }
+
+    private func performPrompt(
+        _ request: RemotePromptRequest, mode: RemoteSubmissionMode
+    ) async throws -> RemotePromptReceipt {
+        let content = try content(from: request)
+        var body: [String: Any] = ["content": content]
+        let path: String
+        if mode == .post {
+            path = request.delivery == .steer
+                ? "/api/v1/sessions/\(request.sessionID)/steer"
+                : "/api/v1/sessions/\(request.sessionID)/prompts"
+            body["prompt_id"] = request.messageID
+        } else {
+            path = "/api/v1/sessions/\(request.sessionID)/prompts/\(request.messageID)"
+            if let delivery = request.delivery {
+                body["delivery"] = delivery.rawValue
+            }
+        }
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
         let receipt: KimiPromptReceiptDTO = try await envelope(
-            path, method: "POST", body: body
+            path, method: mode == .post ? "POST" : "PUT", body: bodyData
         )
-        return receipt.receipt(fallbackID: messageID)
+        return receipt.receipt(fallbackID: request.messageID)
+    }
+
+    private func content(from request: RemotePromptRequest) throws -> [[String: Any]] {
+        let data = try request.contentData ?? KimiPromptContentBuilder.data(
+            text: request.text, images: request.images, files: request.files
+        )
+        guard let content = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw RemoteError("无法构造消息内容快照。")
+        }
+        return content
     }
 
     func inbox(server: RemoteServer, sessionID: String) async throws -> [RemoteInboxItem] {
-        let page: KimiInboxPage = try await envelope(
-            "/api/v1/sessions/\(sessionID)/prompts"
-        )
-        return (page.queued ?? []).map { prompt in
-            RemoteInboxItem(
-                id: prompt.promptID,
-                sessionID: sessionID,
-                text: prompt.text,
-                delivery: .queue,
-                isCompaction: false
-            )
+        let page: KimiInboxPage = try await envelope("/api/v1/sessions/\(sessionID)/prompts")
+        let queued = (page.queued ?? []).map {
+            inboxItem($0, sessionID: sessionID, delivery: .queue)
         }
+        guard let active = page.active else { return queued }
+        return [inboxItem(active, sessionID: sessionID, delivery: .steer)] + queued
+    }
+
+    private func inboxItem(
+        _ prompt: KimiPromptDTO, sessionID: String, delivery: RemoteDelivery
+    ) -> RemoteInboxItem {
+        RemoteInboxItem(
+            id: prompt.promptID, sessionID: sessionID,
+            text: prompt.text, delivery: delivery, isCompaction: false
+        )
     }
 
     func cancelInbox(server: RemoteServer, sessionID: String, inputID: String) async throws {
@@ -63,42 +92,42 @@ private nonisolated struct KimiPromptReceiptDTO: Decodable {
     var promptID: String
     var userMessageID: String?
     var status: String?
+    var acceptedAs: String?
 
     private enum CodingKeys: String, CodingKey {
         case promptID = "prompt_id"
         case userMessageID = "user_message_id"
         case status
+        case acceptedAs = "accepted_as"
     }
 
     func receipt(fallbackID: String) -> RemotePromptReceipt {
-        RemotePromptReceipt(
+        let fallback: RemotePromptStatus = acceptedAs == "queue" ? .queued : .running
+        return RemotePromptReceipt(
             promptID: promptID.isEmpty ? fallbackID : promptID,
             userMessageID: userMessageID,
-            status: RemotePromptStatus(rawValue: status ?? "") ?? .running
+            status: status.flatMap(RemotePromptStatus.init(rawValue:)) ?? fallback
         )
     }
 }
 
 private nonisolated struct KimiInboxPage: Decodable {
+    var active: KimiPromptDTO?
     var queued: [KimiPromptDTO]?
 }
 
 private nonisolated struct KimiPromptDTO: Decodable {
     var promptID: String
-    var status: String?
     var content: [KimiPromptContentDTO]?
 
     private enum CodingKeys: String, CodingKey {
         case promptID = "prompt_id"
-        case status
         case content
     }
 
     var text: String {
-        (content ?? [])
-            .filter { $0.type == "text" }
-            .compactMap(\.text)
-            .joined(separator: "\n")
+        (content ?? []).filter { $0.type == "text" }
+            .compactMap(\.text).joined(separator: "\n")
     }
 }
 

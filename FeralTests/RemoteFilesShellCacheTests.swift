@@ -104,7 +104,10 @@ struct RemoteFilesShellCacheTests {
         api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
         var fail = true
         api.promptHandler = { _, _, _, _, _, _, messageID in if fail { throw RemoteError("offline") }; return RemotePromptReceipt(promptID: messageID, status: .running) }
-        let store = RemoteMonitorStore(server: server, api: api, cache: cache, persistServer: { _ in }, sleep: { _ in })
+        let store = RemoteMonitorStore(
+            server: server, api: api, cache: cache, persistServer: { _ in },
+            sleep: { _ in }, outboxRetryDelays: [0.01]
+        )
         await store.connect()
         await store.select("s1")
 
@@ -112,6 +115,7 @@ struct RemoteFilesShellCacheTests {
         #expect(store.outbox.map(\.text) == ["离线消息"])
 
         fail = false
+        try? await Task.sleep(for: .milliseconds(30))
         await store.flushOutbox()
         #expect(store.outbox.isEmpty)
     }

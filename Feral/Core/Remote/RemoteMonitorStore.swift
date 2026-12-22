@@ -89,8 +89,11 @@ final class RemoteMonitorStore {
     private(set) var connectionGeneration = 0
     private(set) var subagentError: String?
 
-    private let api: any RemoteAPI
-    private let cache: RemoteCache
+    let api: any RemoteAPI
+    let cache: RemoteCache
+    let outboxRetryDelays: [TimeInterval]
+    let outboxCoordinator = RemoteOutboxCoordinator()
+    var kimiPutUnavailable = false
     private let defaults: UserDefaults
     private let persistServer: @Sendable (RemoteServer) -> Void
     private let sleep: @Sendable (TimeInterval) async -> Void
@@ -133,7 +136,8 @@ final class RemoteMonitorStore {
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
             try? await Task.sleep(for: .seconds(seconds))
         },
-        stopTimeout: TimeInterval = 20
+        stopTimeout: TimeInterval = 20,
+        outboxRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15]
     ) {
         self.server = server
         self.capabilities = .forProvider(server.provider)
@@ -143,8 +147,9 @@ final class RemoteMonitorStore {
         self.persistServer = persistServer
         self.sleep = sleep
         self.stopTimeout = stopTimeout
+        self.outboxRetryDelays = outboxRetryDelays
         self.models = self.cache.loadModels() ?? []
-        self.outbox = self.cache.loadOutbox()
+        self.outbox = Self.migratedOutbox(self.cache.loadOutbox(), provider: server.provider)
         self.pinnedSessionIDs = Set(defaults.stringArray(forKey: "feral.remote.pins.\(server.id)") ?? [])
         self.pinnedProjectIDs = Set(defaults.stringArray(forKey: "feral.remote.projectPins.\(server.id)") ?? [])
         self.mutedSessionIDs = Set(defaults.stringArray(forKey: "feral.remote.muted.\(server.id)") ?? [])
@@ -572,63 +577,53 @@ final class RemoteMonitorStore {
 
     // MARK: - Outbox
 
-    func flushOutbox() async {
-        guard phase == .connected, !outbox.isEmpty else { return }
-        var remaining: [RemoteOutboxItem] = []
-        for item in outbox {
-            var updated = item
-            if !updated.files.isEmpty {
-                let directory = updated.directory.isEmpty
-                    ? (sessions.first { $0.id == updated.sessionID }?.directory ?? "")
-                    : updated.directory
-                if !directory.isEmpty {
-                    var live: [RemoteFileReference] = []
-                    var expired = false
-                    for file in updated.files {
-                        do {
-                            _ = try await api.fileSize(
-                                server: server, directory: directory, path: file.path
-                            )
-                            live.append(file)
-                        } catch let error as RemoteError where error.statusCode == 404 {
-                            expired = true
-                        } catch {
-                            live.append(file)
-                        }
-                    }
-                    if live.count != updated.files.count {
-                        updated.files = live
-                        sendError = "有文件已过期，请重新上传。"
-                    }
-                    if expired, live.isEmpty, updated.images.isEmpty,
-                       updated.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        // 纯文件消息没有可发的内容：丢掉，避免无限重试。
-                        sendError = "文件已过期，请重新上传。"
-                        continue
-                    }
-                }
-            }
-            do {
-                _ = try await api.prompt(
-                    server: server, sessionID: updated.sessionID, text: updated.text,
-                    images: updated.images, files: updated.files,
-                    delivery: updated.delivery, messageID: updated.id
-                )
-            } catch {
-                remaining.append(updated)
-            }
-        }
-        outbox = remaining
+    func updateOutboxItem(_ item: RemoteOutboxItem) {
+        guard let index = outbox.firstIndex(where: { $0.id == item.id }) else { return }
+        outbox[index] = item
         cache.saveOutbox(outbox)
     }
 
-    func retryOutbox(_ id: String) async {
-        await flushOutbox()
-    }
-
-    func cancelOutbox(_ id: String) {
+    func removeOutboxItem(_ id: String) {
+        outboxCoordinator.cancel(id)
         outbox.removeAll { $0.id == id }
         cache.saveOutbox(outbox)
+    }
+
+    func saveOutbox() {
+        cache.saveOutbox(outbox)
+    }
+
+    func reportOutboxError(_ message: String) {
+        sendError = message
+    }
+
+    func appendOutboxInbox(_ item: RemoteInboxItem) {
+        guard !inbox.contains(where: { $0.id == item.id }) else { return }
+        inbox.append(item)
+        cache.saveInbox(inbox, sessionID: item.sessionID)
+    }
+
+    func setOutboxMessageStatus(_ id: String, status: RemoteMessageStatus) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].status = status
+    }
+
+    static func migratedOutbox(
+        _ items: [RemoteOutboxItem], provider: RemoteProvider
+    ) -> [RemoteOutboxItem] {
+        guard provider == .kimiCode else { return items }
+        return items.map { item in
+            var migrated = item
+            if item.submissionMode == nil {
+                migrated.submissionMode = .post
+                migrated.attemptedSubmission = true
+            }
+            if item.contentData == nil {
+                migrated.state = .uncertain
+                migrated.lastError = "旧版待发消息需要先核对，再编辑重发。"
+            }
+            return migrated
+        }
     }
 
     // MARK: - Control surface
@@ -997,7 +992,7 @@ final class RemoteMonitorStore {
         onUserMessageAppended: ((String) -> Void)? = nil
     ) async {
         guard let sessionID = selectedSessionID else { return }
-        await send(RemoteSendDraft(
+        await sendDraft(RemoteSendDraft(
             sessionID: sessionID, text: text, images: images,
             files: files, delivery: delivery
         ), onUserMessageAppended: onUserMessageAppended)
@@ -1007,15 +1002,16 @@ final class RemoteMonitorStore {
         to sessionID: String, text: String,
         onUserMessageAppended: ((String) -> Void)? = nil
     ) async {
-        await send(
+        await sendDraft(
             RemoteSendDraft(sessionID: sessionID, text: text),
             onUserMessageAppended: onUserMessageAppended
         )
     }
 
-    private func send(
+    func sendDraft(
         _ draft: RemoteSendDraft,
-        onUserMessageAppended: ((String) -> Void)? = nil
+        onUserMessageAppended: ((String) -> Void)? = nil,
+        replacingOutboxID: String? = nil
     ) async {
         let sessionID = draft.sessionID
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1027,34 +1023,31 @@ final class RemoteMonitorStore {
         ))
         onUserMessageAppended?(messageID)
         sendError = nil
-        do {
-            let receipt = try await api.prompt(
-                server: server, sessionID: sessionID, text: trimmed,
-                images: draft.images, files: draft.files,
-                delivery: draft.delivery, messageID: messageID
-            )
-            if let index = messages.firstIndex(where: { $0.id == messageID }) {
-                messages[index].status = .sent
+        var item = RemoteOutboxItem(
+            id: messageID, sessionID: sessionID, text: trimmed,
+            delivery: draft.delivery, images: draft.images, files: draft.files,
+            directory: sessions.first { $0.id == sessionID }?.directory ?? ""
+        )
+        if server.provider == .kimiCode {
+            item.submissionMode = kimiPutUnavailable ? .post : .put
+            do {
+                item.contentData = try KimiPromptContentBuilder.data(
+                    text: trimmed, images: draft.images, files: draft.files
+                )
+            } catch {
+                item.state = .attachmentExpired
+                item.lastError = error.localizedDescription
             }
-            if receipt.status == .queued, !inbox.contains(where: { $0.id == receipt.promptID }) {
-                inbox.append(RemoteInboxItem(
-                    id: receipt.promptID, sessionID: sessionID, text: trimmed,
-                    delivery: draft.delivery ?? .queue, isCompaction: false
-                ))
-            }
-        } catch {
-            let remoteMessage = (error as? RemoteError)?.message
-                ?? Self.visibleMessage(error) ?? "发送已中断，请重试。"
-            if let index = messages.firstIndex(where: { $0.id == messageID }) {
-                messages[index].status = .failed(remoteMessage)
-            }
-            outbox.append(RemoteOutboxItem(
-                id: messageID, sessionID: sessionID, text: trimmed,
-                delivery: draft.delivery ?? .queue, images: draft.images, files: draft.files,
-                directory: sessions.first { $0.id == sessionID }?.directory ?? ""
-            ))
-            cache.saveOutbox(outbox)
-            sendError = remoteMessage
+        }
+        outbox.append(item)
+        saveOutbox()
+        if let replacingOutboxID { removeOutboxItem(replacingOutboxID) }
+        guard item.state == .pending else {
+            setOutboxMessageStatus(messageID, status: .failed(item.lastError ?? "附件不可用"))
+            return
+        }
+        await outboxCoordinator.run { [weak self] in
+            await self?.attemptOutbox(messageID, manual: false)
         }
     }
 
