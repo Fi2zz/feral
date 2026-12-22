@@ -48,6 +48,9 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     ) async throws -> String = { _, _, _, _, _, _ in
         throw RemoteError("no upload")
     }
+    var uploadPromptAttachmentHandler: (RemoteServer, URL, String, String) async throws -> RemoteUploadedFile = { _, _, _, _ in
+        throw RemoteError("no prompt upload")
+    }
     private(set) var findFilesCalls: [(directory: String, query: String, limit: Int)] = []
     var shellsHandler: (RemoteServer, String) async throws -> [RemoteShell] = { _, _ in [] }
     var shellOutputHandler: (RemoteServer, String, String) async throws -> String = { _, _, _ in "" }
@@ -210,6 +213,12 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         tmp: String, progress: @escaping (Int64) -> Void
     ) async throws -> String {
         try await uploadFileHandler(server, directory, sourceURL, name, tmp, progress)
+    }
+
+    func uploadPromptAttachment(
+        server: RemoteServer, sourceURL: URL, name: String, mime: String
+    ) async throws -> RemoteUploadedFile {
+        try await uploadPromptAttachmentHandler(server, sourceURL, name, mime)
     }
 
     func runningShells(server: RemoteServer, directory: String) async throws -> [RemoteShell] {

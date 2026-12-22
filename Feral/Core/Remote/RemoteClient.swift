@@ -37,6 +37,9 @@ protocol RemoteAPI: Sendable {
         server: RemoteServer, directory: String, sourceURL: URL, name: String,
         tmp: String, progress: @escaping (Int64) -> Void
     ) async throws -> String
+    func uploadPromptAttachment(
+        server: RemoteServer, sourceURL: URL, name: String, mime: String
+    ) async throws -> RemoteUploadedFile
     func runningShells(server: RemoteServer, directory: String) async throws -> [RemoteShell]
     func shellOutput(server: RemoteServer, directory: String, shellID: String) async throws -> String
     func stopShell(server: RemoteServer, directory: String, shellID: String) async throws
@@ -144,6 +147,12 @@ extension RemoteAPI {
         tmp: String, progress: @escaping (Int64) -> Void
     ) async throws -> String {
         throw RemoteError("这台电脑不支持上传文件。")
+    }
+
+    func uploadPromptAttachment(
+        server: RemoteServer, sourceURL: URL, name: String, mime: String
+    ) async throws -> RemoteUploadedFile {
+        throw RemoteError("这台电脑不支持上传提示词附件。")
     }
 }
 

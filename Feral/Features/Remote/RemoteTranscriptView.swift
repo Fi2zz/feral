@@ -168,17 +168,26 @@ struct RemoteTranscriptView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(message.files) { file in
-                                Button {
-                                    onOpenFile(file.path)
-                                } label: {
-                                    Label(file.name, systemImage: "doc.text")
+                                if file.fileID != nil {
+                                    Label(file.name, systemImage: "doc")
                                         .font(.caption)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 7)
                                         .background(.secondary.opacity(0.1), in: .capsule)
+                                        .accessibilityLabel("附件 \(file.name)")
+                                } else {
+                                    Button {
+                                        onOpenFile(file.path)
+                                    } label: {
+                                        Label(file.name, systemImage: "doc.text")
+                                            .font(.caption)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(.secondary.opacity(0.1), in: .capsule)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("打开 \(file.name)")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("打开 \(file.name)")
                             }
                         }
                     }

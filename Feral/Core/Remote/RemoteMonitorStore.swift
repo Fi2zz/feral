@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 nonisolated enum RemoteErrorScope: Sendable {
     case root
@@ -101,6 +102,7 @@ final class RemoteMonitorStore {
     let outboxRetryDelays: [TimeInterval]
     let outboxCoordinator = RemoteOutboxCoordinator()
     var kimiPutUnavailable = false
+    var promptUploadUnavailable = false
     private let defaults: UserDefaults
     private let persistServer: @Sendable (RemoteServer) -> Void
     private let sleep: @Sendable (TimeInterval) async -> Void
@@ -874,6 +876,9 @@ final class RemoteMonitorStore {
     }
 
     var supportsFileUpload: Bool {
+        if server.provider == .kimiCode {
+            return serverInfo?.capabilities?.fileUpload == true && !promptUploadUnavailable
+        }
         guard let tmp = serverInfo?.paths?.tmp else { return false }
         return !tmp.isEmpty
     }
@@ -903,6 +908,34 @@ final class RemoteMonitorStore {
             server: server, directory: directory, sourceURL: sourceURL,
             name: name, tmp: tmp, progress: progress
         )
+    }
+
+    func uploadAttachment(
+        directory: String, sourceURL: URL, name: String,
+        progress: @escaping (Int64) -> Void
+    ) async throws -> RemoteFileReference {
+        let mime = UTType(filenameExtension: (name as NSString).pathExtension)?
+            .preferredMIMEType ?? "application/octet-stream"
+        if server.provider == .kimiCode {
+            do {
+                let uploaded = try await api.uploadPromptAttachment(
+                    server: server, sourceURL: sourceURL, name: name, mime: mime
+                )
+                progress(Int64(uploaded.size))
+                return RemoteFileReference(
+                    name: uploaded.name.isEmpty ? name : uploaded.name,
+                    mime: uploaded.mime.isEmpty ? mime : uploaded.mime,
+                    path: name, fileID: uploaded.fileID, byteCount: uploaded.size
+                )
+            } catch let error as RemoteError where error.endpointUnavailable {
+                promptUploadUnavailable = true
+                throw error
+            }
+        }
+        let path = try await uploadFile(
+            directory: directory, sourceURL: sourceURL, name: name, progress: progress
+        )
+        return RemoteFileReference(name: name, mime: mime, path: path)
     }
 
     /// 历史图片点按时才拉取；同一张图只请求一次。根会话入口。

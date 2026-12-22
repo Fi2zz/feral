@@ -226,6 +226,13 @@ nonisolated struct RemoteServerInfo: Decodable, Equatable, Sendable {
 }
 
 /// 发给 agent 的服务端文件引用；走 prompt 的 `metadata.attachments`。
+nonisolated struct RemoteUploadedFile: Equatable, Sendable {
+    var fileID: String
+    var size: Int
+    var name: String
+    var mime: String
+}
+
 nonisolated struct RemoteFileReference: Codable, Equatable, Identifiable, Sendable {
     var name: String
     var mime: String

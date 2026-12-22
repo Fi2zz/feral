@@ -16,6 +16,7 @@ struct RemoteSessionView: View {
     @State private var editingAttachmentID: UUID?
     @State private var remoteFiles: [RemoteFileAttachment] = []
     @State private var restoredOutboxFiles: [RemoteFileReference] = []
+    @State private var selectedServerFiles: [RemoteFileReference] = []
     @State private var restoredOutboxImages: [RemoteImage] = []
     @State private var editingOutboxID: String?
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
@@ -503,6 +504,7 @@ struct RemoteSessionView: View {
         editingAttachmentID = nil
         remoteFiles = []
         restoredOutboxFiles = []
+        selectedServerFiles = []
         restoredOutboxImages = []
         editingOutboxID = nil
         previewFile = nil
@@ -671,6 +673,25 @@ struct RemoteSessionView: View {
             .padding(.horizontal, 12)
         }
 
+        if !selectedServerFiles.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(selectedServerFiles) { file in
+                        Button { selectedServerFiles.removeAll { $0.id == file.id } } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc")
+                                Text(file.name)
+                                Text("×")
+                            }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+
         if !restoredOutboxFiles.isEmpty || !restoredOutboxImages.isEmpty {
             HStack {
                 Text("已恢复 \(restoredOutboxFiles.count + restoredOutboxImages.count) 个附件")
@@ -737,7 +758,7 @@ struct RemoteSessionView: View {
         }
         let text = explicitText ?? draft
         let images = pendingImages + restoredOutboxImages
-        let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles
+        let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles + selectedServerFiles
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
         let replacingID = editingOutboxID
@@ -745,6 +766,7 @@ struct RemoteSessionView: View {
         attachments = []
         remoteFiles = []
         restoredOutboxFiles = []
+        selectedServerFiles = []
         restoredOutboxImages = []
         editingOutboxID = nil
         uploadTasks.removeAll()
@@ -837,6 +859,19 @@ struct RemoteSessionView: View {
     }
 
     private func insertRemoteMention(_ path: String) {
+        if store.server.provider == .kimiCode {
+            let absolute = path.hasPrefix("/")
+                ? path : (session.directory as NSString).appendingPathComponent(path)
+            let clean = (absolute as NSString).standardizingPath
+            let mime = UTType(filenameExtension: (clean as NSString).pathExtension)?
+                .preferredMIMEType ?? "application/octet-stream"
+            let ref = RemoteFileReference(
+                name: (clean as NSString).lastPathComponent, mime: mime, path: clean
+            )
+            if !selectedServerFiles.contains(where: { $0.path == clean }) {
+                selectedServerFiles.append(ref)
+            }
+        }
         let token = "@\(path)"
         guard !draft.split(separator: " ").contains(where: { String($0) == token }) else { return }
         if draft.isEmpty {
@@ -888,7 +923,7 @@ struct RemoteSessionView: View {
                 return
             }
             do {
-                let path = try await store.uploadFile(
+                let reference = try await store.uploadAttachment(
                     directory: session.directory, sourceURL: url, name: name
                 ) { sent in
                     _Concurrency.Task { @MainActor in
@@ -896,7 +931,8 @@ struct RemoteSessionView: View {
                     }
                 }
                 updateRemoteFile(id) {
-                    $0.absolutePath = path
+                    $0.absolutePath = reference.path
+                    $0.uploadedReference = reference
                     $0.status = .ready
                 }
             } catch is CancellationError {

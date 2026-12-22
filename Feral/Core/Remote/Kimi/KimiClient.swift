@@ -51,7 +51,8 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
         method: String = "GET",
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        origin: String? = nil
+        origin: String? = nil,
+        contentType: String? = nil
     ) async throws -> (Data, Int) {
         let base = try deviceBase(origin: origin ?? server.url)
         var components = URLComponents(
@@ -69,7 +70,7 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
             if Self.isCancellation(error) { throw CancellationError() }
             throw Self.unauthorized(error)
         }
-        var result = try await send(url: url, method: method, body: body, token: token)
+        var result = try await send(url: url, method: method, body: body, token: token, contentType: contentType)
         if result.1 == 401 {
             do {
                 token = try await auth.bearerToken(forceRefresh: true)
@@ -77,7 +78,7 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
                 if Self.isCancellation(error) { throw CancellationError() }
                 throw Self.unauthorized(error)
             }
-            result = try await send(url: url, method: method, body: body, token: token)
+            result = try await send(url: url, method: method, body: body, token: token, contentType: contentType)
         }
         return result
     }
@@ -134,14 +135,14 @@ final class KimiClient: RemoteAPI, @unchecked Sendable {
     }
 
     private func send(
-        url: URL, method: String, body: Data?, token: String
+        url: URL, method: String, body: Data?, token: String, contentType: String?
     ) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType ?? "application/json", forHTTPHeaderField: "Content-Type")
         }
         do {
             let (data, response) = try await session.data(for: request)
