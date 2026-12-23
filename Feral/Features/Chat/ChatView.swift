@@ -22,6 +22,7 @@ struct ChatView: View {
     @State private var keyboardVisible = false
     @State private var isShowingModelPicker = false
     @State private var isShowingAgentActivity = false
+    @State private var isShowingSkillManagement = false
 
     var body: some View {
         ChatSurface(toast: toast) {
@@ -106,6 +107,9 @@ struct ChatView: View {
                 store.stop()
             }
         }
+        .sheet(isPresented: $isShowingSkillManagement) {
+            SkillManagementView(store: store)
+        }
         .task {
             store.reload()
             // 从列表页直接发起的会话：详情页出现时用户消息已经在库里了，
@@ -167,6 +171,11 @@ struct ChatView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        if store.pendingAgentQuestion == nil {
+            SkillPickerBar(store: store) {
+                isShowingSkillManagement = true
+            }
+        }
         if let linkSummary = store.linkFetchSummary {
             HStack(spacing: 6) {
                 Image(systemName: "link")

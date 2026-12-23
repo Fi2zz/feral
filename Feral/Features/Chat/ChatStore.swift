@@ -36,6 +36,8 @@ final class ChatStore {
     private(set) var compactionStatusText: String?
     /// 链接正文自动预读状态胶囊文案（读取中/已附带/失败轻提示），发送完成或下一轮开始自动清理。
     private(set) var linkFetchSummary: String?
+    /// 当前选中的技能胶囊（UI 点选设置；单次发送用一次后清空）。
+    var activeSkill: ChatSkill?
     /// 当前会话里还没说过话。
     var conversationIsEmpty: Bool { messages.isEmpty }
 
@@ -104,6 +106,9 @@ final class ChatStore {
         let text: String
         let attachments: [PendingAttachment]
         let searchEnabled: Bool
+        /// 本轮已展开好的 `<skill-loaded>` 正文快照；后台恢复重发时原样复用，不依赖已清空的 activeSkill。
+        let skillBlock: String?
+        let skillBadge: String?
     }
 
     init(
@@ -178,6 +183,8 @@ final class ChatStore {
         self.questionBroker.onChange = { [weak self] question in
             self?.pendingAgentQuestion = question
         }
+        // 首次启动补齐内置技能种子（只插缺失 name，绝不覆盖用户编辑或停用状态）。
+        try? BuiltInSkills.seedIfNeeded(in: modelContext)
     }
 
     func setAgentEnabled(_ enabled: Bool) {
@@ -332,15 +339,64 @@ final class ChatStore {
         reload()
     }
 
+    /// 选中或取消选中技能胶囊（传 nil 清空）。
+    func selectSkill(_ skill: ChatSkill?) {
+        activeSkill = skill
+    }
+
+    /// 技能展开占位参数在用户空输入时的默认提示语，保证模型能收到非空请求。
+    static let emptySkillInputPrompt = "请按此技能开始"
+
     /// 发一句。流式接收：先建一条空的助手消息占位，增量往里填，收完落库。
+    /// 若传入 `skill` 或当前 `activeSkill != nil`，本轮模型 prompt 拼 `<skill-loaded>` 展开正文，
+    /// 落库用户 `content` 仍是原始输入、`skillBadge` 记技能标题，发送完成后清空 `activeSkill`。
     func send(
         _ question: String,
         attachments: [PendingAttachment] = [],
         searchEnabled: Bool = false,
-        recordUserMessage: Bool = true
+        recordUserMessage: Bool = true,
+        skill: ChatSkill? = nil
     ) async {
-        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty, !isSending else { return }
+        let selectedSkill = skill ?? (recordUserMessage ? activeSkill : nil)
+        let run = runGeneration
+        await startSend(
+            rawQuestion: question,
+            attachments: attachments,
+            searchEnabled: searchEnabled,
+            recordUserMessage: recordUserMessage,
+            skill: selectedSkill,
+            skillBlockOverride: nil,
+            skillBadgeOverride: nil
+        )
+        if run == runGeneration {
+            activeSkill = nil
+        }
+    }
+
+    /// 实际发起一轮发送。普通发送从 `skill` 快照生成 `skillBlock`；后台恢复重发传入原 `PendingTurn` 的
+    /// `skillBlockOverride`/`skillBadgeOverride`，保证同一轮内所有重试与恢复都固定使用首次快照、不二次展开。
+    private func startSend(
+        rawQuestion: String,
+        attachments: [PendingAttachment],
+        searchEnabled: Bool,
+        recordUserMessage: Bool,
+        skill: ChatSkill?,
+        skillBlockOverride: String?,
+        skillBadgeOverride: String?
+    ) async {
+        let text = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let skillBlock: String?
+        if let skillBlockOverride {
+            skillBlock = skillBlockOverride
+        } else if let skill {
+            let skillArgs = text.isEmpty ? Self.emptySkillInputPrompt : text
+            skillBlock = Self.skillLoadedBlock(for: skill, args: skillArgs)
+        } else {
+            skillBlock = nil
+        }
+        let skillBadge = skillBadgeOverride ?? skill.map { $0.title.isEmpty ? $0.name : $0.title }
+
+        guard !text.isEmpty || !attachments.isEmpty || skillBlock != nil, !isSending else { return }
         isSending = true
         linkFetchSummary = nil
         interruptedForBackground = false
@@ -354,6 +410,8 @@ final class ChatStore {
                 attachments: attachments,
                 searchEnabled: searchEnabled,
                 recordUserMessage: recordUserMessage,
+                skillBlock: skillBlock,
+                skillBadge: skillBadge,
                 run: run,
                 turnConversationID: turnConversationID
             )
@@ -363,6 +421,21 @@ final class ChatStore {
         if run == runGeneration { inFlight = nil }
     }
 
+    /// `<skill-loaded name="...">展开正文</skill-loaded>` 包裹块；属性名转义引号与尖括号，正文内参数已由 SkillExpander 转义。
+    static func skillLoadedBlock(for skill: ChatSkill, args: String) -> String {
+        let expanded = SkillExpander.expand(
+            template: skill.bodyTemplate,
+            argumentNames: skill.argumentNames,
+            args: args
+        )
+        let safeName = skill.name
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+        return "<skill-loaded name=\"\(safeName)\">\n\(expanded)\n</skill-loaded>"
+    }
+
     /// 一轮发送的完整流程。用户切走后 `run` 过期，每个 await 之后的
     /// 落库和界面改动都要先核对世代再执行。
     private func performSend(
@@ -370,6 +443,8 @@ final class ChatStore {
         attachments: [PendingAttachment],
         searchEnabled: Bool,
         recordUserMessage: Bool,
+        skillBlock: String?,
+        skillBadge: String?,
         run: Int,
         turnConversationID: UUID
     ) async {
@@ -381,6 +456,7 @@ final class ChatStore {
                 role: .user,
                 content: text,
                 attachments: attachments,
+                skillBadge: skillBadge,
                 in: turnConversationID
             )
         } else if let existing = storedMessages(in: turnConversationID).last(where: { $0.role == .user }) {
@@ -393,7 +469,9 @@ final class ChatStore {
         pendingTurn = PendingTurn(
             text: text,
             attachments: attachments,
-            searchEnabled: searchEnabled
+            searchEnabled: searchEnabled,
+            skillBlock: skillBlock,
+            skillBadge: skillBadge ?? userMessage.skillBadge
         )
         guard run == runGeneration else { return }
         if _Concurrency.Task.isCancelled || interruptedForBackground {
@@ -526,8 +604,17 @@ final class ChatStore {
         }
         let includesSearchResults = !searchBundle.isEmpty || !mergedPages.isEmpty
 
+        // 技能正文块只在内存拼到本轮 question 前，绝不写回用户消息 content；
+        // 这里只拼一次，receive 内的溢出重试沿用同一 currentQuestion，恢复重发沿用 pendingTurn 快照，绝不二次包裹。
+        let basePromptText: String
+        if let skillBlock {
+            let trailingInput = text.isEmpty ? Self.emptySkillInputPrompt : text
+            basePromptText = skillBlock + "\n\n" + trailingInput
+        } else {
+            basePromptText = text
+        }
         let prompt = Self.prompt(
-            for: text,
+            for: basePromptText,
             attachments: attachments,
             searchResults: searchBundle.hits,
             pages: mergedPages
@@ -640,11 +727,14 @@ final class ChatStore {
         else { return }
 
         pendingTurn = nil
-        _Concurrency.Task { await self.send(
-            turn.text,
+        _Concurrency.Task { await self.startSend(
+            rawQuestion: turn.text,
             attachments: turn.attachments,
             searchEnabled: turn.searchEnabled,
-            recordUserMessage: false
+            recordUserMessage: false,
+            skill: nil,
+            skillBlockOverride: turn.skillBlock,
+            skillBadgeOverride: turn.skillBadge
         ) }
     }
 
@@ -1270,6 +1360,7 @@ final class ChatStore {
         searchHits: [SearchHit] = [],
         subagentSnapshot: String = "",
         wasStopped: Bool = false,
+        skillBadge: String? = nil,
         in turnConversationID: UUID? = nil
     ) -> KimiChatMessage {
         let target = turnConversationID ?? conversationID
@@ -1282,7 +1373,8 @@ final class ChatStore {
             subagentSnapshot: subagentSnapshot,
             conversationID: target,
             scope: .chat,
-            wasStopped: wasStopped
+            wasStopped: wasStopped,
+            skillBadge: skillBadge
         )
         modelContext.insert(message)
         if !attachments.isEmpty {

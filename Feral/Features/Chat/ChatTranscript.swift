@@ -119,6 +119,16 @@ struct ChatTranscript: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .trailing, spacing: 6) {
+                    if let badge = message.skillBadge?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !badge.isEmpty {
+                        Label(badge, systemImage: "sparkles")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.secondary.opacity(0.12), in: .capsule)
+                            .accessibilityIdentifier("message.skillBadge.\(message.id)")
+                    }
                     if !message.attachments.isEmpty {
                         attachmentsView(message)
                     }
