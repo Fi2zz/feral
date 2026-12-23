@@ -912,6 +912,20 @@ final class RemoteMonitorStore {
         }
     }
 
+    /// Kimi 诊断包导出（`.zip`，含日志）；OpenCode 不支持返回 nil。
+    func exportDiagnosticZip(_ session: RemoteSession) async -> Data? {
+        guard let kimi = api.kimiFeature else { return nil }
+        do {
+            sessionActionError = nil
+            return try await kimi.exportDiagnosticZip(
+                server: server, sessionID: session.id
+            )
+        } catch {
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
+            return nil
+        }
+    }
+
     func shareMarkdown(for session: RemoteSession) async -> String {
         var lines = ["# \(session.displayTitle)", "", session.directory, ""]
         var source = messages
@@ -1260,6 +1274,25 @@ final class RemoteMonitorStore {
         try await api.readFile(server: server, directory: directory, path: path)
     }
 
+    /// 文本预览读取：Kimi 保留 `fs:read` 截断信息；OpenCode 沿用 readFile。
+    func readTextFile(
+        directory: String, path: String, maxBytes: Int = 2 * 1024 * 1024
+    ) async throws -> RemoteFileTextRead {
+        if let kimi = api.kimiFeature {
+            return try await kimi.readTextFile(
+                server: server,
+                sessionID: selectedSessionID ?? "",
+                directory: directory,
+                path: path,
+                maxBytes: maxBytes
+            )
+        }
+        let text = try await api.readFile(
+            server: server, directory: directory, path: path
+        )
+        return RemoteFileTextRead(text: text, truncated: false, size: nil)
+    }
+
     var supportsFileFind: Bool { api.supportsFileFind }
 
     /// 当前轮次产出的文档：成功工具的改动路径 + 已加载的本轮 diff 文件。
@@ -1408,11 +1441,15 @@ final class RemoteMonitorStore {
     func downloadRemoteFile(fileID: String, sessionID: String? = nil) async throws -> Data {
         let targetID = sessionID ?? selectedSessionID ?? ""
         if let kimi = api.kimiFeature {
-            if !targetID.isEmpty,
-               let data = try? await api.media(
-                   server: server, sessionID: targetID, fileID: fileID
-               ) {
-                return data
+            if !targetID.isEmpty {
+                do {
+                    return try await api.media(
+                        server: server, sessionID: targetID, fileID: fileID
+                    )
+                } catch {
+                    if RemoteKimiExport.isExpiredAttachmentError(error) { throw error }
+                    if KimiBridgeError.isCancellation(error) { throw CancellationError() }
+                }
             }
             let result = try await kimi.downloadFileData(
                 server: server, fileID: fileID, range: nil

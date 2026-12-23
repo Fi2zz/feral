@@ -31,6 +31,8 @@ struct RemoteSessionView: View {
     @State private var isImportingRemoteFiles = false
     @State private var previewFile: String?
     @State private var previewContent: RemoteFilePreviewContent = .loading
+    @State private var previewTruncated = false
+    @State private var previewLine: Int?
     @State private var quickLookURL: URL?
     @State private var previewTemp = PreviewTempStore()
     @State private var scroll = ChatScrollModel()
@@ -58,6 +60,7 @@ struct RemoteSessionView: View {
     @State private var isShowingGoalDetail = false
     @State private var isShowingNewGoalSheet = false
     @State private var isShowingContextSheet = false
+    @State private var isShowingGitAndChanges = false
     @State private var sessionWarnings: [String] = []
     @State private var pendingUndoMessage: RemoteMessage?
     @AppStorage("feral.remote.runningSendMode") private var runningSendMode = "steer"
@@ -145,13 +148,17 @@ struct RemoteSessionView: View {
                             appendDraftBelow(Self.quotedDraftText(text))
                         },
                         onDownloadFile: { file in
-                            downloadAttachment(file)
+                            await downloadAttachment(file)
                         },
                         loadToolMedia: { ref in
                             await store.loadMediaData(
                                 sessionID: ref.sessionID, fileID: ref.fileID
                             )
                         },
+                        loadRemoteImageData: { sid, fileID in
+                            await store.loadMediaData(sessionID: sid, fileID: fileID)
+                        },
+                        resolveLinkMetadata: resolveLinkMetadata,
                         turnFilesState: { turn in
                             store.turnFilesViewState(sessionID: session.id, turn: turn)
                         },
@@ -369,6 +376,11 @@ struct RemoteSessionView: View {
         .sheet(isPresented: $isShowingContextSheet) {
             ContextBreakdownSheet(store: store, sessionID: session.id)
         }
+        .sheet(isPresented: $isShowingGitAndChanges) {
+            GitAndChangesSheet(
+                store: store, sessionID: session.id, directory: session.directory
+            )
+        }
         .alert(
             "撤回从这里开始？",
             isPresented: Binding(
@@ -534,7 +546,20 @@ struct RemoteSessionView: View {
             get: { previewFile.map(RemoteFilePreviewRequest.init) },
             set: { if $0 == nil { previewFile = nil } }
         )) { item in
-            RemoteFilePreviewSheet(path: item.path, content: previewContent) {
+            RemoteFilePreviewSheet(
+                path: item.path,
+                content: previewContent,
+                isTruncated: previewTruncated,
+                focusLine: previewLine,
+                onDownloadFull: {
+                    let path = item.path
+                    previewFile = nil
+                    _Concurrency.Task {
+                        try? await _Concurrency.Task.sleep(for: .milliseconds(300))
+                        await openQuickLookFileAsync(path)
+                    }
+                }
+            ) {
                 previewFile = nil
             }
         }
@@ -582,28 +607,26 @@ struct RemoteSessionView: View {
         return quoted + "\n\n"
     }
 
-    private func downloadAttachment(_ file: RemoteFileReference) {
+    private func downloadAttachment(_ file: RemoteFileReference) async {
         guard let fileID = file.fileID, !fileID.isEmpty else {
             if !file.path.isEmpty { openFile(file.path) }
             return
         }
         let sessionID = session.id
-        let name = file.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmedName = file.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = trimmedName.isEmpty
             ? (file.path as NSString).lastPathComponent
             : file.name
-        _Concurrency.Task {
-            do {
-                let data = try await store.downloadRemoteFile(
-                    fileID: fileID, sessionID: sessionID
-                )
-                previewTemp.cleanup()
-                let url = try previewTemp.write(
-                    data, name: name.isEmpty ? "附件" : name
-                )
-                quickLookURL = url
-            } catch {
-                showToast(Self.message(error))
-            }
+        let safeName = RemoteKimiExport.safeAttachmentFilename(rawName)
+        do {
+            let data = try await store.downloadRemoteFile(
+                fileID: fileID, sessionID: sessionID
+            )
+            previewTemp.cleanup()
+            let url = try previewTemp.write(data, name: safeName)
+            quickLookURL = url
+        } catch {
+            showToast(RemoteKimiExport.attachmentErrorMessage(error))
         }
     }
 
@@ -916,6 +939,9 @@ struct RemoteSessionView: View {
         editingOutboxIDs = []
         previewFile = nil
         previewContent = .loading
+        previewTruncated = false
+        previewLine = nil
+        isShowingGitAndChanges = false
         quickLookURL = nil
         previewTemp.cleanup()
         isShowingModelPicker = false
@@ -1043,6 +1069,15 @@ struct RemoteSessionView: View {
                 }
                 .disabled(store.phase != .connected)
                 .accessibilityIdentifier("remote.browseProjectFiles")
+                if store.supportsKimiInteractions {
+                    Button {
+                        isShowingGitAndChanges = true
+                    } label: {
+                        Label("代码与 Git 变更…", systemImage: "arrow.triangle.branch")
+                    }
+                    .disabled(store.phase != .connected)
+                    .accessibilityIdentifier("remote.gitChangesMenu")
+                }
                 if store.swarmModeSupported {
                     Toggle(isOn: Binding(
                         get: { store.swarmModeEnabled },
@@ -1703,8 +1738,26 @@ struct RemoteSessionView: View {
         }
     }
 
+    private func resolveLinkMetadata(_ url: URL) async -> RemoteLinkMetadata? {
+        guard let kimi = store.diagnosticsAPI.kimiFeature else { return nil }
+        let server = store.server
+        let gates = store.kimiGates
+        // 元数据还没加载（版本未知）时不要写负缓存；已知 <2.11 才由 cache 记 unsupported。
+        guard gates.serverVersion != nil else { return nil }
+        let canUseMetadata = gates.canUseURLMetadata
+        return await UrlTitleCache.shared.resolve(
+            serverID: server.id,
+            url: url.absoluteString,
+            canUseMetadata: canUseMetadata
+        ) { raw in
+            let result = try await kimi.urlMetadata(server: server, url: raw)
+            return (title: result.title, siteName: result.siteName)
+        }
+    }
+
     private func openFile(_ file: String) {
-        if !file.hasPrefix("/"), RemoteFileTree.isText(path: file) {
+        // 按扩展名判断文本/代码/Markdown（绝对路径也先走文本预览）；图片/视频/PDF 等走二进制 QuickLook。
+        if RemoteFileTree.isText(path: file) {
             openTextFile(file)
         } else {
             openQuickLookFile(file)
@@ -1722,37 +1775,48 @@ struct RemoteSessionView: View {
     private func openTextFile(_ file: String) {
         previewFile = file
         previewContent = .loading
+        previewTruncated = false
+        previewLine = nil
         let readPath = Self.resolvedReadPath(
             file, directory: session.directory, provider: store.server.provider
         )
         _Concurrency.Task {
             do {
-                previewContent = .text(try await store.readFile(
+                let result = try await store.readTextFile(
                     directory: session.directory, path: readPath
-                ))
+                )
+                previewContent = .text(result.text)
+                previewTruncated = result.truncated
             } catch {
                 previewContent = .failure(Self.message(error))
+                previewTruncated = false
             }
         }
     }
 
     private func openQuickLookFile(_ file: String) {
+        _Concurrency.Task {
+            await openQuickLookFileAsync(file)
+        }
+    }
+
+    private func openQuickLookFileAsync(_ file: String) async {
         let readPath = Self.resolvedReadPath(
             file, directory: session.directory, provider: store.server.provider
         )
-        _Concurrency.Task {
-            do {
-                let data = try await store.readFileData(
-                    directory: session.directory, path: readPath
+        do {
+            let data = try await store.readFileData(
+                directory: session.directory, path: readPath
+            )
+            previewTemp.cleanup()
+            let url = try previewTemp.write(
+                data, name: RemoteKimiExport.safeAttachmentFilename(
+                    (file as NSString).lastPathComponent
                 )
-                previewTemp.cleanup()
-                let url = try previewTemp.write(
-                    data, name: (file as NSString).lastPathComponent
-                )
-                quickLookURL = url
-            } catch {
-                showToast(Self.message(error))
-            }
+            )
+            quickLookURL = url
+        } catch {
+            showToast(RemoteKimiExport.attachmentErrorMessage(error))
         }
     }
 
@@ -1760,10 +1824,7 @@ struct RemoteSessionView: View {
     static func resolvedReadPath(
         _ file: String, directory: String, provider: RemoteProvider
     ) -> String {
-        guard !file.hasPrefix("/"), provider == .kimiCode else {
-            return file
-        }
-        return (directory as NSString).appendingPathComponent(file)
+        RemoteFileTree.resolvedReadPath(file, directory: directory, provider: provider)
     }
 
     private func openSubagent(_ card: RemoteSubagentCardModel, parentSessionID: String) {

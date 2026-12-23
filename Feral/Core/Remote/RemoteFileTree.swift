@@ -10,6 +10,20 @@ nonisolated struct RemoteFileNode: Identifiable, Equatable, Sendable {
     let isDirectory: Bool
     var children: [RemoteFileNode]?
     var byteCount: Int64? = nil
+    var gitStatus: String? = nil
+}
+
+/// 文本预览读取结果（`fs:read` 截断信息保留给预览 sheet 提示）。
+nonisolated struct RemoteFileTextRead: Equatable, Sendable {
+    var text: String
+    var truncated: Bool
+    var size: Int64?
+
+    init(text: String, truncated: Bool = false, size: Int64? = nil) {
+        self.text = text
+        self.truncated = truncated
+        self.size = size
+    }
 }
 
 /// 展开后的一行；depth 从 0 开始，用来做缩进。
@@ -85,6 +99,43 @@ nonisolated enum RemoteFileTree {
     static func isMarkdown(path: String) -> Bool {
         let ext = (path as NSString).pathExtension.lowercased()
         return ext == "md" || ext == "markdown"
+    }
+
+    /// 规范化路径（合并 `..` / `.` / 重复斜杠）；相对路径保持原样。
+    static func normalizedPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard trimmed.hasPrefix("/") else { return trimmed }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+    }
+
+    static func isWithinRoot(_ path: String, root: String) -> Bool {
+        let cleanRoot = normalizedPath(root)
+        let cleanPath = normalizedPath(path)
+        guard !cleanRoot.isEmpty, !cleanPath.isEmpty else { return false }
+        if cleanRoot == "/" { return cleanPath.hasPrefix("/") }
+        return cleanPath == cleanRoot || cleanPath.hasPrefix(cleanRoot + "/")
+    }
+
+    /// 会话目录外的系统临时目录（agent 产物常见 `/tmp/...`）：允许回退全局 `fs:content` 读取。
+    static func isTemporaryExternalPath(_ path: String) -> Bool {
+        let clean = normalizedPath(path)
+        guard clean.hasPrefix("/") else { return false }
+        for root in ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] {
+            if clean == root || clean.hasPrefix(root + "/") { return true }
+        }
+        return false
+    }
+
+    /// Kimi 的 `fs:read` / `fs:content` 需要项目内绝对路径；OpenCode 保持相对路径。
+    static func resolvedReadPath(
+        _ path: String, directory: String, provider: RemoteProvider
+    ) -> String {
+        guard !path.hasPrefix("/"), provider == .kimiCode else { return path }
+        let base = normalizedPath(directory)
+        guard base.hasPrefix("/") else { return path }
+        let joined = (base as NSString).appendingPathComponent(path)
+        return (joined as NSString).standardizingPath
     }
 
     private static let textFileNames: Set<String> = [
@@ -165,6 +216,7 @@ nonisolated enum RemoteFileTree {
         let relativePath: String
         let name: String
         let isDirectory: Bool
+        let gitStatus: String?
         private(set) var children: [String: Builder] = [:]
 
         init?(entry: RemoteFileEntry, directory: String) {
@@ -180,6 +232,7 @@ nonisolated enum RemoteFileTree {
             self.relativePath = trimmed
             self.name = (trimmed as NSString).lastPathComponent
             self.isDirectory = entry.isDirectory || entry.path.hasSuffix("/")
+            self.gitStatus = entry.gitStatus
         }
 
         init(directoryNode name: String, path: String, directory: String) {
@@ -187,6 +240,7 @@ nonisolated enum RemoteFileTree {
             self.relativePath = path
             self.name = name
             self.isDirectory = true
+            self.gitStatus = nil
         }
 
         func adopt(_ other: Builder) {
@@ -218,7 +272,8 @@ nonisolated enum RemoteFileTree {
                 absolutePath: absolute,
                 name: name,
                 isDirectory: isDirectory,
-                children: kids
+                children: kids,
+                gitStatus: gitStatus
             )
         }
     }

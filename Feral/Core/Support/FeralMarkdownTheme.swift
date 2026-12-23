@@ -68,18 +68,32 @@ enum FeralMarkdownTheme {
                 .markdownMargin(top: 6)
         }
         .table { configuration in
-            configuration.label
-                .markdownTableBorderStyle(
-                    TableBorderStyle(color: Color.secondary.opacity(0.25), width: 0.5)
-                )
-                .markdownTableBackgroundStyle(
-                    .alternatingRows(
-                        Color.clear,
-                        Color.secondary.opacity(0.06),
-                        header: Color.secondary.opacity(0.1)
+            ScrollView(.horizontal, showsIndicators: true) {
+                configuration.label
+                    .markdownTableBorderStyle(
+                        TableBorderStyle(color: Color.secondary.opacity(0.25), width: 0.5)
                     )
-                )
-                .markdownMargin(top: 0, bottom: 12)
+                    .markdownTableBackgroundStyle(
+                        .alternatingRows(
+                            Color.clear,
+                            Color.secondary.opacity(0.06),
+                            header: Color.secondary.opacity(0.1)
+                        )
+                    )
+            }
+            .markdownMargin(top: 0, bottom: 12)
+            .contextMenu {
+                Button {
+                    MarkdownTableCopy.copyMarkdown(configuration.content)
+                } label: {
+                    Label("复制 Markdown 表格", systemImage: "tablecells")
+                }
+                Button {
+                    MarkdownTableCopy.copyTable(configuration.content)
+                } label: {
+                    Label("复制为表格（可粘贴到表格软件）", systemImage: "doc.on.clipboard")
+                }
+            }
         }
         .tableCell { configuration in
             if configuration.row == 0 {

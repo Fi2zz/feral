@@ -522,6 +522,86 @@ extension KimiBridgeClient {
         )
     }
 
+    func readTextFile(
+        server: RemoteServer, sessionID: String, directory: String, path: String, maxBytes: Int
+    ) async throws -> RemoteFileTextRead {
+        let limit = min(2 * 1024 * 1024, max(1, maxBytes))
+        let rootID = KimiScope.root(sessionID)
+        let resolved = RemoteFileTree.resolvedReadPath(
+            path, directory: directory, provider: .kimiCode
+        )
+        let base = RemoteFileTree.normalizedPath(directory)
+        let outsideRoot = base.hasPrefix("/") && !RemoteFileTree.isWithinRoot(resolved, root: base)
+        if base.hasPrefix("/"), outsideRoot, !RemoteFileTree.isTemporaryExternalPath(resolved) {
+            throw RemoteError("这个文件超出项目目录。")
+        }
+        let useGlobal = rootID.isEmpty
+            || (outsideRoot && RemoteFileTree.isTemporaryExternalPath(resolved))
+        if useGlobal {
+            let response = try await rest.httpClient.raw(
+                "/api/v1/fs:content",
+                query: [URLQueryItem(name: "path", value: resolved)],
+                headers: ["Range": "bytes=0-\(limit - 1)"],
+                allowedStatuses: [200, 206]
+            )
+            let slice = Data(response.body.prefix(limit))
+            let text = String(data: slice, encoding: .utf8)
+                ?? String(decoding: slice, as: UTF8.self)
+            var total: Int64?
+            if let range = response.value(forHeader: "content-range"),
+               let slash = range.lastIndex(of: "/") {
+                let tail = range[range.index(after: slash)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                total = Int64(tail)
+            }
+            if total == nil, response.statusCode == 200 {
+                total = Int64(response.body.count)
+            }
+            let truncated = (total ?? Int64(slice.count)) > Int64(slice.count)
+            return RemoteFileTextRead(text: text, truncated: truncated, size: total)
+        }
+        let result = try await rest.readFile(sessionID: rootID, path: resolved, length: limit)
+        let text: String
+        if result.encoding == "base64" || result.isBinary {
+            if let data = Data(base64Encoded: result.content),
+               let decoded = String(data: data, encoding: .utf8) {
+                text = decoded
+            } else {
+                text = result.content
+            }
+        } else {
+            text = result.content
+        }
+        return RemoteFileTextRead(
+            text: text,
+            truncated: result.truncated,
+            size: result.size > 0 ? result.size : nil
+        )
+    }
+
+    func exportDiagnosticZip(server: RemoteServer, sessionID: String) async throws -> Data {
+        let rootID = KimiScope.root(sessionID)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let encoded = rootID.addingPercentEncoding(withAllowedCharacters: allowed) ?? rootID
+        let body = try JSONSerialization.data(
+            withJSONObject: ["web_log": "", "desktop": false]
+        )
+        let response = try await rest.httpClient.raw(
+            "/api/v1/sessions/\(encoded)/export",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            timeout: 55,
+            allowedStatuses: [200],
+            expectErrorEnvelopeOn200: false
+        )
+        return try RemoteKimiExport.validateDiagnosticResponse(
+            status: response.statusCode,
+            contentType: response.value(forHeader: "content-type"),
+            body: response.body
+        )
+    }
+
     private static func filename(fromContentDisposition header: String?) -> String? {
         guard let header, !header.isEmpty else { return nil }
         for part in header.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {

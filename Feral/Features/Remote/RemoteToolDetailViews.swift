@@ -1,4 +1,5 @@
 import KimiKit
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -254,7 +255,11 @@ struct RemoteToolMediaStrip: View {
 
     @State private var loadedData: [String: Data] = [:]
     @State private var failedIDs: Set<String> = []
-    @State private var previewImage: RemoteImage?
+    @State private var viewerTarget: ToolMediaViewerTarget?
+    @State private var videoLoadingIndexes: Set<Int> = []
+    @State private var videoFailedIndexes: Set<Int> = []
+    @State private var quickLookURL: URL?
+    @State private var previewTemp = PreviewTempStore()
 
     init(
         media: [KimiToolMediaItem],
@@ -287,8 +292,8 @@ struct RemoteToolMediaStrip: View {
                         .foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(images) { image in
-                                imageCard(image)
+                            ForEach(Array(images.enumerated()), id: \.offset) { index, image in
+                                imageCard(image, index: index)
                             }
                             ForEach(Array(videoItems.enumerated()), id: \.offset) { index, item in
                                 videoCard(item, index: index)
@@ -298,19 +303,53 @@ struct RemoteToolMediaStrip: View {
                 }
             }
         }
-        .sheet(item: $previewImage) { image in
-            RemoteImagePreview(image: image)
+        .fullScreenCover(item: $viewerTarget) { target in
+            ImageViewerSheet(
+                images: target.images,
+                initialIndex: target.initialIndex
+            ) { viewer in
+                guard let fileID = viewer.remoteFileID, !fileID.isEmpty else { return nil }
+                let sid = viewer.sessionID ?? rootSessionID ?? ""
+                let ref = RemoteImageRef(
+                    sessionID: sid, fileID: fileID,
+                    mime: "image/jpeg", name: viewer.filename
+                )
+                if let data = await loadMedia(ref), !data.isEmpty {
+                    loadedData[viewer.id] = data
+                    return data
+                }
+                return nil
+            }
+        }
+        .quickLookPreview($quickLookURL)
+        .onChange(of: quickLookURL) { _, url in
+            if url == nil { previewTemp.cleanup() }
+        }
+        .onDisappear {
+            if quickLookURL == nil { previewTemp.cleanup() }
         }
     }
 
-    private func imageCard(_ image: RemoteImage) -> some View {
+    private func viewerImages() -> [ViewerImage] {
+        images.map { image in
+            let data = image.data ?? loadedData[image.id]
+            return ViewerImage(
+                id: image.id,
+                localData: data,
+                remoteFileID: image.remote?.fileID,
+                sessionID: image.remote?.sessionID ?? rootSessionID,
+                filename: image.name ?? image.remote?.name
+            )
+        }
+    }
+
+    private func imageCard(_ image: RemoteImage, index: Int) -> some View {
         let data = image.data ?? loadedData[image.id]
         return Button {
-            if let data {
-                previewImage = RemoteImage(
-                    id: image.id, data: data, mime: image.mime, name: image.name
-                )
-            }
+            viewerTarget = ToolMediaViewerTarget(
+                images: viewerImages(),
+                initialIndex: index
+            )
         } label: {
             ZStack {
                 if let data, let uiImage = UIImage(data: data) {
@@ -332,8 +371,7 @@ struct RemoteToolMediaStrip: View {
             .clipped()
         }
         .buttonStyle(.plain)
-        .disabled(data == nil)
-        .accessibilityLabel(data == nil ? "加载中图片" : "查看图片")
+        .accessibilityLabel(data == nil ? "查看图片（加载中）" : "查看图片")
         .accessibilityIdentifier("remote.tool.media.\(image.id)")
         .task(id: image.id) {
             guard image.data == nil, let ref = image.remote,
@@ -348,17 +386,83 @@ struct RemoteToolMediaStrip: View {
     }
 
     private func videoCard(_ item: KimiToolMediaItem, index: Int) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: "play.rectangle.fill")
-                .font(.title2)
-                .foregroundStyle(.secondary)
-            Text("视频 \(index + 1)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        let isLoading = videoLoadingIndexes.contains(index)
+        let failed = videoFailedIndexes.contains(index)
+        return Button {
+            openVideo(item, index: index)
+        } label: {
+            VStack(spacing: 4) {
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else if failed {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "play.rectangle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+                Text("视频 \(index + 1)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 120, height: 120)
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
         }
-        .frame(width: 120, height: 120)
-        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .buttonStyle(.plain)
+        .disabled(isLoading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("视频附件")
+        .accessibilityHint("点按下载并用 QuickLook 播放")
     }
+
+    private func openVideo(_ item: KimiToolMediaItem, index: Int) {
+        guard !videoLoadingIndexes.contains(index) else { return }
+        videoFailedIndexes.remove(index)
+        let inline = item.decodedBase64Data
+        let fileID = item.fileID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard (inline?.isEmpty == false) || !fileID.isEmpty else {
+            videoFailedIndexes.insert(index)
+            return
+        }
+        videoLoadingIndexes.insert(index)
+        let rootSessionID = self.rootSessionID
+        let mediaType = item.mediaType
+        let loadMedia = self.loadMedia
+        _Concurrency.Task { @MainActor in
+            let data: Data?
+            if let inline, !inline.isEmpty {
+                data = inline
+            } else {
+                let ref = RemoteImageRef(
+                    sessionID: rootSessionID ?? "", fileID: fileID,
+                    mime: mediaType ?? "video/mp4", name: nil
+                )
+                data = await loadMedia(ref)
+            }
+            videoLoadingIndexes.remove(index)
+            guard let data, !data.isEmpty else {
+                videoFailedIndexes.insert(index)
+                return
+            }
+            do {
+                previewTemp.cleanup()
+                let name: String
+                if mediaType?.lowercased().hasPrefix("video/") == true { name = "video.mp4" }
+                else if mediaType?.lowercased().contains("quicktime") == true { name = "video.mov" }
+                else { name = "video.mp4" }
+                quickLookURL = try previewTemp.write(data, name: name)
+            } catch {
+                videoFailedIndexes.insert(index)
+            }
+        }
+    }
+}
+
+private struct ToolMediaViewerTarget: Identifiable {
+    let id = UUID()
+    let images: [ViewerImage]
+    let initialIndex: Int
 }

@@ -458,7 +458,7 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
     }
 
     func exportSession(server: RemoteServer, sessionID: String) async throws -> Data {
-        try await bridgeCall { try await rest.exportSessionArchive(sessionID: KimiScope.root(sessionID)) }
+        try await bridgeCall { try await exportDiagnosticZip(server: server, sessionID: sessionID) }
     }
 
     func session(server: RemoteServer, id: String) async throws -> RemoteSession {
@@ -845,7 +845,8 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
                 let entries = page.items.map { item in
                     RemoteFileEntry(
                         path: page.absolutePath(for: item.path),
-                        type: item.isDir ? "directory" : "file"
+                        type: item.isDir ? "directory" : "file",
+                        gitStatus: item.gitStatus
                     )
                 }
                 return RemoteFileListing(directory: target, entries: entries)
@@ -870,10 +871,21 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
     }
 
     func readFileData(server: RemoteServer, directory: String, path: String) async throws -> Data {
-        let root = URL(fileURLWithPath: directory).standardizedFileURL.path
-        let file = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard file == root || file.hasPrefix(root + "/") else {
-            throw RemoteError("这个文件超出项目目录。")
+        let root = RemoteFileTree.normalizedPath(directory)
+        let file = RemoteFileTree.normalizedPath(path)
+        if !RemoteFileTree.isWithinRoot(file, root: root) {
+            // 会话根外只放行系统临时目录（agent 产物 /tmp/...）：回退带鉴权的全局 fs:content。
+            guard RemoteFileTree.isTemporaryExternalPath(file) else {
+                throw RemoteError("这个文件超出项目目录。")
+            }
+            let response = try await bridgeCall {
+                try await rest.httpClient.raw(
+                    "/api/v1/fs:content",
+                    query: [URLQueryItem(name: "path", value: file)],
+                    allowedStatuses: [200, 206]
+                )
+            }
+            return response.body
         }
         if let sid = resolveFilesystemSessionID(directory: root),
            let result = try? await rest.readFile(sessionID: sid, path: file),
@@ -899,8 +911,11 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
 
     func fileSize(server: RemoteServer, directory: String, path: String) async throws -> Int64? {
         guard let sid = resolveFilesystemSessionID(directory: directory) else { return nil }
+        let target = RemoteFileTree.resolvedReadPath(
+            path, directory: directory, provider: .kimiCode
+        )
         do {
-            return try await rest.fileSize(sessionID: sid, path: path)
+            return try await rest.fileSize(sessionID: sid, path: target)
         } catch {
             _ = try optionalFileOperationError(error)
             return nil

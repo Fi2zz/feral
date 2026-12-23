@@ -379,8 +379,29 @@ nonisolated struct RemoteJob: Equatable, Identifiable, Sendable {
 nonisolated struct RemoteFileEntry: Equatable, Identifiable, Sendable, Decodable {
     var path: String
     var type: String
+    /// Kimi 会话级 `fs:list` 返回的 Git 状态；OpenCode / 旧缓存为 nil。
+    var gitStatus: String? = nil
     var id: String { path }
     var isDirectory: Bool { type == "directory" }
+
+    init(path: String, type: String, gitStatus: String? = nil) {
+        self.path = path
+        self.type = type
+        self.gitStatus = gitStatus
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, type, gitStatus, git_status
+    }
+
+    /// 旧 JSON 没有 `gitStatus`，两种 key（camelCase / snake_case）都安全解码。
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decode(String.self, forKey: .path)
+        type = try container.decode(String.self, forKey: .type)
+        gitStatus = try container.decodeIfPresent(String.self, forKey: .gitStatus)
+            ?? container.decodeIfPresent(String.self, forKey: .git_status)
+    }
 }
 
 nonisolated struct RemoteFileListing: Equatable, Sendable {

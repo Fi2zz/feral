@@ -55,16 +55,42 @@ final class CodeHighlightCache {
         language: String?,
         isDark: Bool
     ) async -> AttributedString? {
-        await _Concurrency.Task.detached(priority: .userInitiated) { () -> AttributedString? in
-            guard let highlighter = Highlightr() else { return nil }
-            guard highlighter.setTheme(to: isDark ? "atom-one-dark" : "xcode") else { return nil }
-            guard let highlighted = highlighter.highlight(code, as: language ?? "plaintext") else {
-                return nil
+        await withCheckedContinuation { (continuation: CheckedContinuation<AttributedString?, Never>) in
+            HighlightrEngine.shared.queue.async {
+                continuation.resume(
+                    returning: HighlightrEngine.shared.highlightSync(
+                        code: code, language: language, isDark: isDark
+                    )
+                )
             }
+        }
+    }
+}
 
-            let mutable = NSMutableAttributedString(attributedString: highlighted)
-            mutable.removeAttribute(.font, range: NSRange(location: 0, length: mutable.length))
-            return AttributedString(mutable)
-        }.value
+/// 复用常驻 Highlightr / JSContext（串行队列访问，避免每个代码块新建实例）；
+/// 深浅色切换时只调用 `setTheme`。
+private final class HighlightrEngine: @unchecked Sendable {
+    static let shared = HighlightrEngine()
+    let queue = DispatchQueue(label: "com.fi2zz.feral.highlightr", qos: .userInitiated)
+
+    private var highlighter: Highlightr?
+    private var currentTheme: String?
+
+    func highlightSync(code: String, language: String?, isDark: Bool) -> AttributedString? {
+        if highlighter == nil {
+            highlighter = Highlightr()
+        }
+        guard let highlighter else { return nil }
+        let theme = isDark ? "atom-one-dark" : "xcode"
+        if currentTheme != theme {
+            guard highlighter.setTheme(to: theme) else { return nil }
+            currentTheme = theme
+        }
+        guard let highlighted = highlighter.highlight(code, as: language ?? "plaintext") else {
+            return nil
+        }
+        let mutable = NSMutableAttributedString(attributedString: highlighted)
+        mutable.removeAttribute(.font, range: NSRange(location: 0, length: mutable.length))
+        return AttributedString(mutable)
     }
 }

@@ -24,6 +24,7 @@ struct RemoteSubagentSheet: View {
     @State private var openedChild: RemoteSubagentTarget?
     @State private var previewFile: RemoteFilePreviewRequest?
     @State private var previewContent: RemoteFilePreviewContent = .loading
+    @State private var previewTruncated = false
     @State private var quickLookURL: URL?
     @State private var previewTemp = PreviewTempStore()
     @State private var toast = ChatToastModel()
@@ -56,7 +57,19 @@ struct RemoteSubagentSheet: View {
             RemoteSubagentSheet(store: store, target: child)
         }
         .sheet(item: $previewFile) { item in
-            RemoteFilePreviewSheet(path: item.path, content: previewContent) {
+            RemoteFilePreviewSheet(
+                path: item.path,
+                content: previewContent,
+                isTruncated: previewTruncated,
+                onDownloadFull: {
+                    let path = item.path
+                    previewFile = nil
+                    _Concurrency.Task {
+                        try? await _Concurrency.Task.sleep(for: .milliseconds(300))
+                        await openQuickLookFile(path)
+                    }
+                }
+            ) {
                 previewFile = nil
             }
         }
@@ -298,11 +311,17 @@ struct RemoteSubagentSheet: View {
                         },
                         onOpenSubagent: { card in openChild(card) },
                         sessionID: KimiScope.root(target.sessionID),
-                        onDownloadFile: { file in downloadAttachment(file) },
+                        onDownloadFile: { file in await downloadAttachment(file) },
                         loadToolMedia: { ref in
                             await store.loadMediaData(
                                 sessionID: ref.sessionID, fileID: ref.fileID
                             )
+                        },
+                        loadRemoteImageData: { sid, fileID in
+                            await store.loadMediaData(sessionID: sid, fileID: fileID)
+                        },
+                        resolveLinkMetadata: { url in
+                            await resolveLinkMetadata(url)
                         }
                     )
                     .padding(.horizontal, 16)
@@ -440,57 +459,82 @@ struct RemoteSubagentSheet: View {
         )
     }
 
-    private func downloadAttachment(_ file: RemoteFileReference) {
+    private func resolveLinkMetadata(_ url: URL) async -> RemoteLinkMetadata? {
+        guard let kimi = store.diagnosticsAPI.kimiFeature else { return nil }
+        let server = store.server
+        let gates = store.kimiGates
+        // 元数据还没加载（版本未知）时不要写负缓存；已知 <2.11 才由 cache 记 unsupported。
+        guard gates.serverVersion != nil else { return nil }
+        let canUseMetadata = gates.canUseURLMetadata
+        return await UrlTitleCache.shared.resolve(
+            serverID: server.id,
+            url: url.absoluteString,
+            canUseMetadata: canUseMetadata
+        ) { raw in
+            let result = try await kimi.urlMetadata(server: server, url: raw)
+            return (title: result.title, siteName: result.siteName)
+        }
+    }
+
+    private func downloadAttachment(_ file: RemoteFileReference) async {
         guard let fileID = file.fileID, !fileID.isEmpty else {
             if !file.path.isEmpty { openFile(file.path) }
             return
         }
-        let name = file.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmedName = file.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = trimmedName.isEmpty
             ? (file.path as NSString).lastPathComponent
             : file.name
+        let name = RemoteKimiExport.safeAttachmentFilename(rawName)
         let rootID = KimiScope.root(target.sessionID)
-        _Concurrency.Task {
-            do {
-                let data = try await store.downloadRemoteFile(
-                    fileID: fileID, sessionID: rootID
-                )
-                previewTemp.cleanup()
-                let url = try previewTemp.write(
-                    data, name: name.isEmpty ? "附件" : name
-                )
-                quickLookURL = url
-            } catch {
-                toast.show(Self.message(error))
-            }
+        do {
+            let data = try await store.downloadRemoteFile(
+                fileID: fileID, sessionID: rootID
+            )
+            previewTemp.cleanup()
+            let url = try previewTemp.write(data, name: name)
+            quickLookURL = url
+        } catch {
+            toast.show(RemoteKimiExport.attachmentErrorMessage(error))
         }
     }
 
     private func openFile(_ file: String) {
-        if !file.hasPrefix("/"), RemoteFileTree.isText(path: file) {
+        if RemoteFileTree.isText(path: file) {
             previewFile = RemoteFilePreviewRequest(path: file)
             previewContent = .loading
+            previewTruncated = false
             _Concurrency.Task {
                 do {
-                    previewContent = .text(
-                        try await store.readFile(directory: directory, path: file)
+                    let result = try await store.readTextFile(
+                        directory: directory, path: file
                     )
+                    previewContent = .text(result.text)
+                    previewTruncated = result.truncated
                 } catch {
                     previewContent = .failure(Self.message(error))
+                    previewTruncated = false
                 }
             }
             return
         }
         _Concurrency.Task {
-            do {
-                let data = try await store.readFileData(directory: directory, path: file)
-                previewTemp.cleanup()
-                let url = try previewTemp.write(
-                    data, name: (file as NSString).lastPathComponent
+            await openQuickLookFile(file)
+        }
+    }
+
+    private func openQuickLookFile(_ file: String) async {
+        do {
+            let data = try await store.readFileData(directory: directory, path: file)
+            previewTemp.cleanup()
+            let url = try previewTemp.write(
+                data, name: RemoteKimiExport.safeAttachmentFilename(
+                    (file as NSString).lastPathComponent
                 )
-                quickLookURL = url
-            } catch {
-                toast.show(Self.message(error))
-            }
+            )
+            quickLookURL = url
+        } catch {
+            toast.show(RemoteKimiExport.attachmentErrorMessage(error))
         }
     }
 

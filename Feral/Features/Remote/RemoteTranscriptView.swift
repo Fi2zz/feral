@@ -9,6 +9,12 @@ private struct PendingTurnFileDiffTarget: Identifiable {
     let change: KimiTurnFileChange
 }
 
+private struct ImageViewerTarget: Identifiable {
+    let id = UUID()
+    let images: [ViewerImage]
+    let initialIndex: Int
+}
+
 /// 远程消息流。正文复用现有 Markdown 主题；工具行保持轻量。
 struct RemoteTranscriptView: View {
     let messages: [RemoteMessage]
@@ -41,10 +47,14 @@ struct RemoteTranscriptView: View {
     /// 用户消息 contextMenu 回调：撤销/引用（nil 时隐藏对应菜单项）。
     var onUndoMessage: ((RemoteMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
-    /// 历史非图片附件下载回调；nil 时 fileID 附件回退 `onOpenFile(file.path)`。
-    var onDownloadFile: ((RemoteFileReference) -> Void)? = nil
+    /// 历史非图片附件下载回调（异步驱动行内 spinner）；nil 时 fileID 附件回退 `onOpenFile(file.path)`。
+    var onDownloadFile: ((RemoteFileReference) async -> Void)? = nil
     /// 工具 media fileID 带鉴权懒加载；默认不加载（显示占位）。
     var loadToolMedia: (RemoteImageRef) async -> Data? = { _ in nil }
+    /// 历史用户图片远端 ref 带鉴权懒加载（统一图片查看器直接取字节）。
+    var loadRemoteImageData: ((String, String) async -> Data?)? = nil
+    /// Markdown 链接标题卡解析（2.11+ 门控由调用方检查）；nil 保持 host 卡片。
+    var resolveLinkMetadata: ((URL) async -> RemoteLinkMetadata?)? = nil
     /// 每轮文件改动状态（Kimi finished 轮）；默认 hidden。
     var turnFilesState: (RemoteTurn) -> RemoteTurnFilesViewState = { _ in .hidden }
     var onLoadTurnFiles: (RemoteTurn) -> Void = { _ in }
@@ -52,7 +62,9 @@ struct RemoteTranscriptView: View {
     /// 「从此轮分叉」（Kimi，传 turn_number）；nil 时隐藏入口。
     var onForkTurn: ((Int) -> Void)? = nil
 
-    @State private var previewImage: RemoteImage?
+    @State private var viewerTarget: ImageViewerTarget?
+    @State private var downloadingFileIDs: Set<String> = []
+    @State private var markdownCache = RemoteMarkdownContentCache()
     @State private var pendingTurnFileDiff: PendingTurnFileDiffTarget?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
     @State private var activityTurnID: String?
@@ -144,8 +156,15 @@ struct RemoteTranscriptView: View {
                 try await loadTurnFileDiff(target.turn, target.change)
             }
         }
-        .sheet(item: $previewImage) { image in
-            RemoteImagePreview(image: image)
+        .fullScreenCover(item: $viewerTarget) { target in
+            ImageViewerSheet(
+                images: target.images,
+                initialIndex: target.initialIndex
+            ) { viewerImage in
+                guard let fileID = viewerImage.remoteFileID, !fileID.isEmpty else { return nil }
+                let sid = viewerImage.sessionID ?? sessionID ?? ""
+                return await loadRemoteImageData?(sid, fileID)
+            }
         }
         .sheet(
             item: Binding(
@@ -249,12 +268,18 @@ struct RemoteTranscriptView: View {
                 GeometryReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(message.images) { image in
+                            ForEach(Array(message.images.enumerated()), id: \.offset) { index, image in
                                 Button {
-                                    if image.data != nil {
-                                        previewImage = image
-                                    } else {
+                                    if image.data == nil, loadRemoteImageData == nil {
                                         onLoadImage(message.id, image.id)
+                                    } else {
+                                        viewerTarget = ImageViewerTarget(
+                                            images: ViewerImage.from(
+                                                remoteImages: message.images,
+                                                fallbackSessionID: sessionID
+                                            ),
+                                            initialIndex: index
+                                        )
                                     }
                                 } label: {
                                     imageThumbnail(image)
@@ -330,28 +355,53 @@ struct RemoteTranscriptView: View {
     private func fileChips(_ message: RemoteMessage) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(message.files) { file in
+                // 用枚举 offset 作为身份：重复附件 / 空 fileID 也不会触发 ForEach 重复 id 崩溃。
+                ForEach(Array(message.files.enumerated()), id: \.offset) { index, file in
+                    let key = "\(message.id)#\(index)"
+                    let isDownloading = downloadingFileIDs.contains(key)
                     Button {
-                        if let fileID = file.fileID, !fileID.isEmpty {
-                            if let onDownloadFile {
-                                onDownloadFile(file)
-                            } else if !file.path.isEmpty {
-                                onOpenFile(file.path)
-                            }
-                        } else if !file.path.isEmpty {
-                            onOpenFile(file.path)
-                        }
+                        openFileChip(file, key: key)
                     } label: {
-                        Label(file.name, systemImage: file.fileID != nil ? "doc" : "doc.text")
-                            .font(.caption)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(.secondary.opacity(0.1), in: .capsule)
+                        HStack(spacing: 4) {
+                            if isDownloading {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: file.fileID != nil ? "doc" : "doc.text")
+                            }
+                            Text(
+                                file.name.isEmpty
+                                    ? (file.path as NSString).lastPathComponent
+                                    : file.name
+                            )
+                            .lineLimit(1)
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(.secondary.opacity(0.1), in: .capsule)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isDownloading)
                     .accessibilityLabel(file.fileID != nil ? "下载附件 \(file.name)" : "打开 \(file.name)")
                 }
             }
+        }
+    }
+
+    private func openFileChip(_ file: RemoteFileReference, key: String) {
+        if let fileID = file.fileID, !fileID.isEmpty {
+            if let onDownloadFile {
+                guard !downloadingFileIDs.contains(key) else { return }
+                downloadingFileIDs.insert(key)
+                _Concurrency.Task { @MainActor in
+                    await onDownloadFile(file)
+                    downloadingFileIDs.remove(key)
+                }
+            } else if !file.path.isEmpty {
+                onOpenFile(file.path)
+            }
+        } else if !file.path.isEmpty {
+            onOpenFile(file.path)
         }
     }
 
@@ -407,11 +457,15 @@ struct RemoteTranscriptView: View {
 
             if !turn.text.isEmpty {
                 // 这一轮还没结束时用流式主题：不逐增量高亮，也不渲染 Mermaid。
-                // 图片预处理和聊天流一致：块级图片点按才加载，行内图片改链接。
-                Markdown(MarkdownContent(MarkdownImagePreprocessor.process(turn.text)))
+                // 图片预处理和聊天流一致：块级图片点按才加载，行内图片改链接；解析结果走 LRU 缓存。
+                let markdownContent = markdownCache.content(id: turn.id, source: turn.text)
+                Markdown(markdownContent)
                     .markdownTheme(
                         turn.isFinished ? FeralMarkdownTheme.theme : FeralMarkdownTheme.streamingTheme
                     )
+                    .markdownImageProvider(TapToLoadImageProvider())
+                    .markdownInlineImageProvider(PlaceholderInlineImageProvider())
+                    .markdownSoftBreakMode(.lineBreak)
                 if let url = Self.firstURL(in: turn.text) {
                     linkCard(url)
                 }
@@ -514,24 +568,7 @@ struct RemoteTranscriptView: View {
     }
 
     private func linkCard(_ url: URL) -> some View {
-        Link(destination: url) {
-            HStack(spacing: 8) {
-                Image(systemName: "link")
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(url.host ?? url.absoluteString)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Text(url.absoluteString)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .background(.secondary.opacity(0.08), in: .rect(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
+        RemoteLinkCard(url: url, resolveMetadata: resolveLinkMetadata)
     }
 
     /// 思考和工具聚合成一行；点开是底部 sheet，消息流本身不位移。
@@ -588,6 +625,57 @@ struct RemoteTranscriptView: View {
 
     private static func firstURL(in text: String) -> URL? {
         LinkDetector.firstURL(in: text)
+    }
+}
+
+/// 链接卡：先秒开 host 卡片，2.11+ 拉到 title/siteName 后无闪烁替换；失败保持原样。
+private struct RemoteLinkCard: View {
+    let url: URL
+    let resolveMetadata: ((URL) async -> RemoteLinkMetadata?)?
+    @State private var resolvedTitle: String?
+    @State private var resolvedSiteName: String?
+
+    var body: some View {
+        Link(destination: url) {
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(displayTitle)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Text(displaySubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(.secondary.opacity(0.08), in: .rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .task(id: url.absoluteString) {
+            guard resolvedTitle == nil, let resolveMetadata else { return }
+            guard let metadata = await resolveMetadata(url) else { return }
+            guard let title = metadata.title?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty
+            else { return }
+            resolvedTitle = title
+            let site = metadata.siteName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            resolvedSiteName = (site?.isEmpty ?? true) ? nil : site
+        }
+    }
+
+    private var displayTitle: String {
+        if let resolvedTitle { return resolvedTitle }
+        return url.host ?? url.absoluteString
+    }
+
+    private var displaySubtitle: String {
+        if resolvedTitle != nil {
+            return resolvedSiteName ?? url.host ?? url.absoluteString
+        }
+        return url.absoluteString
     }
 }
 

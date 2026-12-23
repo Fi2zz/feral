@@ -18,6 +18,10 @@ struct CodeBlockCard: View {
     @State private var didCopy = false
     @State private var diagram: UIImage?
     @State private var diagramFailed = false
+    @State private var wrapLines = false
+    @State private var plainText = false
+    @State private var showsDiagramViewer = false
+    @State private var shareFile: CodeBlockShareFile?
 
     init(
         configuration: CodeBlockConfiguration,
@@ -45,6 +49,20 @@ struct CodeBlockCard: View {
             }
         }
         .markdownMargin(top: 0, bottom: 12)
+        .fullScreenCover(isPresented: $showsDiagramViewer) {
+            if let diagram, let data = diagram.pngData() {
+                ImageViewerSheet(
+                    images: [ViewerImage(
+                        id: "mermaid-diagram", localData: data, filename: "mermaid.png"
+                    )],
+                    copyText: code,
+                    copyButtonTitle: "复制源码"
+                )
+            }
+        }
+        .sheet(item: $shareFile) { item in
+            RemoteShareSheet(items: [item.url])
+        }
         .task(id: mermaidTaskID) {
             guard let mermaidSource else { return }
             let isDark = colorScheme == .dark
@@ -75,18 +93,24 @@ struct CodeBlockCard: View {
         return hasher.finalize()
     }
 
-    /// 图片本身带着和卡片一致的底色，圆角只在显示时裁。
+    /// 图片本身带着和卡片一致的底色，圆角只在显示时裁；点按进入全屏缩放（可复制源码）。
     private func diagramImage(_ image: UIImage) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .frame(maxWidth: .infinity)
-            .clipShape(.rect(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Color.secondary.opacity(0.12))
-            }
-            .accessibilityLabel("Mermaid 图表")
+        Button {
+            showsDiagramViewer = true
+        } label: {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity)
+                .clipShape(.rect(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.secondary.opacity(0.12))
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mermaid 图表")
+        .accessibilityHint("点按全屏查看")
     }
 
     private var diagramPlaceholder: some View {
@@ -108,13 +132,24 @@ struct CodeBlockCard: View {
     private var codeCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(displayCode)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if wrapLines {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        codeText
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 360)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        codeText
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                    }
+                }
             }
         }
         .background(Color.secondary.opacity(0.08), in: .rect(cornerRadius: 10))
@@ -123,7 +158,7 @@ struct CodeBlockCard: View {
                 .strokeBorder(Color.secondary.opacity(0.12))
         }
         .task(id: highlightTaskID) {
-            guard highlighting else { return }
+            guard highlighting, !plainText else { return }
             let isDark = colorScheme == .dark
             guard CodeHighlightCache.shared.cached(
                 code: code,
@@ -137,6 +172,12 @@ struct CodeBlockCard: View {
             )
             highlightVersion += 1
         }
+    }
+
+    private var codeText: some View {
+        Text(plainText ? AttributedString(code) : displayCode)
+            .font(.system(.callout, design: .monospaced))
+            .textSelection(.enabled)
     }
 
     /// 先读缓存再等高亮：滚动回来或切回本页时不会先闪一下纯文本。
@@ -159,6 +200,7 @@ struct CodeBlockCard: View {
         hasher.combine(language)
         hasher.combine(code)
         hasher.combine(colorScheme == .dark)
+        hasher.combine(plainText)
         return hasher.finalize()
     }
 
@@ -185,13 +227,68 @@ struct CodeBlockCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(didCopy ? "已复制" : "复制代码")
+
+            Menu {
+                Toggle("自动换行", isOn: $wrapLines)
+                Toggle("纯文本", isOn: $plainText)
+                Divider()
+                Button {
+                    shareAsFile()
+                } label: {
+                    Label("分享为文件", systemImage: "square.and.arrow.up")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(6)
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel("代码块更多操作")
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
+    }
+
+    private func shareAsFile() {
+        do {
+            let url = try Self.makeShareFile(code: code, language: language)
+            shareFile = CodeBlockShareFile(url: url)
+        } catch {
+            // 写临时文件失败时静默忽略，不打断阅读。
+        }
+    }
+
+    static func shareFileExtension(for language: String?) -> String {
+        switch language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "" {
+        case "swift": return "swift"
+        case "python", "py": return "py"
+        case "javascript", "js", "jsx": return "js"
+        case "typescript", "ts", "tsx": return "ts"
+        case "json": return "json"
+        case "markdown", "md": return "md"
+        default: return "txt"
+        }
+    }
+
+    static func makeShareFile(code: String, language: String?) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("feral-code-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(
+            "snippet.\(shareFileExtension(for: language))"
+        )
+        try Data(code.utf8).write(to: url, options: .atomic)
+        return url
     }
 
     private var displayLanguage: String {
         guard let language, !language.isEmpty else { return "代码" }
         return language.uppercased()
     }
+}
+
+private struct CodeBlockShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
 }

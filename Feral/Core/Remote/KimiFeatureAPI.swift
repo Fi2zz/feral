@@ -203,6 +203,12 @@ protocol KimiFeatureAPI: Sendable {
     func downloadWorkspaceFileData(
         server: RemoteServer, sessionID: String, relativePath: String, range: String?
     ) async throws -> (data: Data, statusCode: Int, mime: String?, etag: String?)
+    /// 文本预览读取（会话级 `fs:read` 2MB；会话根外临时路径回退 `fs:content`）；保留 `truncated`。
+    func readTextFile(
+        server: RemoteServer, sessionID: String, directory: String, path: String, maxBytes: Int
+    ) async throws -> RemoteFileTextRead
+    /// 诊断包导出（POST `/sessions/{sid}/export`，校验 ZIP 魔数与 200 JSON 错误信封）。
+    func exportDiagnosticZip(server: RemoteServer, sessionID: String) async throws -> Data
 
     // 10. 设备/用量/账号/设置/管理
     func authServerStatus(server: RemoteServer) async throws -> KimiAuthServerStatus

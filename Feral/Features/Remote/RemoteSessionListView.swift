@@ -322,18 +322,56 @@ struct RemoteSessionListView: View {
             Label("分享", systemImage: "square.and.arrow.up")
         }
 
-        Button {
-            _Concurrency.Task {
-                guard let data = await store.exportSession(session) else { return }
-                let first = data.first { ![9, 10, 13, 32].contains($0) }
-                let ext = (first == 0x7B || first == 0x5B) ? "json" : "md"
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("\(session.id).\(ext)")
-                try? data.write(to: url)
-                share = RemoteSharePayload(fileURL: url)
+        if store.server.provider == .kimiCode {
+            Button {
+                _Concurrency.Task {
+                    let markdown = await store.shareMarkdown(for: session)
+                    do {
+                        let url = try RemoteKimiExport.writeMarkdownExport(
+                            markdown,
+                            title: session.displayTitle,
+                            sessionID: session.id
+                        )
+                        share = RemoteSharePayload(fileURL: url)
+                    } catch {
+                        toast.show("导出失败：\(error.localizedDescription)")
+                    }
+                }
+            } label: {
+                Label("导出", systemImage: "arrow.down.doc")
             }
-        } label: {
-            Label("导出", systemImage: "arrow.down.doc")
+
+            Button {
+                _Concurrency.Task {
+                    guard let data = await store.exportDiagnosticZip(session) else { return }
+                    do {
+                        let url = try RemoteKimiExport.writeDiagnosticZip(
+                            data,
+                            title: session.displayTitle,
+                            sessionID: session.id
+                        )
+                        share = RemoteSharePayload(fileURL: url)
+                    } catch {
+                        toast.show("导出诊断包失败：\(error.localizedDescription)")
+                    }
+                }
+            } label: {
+                Label("导出诊断包 (.zip，含日志)", systemImage: "archivebox")
+            }
+        } else {
+            Button {
+                _Concurrency.Task {
+                    guard let data = await store.exportSession(session) else { return }
+                    let first = data.first { ![9, 10, 13, 32].contains($0) }
+                    let ext = (first == 0x7B || first == 0x5B) ? "json" : "md"
+                    let url = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("\(session.id).\(ext)")
+                    try? data.write(to: url)
+                    share = RemoteSharePayload(fileURL: url)
+                }
+            } label: {
+                Label("导出", systemImage: "arrow.down.doc")
+            }
         }
 
         Button(role: .destructive) {

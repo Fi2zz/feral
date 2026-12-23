@@ -151,7 +151,18 @@ struct RemoteFileTreeView: View {
             Text("共 \(model.fileCount) 个文件，会逐个读取到本机再分享。")
         }
         .sheet(item: $preview) { item in
-            RemoteFilePreviewSheet(path: item.path, content: .text(item.text)) {
+            RemoteFilePreviewSheet(
+                path: item.path,
+                content: .text(item.text),
+                isTruncated: item.isTruncated,
+                onDownloadFull: {
+                    preview = nil
+                    _Concurrency.Task {
+                        try? await _Concurrency.Task.sleep(for: .milliseconds(300))
+                        await quickLook(item.node)
+                    }
+                }
+            ) {
                 preview = nil
             }
         }
@@ -194,6 +205,17 @@ struct RemoteFileTreeView: View {
                 }
 
                 Spacer(minLength: 8)
+
+                if let gitStatus = row.node.gitStatus, !row.node.isDirectory,
+                   !gitStatus.isEmpty {
+                    Text(RemoteGitPresentation.badgeText(gitStatus))
+                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                        .foregroundStyle(gitColor(gitStatus))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(gitColor(gitStatus).opacity(0.12), in: Capsule())
+                        .accessibilityLabel("Git 状态 \(gitStatus)")
+                }
             }
             .padding(.leading, CGFloat(row.depth) * 16)
             .frame(minHeight: 52)
@@ -268,11 +290,28 @@ struct RemoteFileTreeView: View {
                     operationError = "文件太大，改用下载。"
                     return
                 }
-                let text = try await store.readFile(directory: directory, path: path)
-                preview = PreviewFile(path: node.path, text: text)
+                let result = try await store.readTextFile(
+                    directory: directory, path: path
+                )
+                preview = PreviewFile(
+                    path: node.path, text: result.text,
+                    isTruncated: result.truncated, node: node
+                )
             } catch {
                 operationError = Self.message(error)
             }
+        }
+    }
+
+    private func gitColor(_ status: String) -> Color {
+        switch RemoteGitPresentation.badgeKind(status) {
+        case .modified: return .orange
+        case .added: return .green
+        case .deleted: return .red
+        case .renamed: return .purple
+        case .untracked: return .blue
+        case .conflicted: return .red
+        case .unknown: return .secondary
         }
     }
 
@@ -404,6 +443,8 @@ struct RemoteFileTreeView: View {
         let id = UUID()
         let path: String
         let text: String
+        let isTruncated: Bool
+        let node: RemoteFileNode
     }
 
     private struct SharePayload: Identifiable {
