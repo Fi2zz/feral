@@ -222,6 +222,8 @@ final class RemoteMonitorStore {
 
     var diagnosticsAPI: any RemoteAPI { api }
 
+    var supportsKimiInteractions: Bool { api.kimiFeature != nil }
+
     func kimiLiveStatusSnapshot() async -> KimiLiveStatus? {
         await api.kimiFeature?.liveStatusSnapshot()
     }
@@ -3122,6 +3124,88 @@ final class RemoteMonitorStore {
         } catch {
             if let message = Self.visibleMessage(error) { report(message, scope: errorScope) }
         }
+    }
+
+    /// Kimi Plan/goal_start 等自定义审批动作：成功后本地删卡 + 记墓碑 + 去抖刷新；
+    /// 已处理/过期删卡提示，其余错误保留卡片。
+    func replyKimiApprovalBody(
+        _ request: RemotePermissionRequest,
+        body: [String: Any],
+        errorScope: RemoteErrorScope = .root
+    ) async {
+        guard let kimi = api.kimiFeature else {
+            report("当前连接不支持此审批操作。", scope: errorScope)
+            return
+        }
+        do {
+            try await kimi.replyApprovalBody(
+                server: server, sessionID: request.sessionID,
+                interactionID: request.id, body: body
+            )
+            pendingPermissions.removeAll { $0.id == request.id }
+            markResolvedRequest(request.id)
+            scheduleRefreshPending()
+        } catch {
+            if Self.isInteractionGone(error) {
+                pendingPermissions.removeAll { $0.id == request.id }
+                markResolvedRequest(request.id)
+                report("已在别处处理或已过期。", scope: errorScope)
+                await refreshPending(generation: generation)
+            } else if let message = Self.visibleMessage(error) {
+                report(message, scope: errorScope)
+            }
+        }
+    }
+
+    /// Kimi 审批完整包装（支持 `cancelled` 稍后决定与 `replyPermissionFull` 错误类型）。
+    func replyKimiPermissionFull(
+        _ request: RemotePermissionRequest,
+        decision: RemotePermissionDecision = .once,
+        message: String? = nil,
+        cancelled: Bool = false,
+        errorScope: RemoteErrorScope = .root
+    ) async {
+        guard let kimi = api.kimiFeature else {
+            report("当前连接不支持此审批操作。", scope: errorScope)
+            return
+        }
+        do {
+            try await kimi.replyPermissionFull(
+                server: server, sessionID: request.sessionID, requestID: request.id,
+                decision: decision, message: message, cancelled: cancelled
+            )
+            pendingPermissions.removeAll { $0.id == request.id }
+            markResolvedRequest(request.id)
+            scheduleRefreshPending()
+        } catch {
+            if Self.isInteractionGone(error) {
+                pendingPermissions.removeAll { $0.id == request.id }
+                markResolvedRequest(request.id)
+                report("已在别处处理或已过期。", scope: errorScope)
+                await refreshPending(generation: generation)
+            } else if let message = Self.visibleMessage(error) {
+                report(message, scope: errorScope)
+            }
+        }
+    }
+
+    /// 「稍后决定」次级按钮：发 `decision: "cancelled"`，不中断当前 turn。
+    func replyPermissionLater(
+        _ request: RemotePermissionRequest,
+        errorScope: RemoteErrorScope = .root
+    ) async {
+        await replyKimiPermissionFull(
+            request, decision: .once, message: nil, cancelled: true, errorScope: errorScope
+        )
+    }
+
+    static func isInteractionGone(_ error: any Error) -> Bool {
+        if let remote = error as? RemoteError { return expiredInteraction(remote) }
+        if let kimi = error as? KimiError {
+            if kimi.isInteractionGone { return true }
+            return kimi.code == nil && (kimi.httpStatus == 409 || kimi.httpStatus == 410)
+        }
+        return false
     }
 
     static func expiredInteraction(_ error: RemoteError) -> Bool {

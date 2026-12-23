@@ -695,12 +695,26 @@ struct RemoteSessionView: View {
             permissions: store.pendingPermissions,
             forms: store.pendingForms,
             selectedSessionID: store.selectedSessionID,
+            supportsKimiActions: store.supportsKimiInteractions,
             onReplyPermission: { request, reply in
                 _Concurrency.Task {
                     await store.replyPermission(
                         request, decision: reply.decision, message: reply.message
                     )
                 }
+            },
+            onCancelPermission: { request in
+                _Concurrency.Task { await store.replyPermissionLater(request) }
+            },
+            onPlanAction: { request, action in
+                await store.replyKimiApprovalBody(
+                    request, body: RemoteRequestPresentation.planBody(for: action)
+                )
+            },
+            onGoalStartAction: { request, action in
+                await store.replyKimiApprovalBody(
+                    request, body: RemoteRequestPresentation.goalStartBody(for: action)
+                )
             },
             onReplyForm: { form, answer in
                 _Concurrency.Task { await store.replyForm(form, answer: answer) }

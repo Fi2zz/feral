@@ -304,6 +304,7 @@ struct RemoteSubagentSheet: View {
                     permissions: pendingPermissions,
                     forms: pendingForms,
                     selectedSessionID: target.sessionID,
+                    supportsKimiActions: store.supportsKimiInteractions,
                     onReplyPermission: { request, reply in
                         _Concurrency.Task {
                             await store.replyPermission(
@@ -311,6 +312,23 @@ struct RemoteSubagentSheet: View {
                                 message: reply.message, errorScope: .subagent
                             )
                         }
+                    },
+                    onCancelPermission: { request in
+                        _Concurrency.Task {
+                            await store.replyPermissionLater(request, errorScope: .subagent)
+                        }
+                    },
+                    onPlanAction: { request, action in
+                        await store.replyKimiApprovalBody(
+                            request, body: RemoteRequestPresentation.planBody(for: action),
+                            errorScope: .subagent
+                        )
+                    },
+                    onGoalStartAction: { request, action in
+                        await store.replyKimiApprovalBody(
+                            request, body: RemoteRequestPresentation.goalStartBody(for: action),
+                            errorScope: .subagent
+                        )
                     },
                     onReplyForm: { form, answer in
                         _Concurrency.Task {
