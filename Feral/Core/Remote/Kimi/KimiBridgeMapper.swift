@@ -242,7 +242,11 @@ nonisolated enum KimiBridgeMapper {
 
         let createdMs = msg.createdAt.map { $0.timeIntervalSince1970 * 1_000 }
         let completedMs: Double? = {
-            guard role == .assistant, !msg.isStreaming else { return nil }
+            guard role == .assistant else { return nil }
+            if let completedAt = msg.completedAt {
+                return completedAt.timeIntervalSince1970 * 1_000
+            }
+            guard !msg.isStreaming else { return nil }
             return turnEndedMs ?? createdMs ?? Date().timeIntervalSince1970 * 1_000
         }()
 
@@ -294,11 +298,15 @@ nonisolated enum KimiBridgeMapper {
 
     /// 单 turn 内按 K6 `KimiTranscriptMapper` 相同分段与 uniqueID 规则求某 item 所在主 step 的 `KimiMessage.id`。
     /// 不做任何 JSON 编码，供流式 `.textDelta`/`.reasoningDelta`/`.tool` 使用，保证与 `.snapshot` 的 id 完全一致。
+    /// 注意与 mapper 对齐：同一 baseID 被 `user`/`system`/`notification` 拆成多段时，第 2 段起使用
+    /// `"\(baseID)#chunk\(chunk.sequence)"`（结构 chunk 序号，稳定不漂移）；NotifyUser 卡用
+    /// `"\(turnID):notify:\(chunk.sequence)"`（同 chunk 第 2 张起再追加 `":\(index)"`）。
     static func stepMessageID(turn: KimiTurn, itemID: String) -> String? {
         guard !itemID.isEmpty else { return nil }
 
         struct StepChunk {
             var stepIndex: Int?
+            var sequence: Int
             var items: [KimiItem]
         }
         enum Segment {
@@ -310,6 +318,7 @@ nonisolated enum KimiBridgeMapper {
 
         var segments: [Segment] = []
         var current: StepChunk?
+        var nextStepSeq = 0
         for (index, item) in turn.items.enumerated() {
             switch item.type {
             case "reasoning", "assistant_message", "tool_call":
@@ -324,14 +333,16 @@ nonisolated enum KimiBridgeMapper {
                             current = chunk
                         } else {
                             segments.append(.step(chunk))
-                            current = StepChunk(stepIndex: step, items: [item])
+                            current = StepChunk(stepIndex: step, sequence: nextStepSeq, items: [item])
+                            nextStepSeq += 1
                         }
                     } else {
                         chunk.items.append(item)
                         current = chunk
                     }
                 } else {
-                    current = StepChunk(stepIndex: item.stepIndex, items: [item])
+                    current = StepChunk(stepIndex: item.stepIndex, sequence: nextStepSeq, items: [item])
+                    nextStepSeq += 1
                 }
             case "user_message":
                 if let chunk = current { segments.append(.step(chunk)); current = nil }
@@ -359,12 +370,15 @@ nonisolated enum KimiBridgeMapper {
                 counter += 1
             }
         }
+        var stepChunkOccurrencesByBaseID: [String: Int] = [:]
 
         for segment in segments {
             switch segment {
             case let .step(chunk):
                 let stepKey = chunk.stepIndex.map(String.init) ?? String(turn.ordinal)
                 let baseID = "\(turn.turnId):step:\(stepKey)"
+                let chunkIndex = stepChunkOccurrencesByBaseID[baseID, default: 0]
+                stepChunkOccurrencesByBaseID[baseID] = chunkIndex + 1
                 var hasText = false
                 var hasReasoning = false
                 var hasTool = false
@@ -382,13 +396,17 @@ nonisolated enum KimiBridgeMapper {
                     }
                 }
                 if hasText || hasReasoning || hasTool {
-                    let mainID = uniqueID(baseID)
+                    let mainBaseID = chunkIndex == 0 ? baseID : "\(baseID)#chunk\(chunk.sequence)"
+                    let mainID = uniqueID(mainBaseID)
                     if chunk.items.contains(where: { $0.itemId == itemID }) {
                         return mainID
                     }
                 }
                 for i in 0..<notifyCount {
-                    _ = uniqueID("\(baseID):notify:\(i)")
+                    let notifyBaseID = i == 0
+                        ? "\(turn.turnId):notify:\(chunk.sequence)"
+                        : "\(turn.turnId):notify:\(chunk.sequence):\(i)"
+                    _ = uniqueID(notifyBaseID)
                 }
             case let .user(item, index):
                 let base = item.itemId.flatMap { KimiScope.nonBlank($0) } ?? "\(turn.turnId):user:\(index)"
