@@ -85,13 +85,23 @@ final class RemoteMonitorStore {
     private var historyExhausted = false
     private(set) var contextUsage: RemoteContextUsage?
     private(set) var selectedSessionID: String?
-    private(set) var kimiTodos: [KimiTodoItem] = []
-    private(set) var kimiGoal: KimiGoal? = nil
-    private(set) var kimiPlanMode: Bool? = nil
-    private(set) var kimiCompacting = false
-    private(set) var kimiPendingCompactionPromptID: String? = nil
-    private(set) var kimiRetryMessage: String? = nil
-    private(set) var kimiLastNotice: String? = nil
+    private(set) var todoBySession: [String: [KimiTodoItem]] = [:]
+    private(set) var subagentTodos: [String: [KimiTodoItem]] = [:]
+    private(set) var goalBySession: [String: KimiGoal] = [:]
+    private(set) var planModeBySession: [String: Bool] = [:]
+    private(set) var permissionModeBySession: [String: String] = [:]
+    private(set) var thinkingBySession: [String: String] = [:]
+    private(set) var compactingBySession: [String: Bool] = [:]
+    private(set) var pendingCompactionBySession: [String: PendingCompactionState] = [:]
+    private(set) var missingModelBySession: [String: String] = [:]
+    private(set) var towerModeBySession: [String: Bool] = [:]
+    private(set) var agentStatusBySession: [String: String] = [:]
+    private(set) var retryBySession: [String: String] = [:]
+    private(set) var lastTurnOutcomeBySession: [String: KimiTurnOutcomeState] = [:]
+    private(set) var latestNotice: RemoteNoticeBanner?
+    private(set) var endedAgentIDs: Set<String> = []
+    private(set) var backgroundSessionIDs: Set<String> = []
+    private var profileRevisionBySession: [String: Int] = [:]
     private(set) var inbox: [RemoteInboxItem] = []
     private(set) var pendingPermissions: [RemotePermissionRequest] = []
     private(set) var pendingForms: [RemoteFormRequest] = []
@@ -112,6 +122,18 @@ final class RemoteMonitorStore {
     func clearCommandNotice() {
         commandNotice = nil
     }
+
+    func removeAbortedOptimisticMessage(_ id: String, sessionID: String) {
+        guard messages.contains(where: { $0.id == id }) else { return }
+        messages.removeAll { $0.id == id }
+        if sessionID == selectedSessionID {
+            cache.saveMessages(messages, sessionID: sessionID)
+        }
+    }
+
+    func showCommandNotice(_ message: String) {
+        commandNotice = message
+    }
     /// 每次成功连接递增；打开的子代理 sheet 靠它重连后重拉最新页。
     private(set) var connectionGeneration = 0
     private(set) var subagentError: String?
@@ -127,6 +149,19 @@ final class RemoteMonitorStore {
     private let sleep: @Sendable (TimeInterval) async -> Void
     private var eventTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshQueued = false
+    private var refreshDebounceTask: Task<Void, Never>?
+    private var pendingRefreshTask: Task<Void, Never>?
+    private var pendingRefreshScheduled = false
+    private var pendingRefreshInFlight = false
+    private var pendingRefreshDirty = false
+    private var pendingRefreshRunID: UUID?
+    private var pendingRequestSeq = 0
+    private var recentlyResolvedRequestIDs: [String: Date] = [:]
+    private let resolvedRequestTTL: TimeInterval = 5
+    private var turnsRemovedSyncTask: Task<Void, Never>?
+    private var modelsRefreshTask: Task<Void, Never>?
     private var generation = 0
     private var retryAttempt = 0
     private var isVisible = true
@@ -159,7 +194,7 @@ final class RemoteMonitorStore {
         cache: RemoteCache? = nil,
         defaults: UserDefaults = .standard,
         persistServer: @escaping @Sendable (RemoteServer) -> Void = { server in
-            try? RemoteServerStore().upsert(server)
+            _ = try? RemoteServerStore().upsert(server)
         },
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
             try? await Task.sleep(for: .seconds(seconds))
@@ -308,6 +343,68 @@ final class RemoteMonitorStore {
         return nil
     }
 
+    static let maxOutboxAutoAttempts = 5
+
+    var currentTodos: [KimiTodoItem] {
+        selectedSessionID.flatMap { todoBySession[$0] } ?? []
+    }
+    var currentGoal: KimiGoal? {
+        selectedSessionID.flatMap { goalBySession[$0] }
+    }
+    var currentPlanMode: Bool? {
+        selectedSessionID.flatMap { planModeBySession[$0] }
+    }
+    var currentPermissionMode: String? {
+        selectedSessionID.flatMap { permissionModeBySession[$0] }
+    }
+    var currentThinkingEffort: String? {
+        selectedSessionID.flatMap { thinkingBySession[$0] }
+    }
+    var currentThinking: String? { currentThinkingEffort }
+    var currentCompacting: Bool {
+        selectedSessionID.flatMap { compactingBySession[$0] } ?? false
+    }
+    var currentPendingCompaction: PendingCompactionState? {
+        selectedSessionID.flatMap { pendingCompactionBySession[$0] }
+    }
+    var currentPendingCompactionPromptID: String? { currentPendingCompaction?.promptID }
+    var currentPendingCompactionInstruction: String? { currentPendingCompaction?.instruction }
+    var currentMissingModel: String? {
+        selectedSessionID.flatMap { missingModelBySession[$0] }
+    }
+    var currentTowerMode: Bool? {
+        selectedSessionID.flatMap { towerModeBySession[$0] }
+    }
+    var currentAgentStatus: String? {
+        selectedSessionID.flatMap { agentStatusBySession[$0] }
+    }
+    var currentRetryText: String? {
+        selectedSessionID.flatMap { retryBySession[$0] }
+    }
+    var currentTurnOutcome: KimiTurnOutcomeState? {
+        selectedSessionID.flatMap { lastTurnOutcomeBySession[$0] }
+    }
+    var canContinueCurrentSession: Bool {
+        guard let sessionID = selectedSessionID,
+              !isSelectedSessionWorking,
+              let outcome = lastTurnOutcomeBySession[sessionID]
+        else { return false }
+        return outcome.isContinuable
+    }
+
+    /// K8 兼容别名（新 UI 建议绑定上面的 current*/字典属性）。
+    var kimiTodos: [KimiTodoItem] { currentTodos }
+    var kimiGoal: KimiGoal? { currentGoal }
+    var kimiPlanMode: Bool? { currentPlanMode }
+    var kimiCompacting: Bool { currentCompacting }
+    var kimiPendingCompactionPromptID: String? { currentPendingCompaction?.promptID }
+    var kimiRetryMessage: String? { currentRetryText }
+    var kimiLastNotice: String? { latestNotice?.displayText }
+
+    func dismissNotice() {
+        latestNotice = nil
+    }
+
     var isSelectedSessionWorking: Bool {
         guard let selectedSessionID else { return false }
         return activeSessionIDs.contains(selectedSessionID)
@@ -322,10 +419,20 @@ final class RemoteMonitorStore {
         reconnectTask = nil
         eventTask?.cancel()
         eventTask = nil
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshQueued = false
+        invalidatePendingRefreshState()
+        profileRevisionBySession = [:]
         phase = .connecting
         sendError = nil
         if let cached = cache.loadSessions(), sessions.isEmpty {
             applySessions(cached)
+            if server.provider == .kimiCode {
+                backgroundSessionIDs = Set(cached.filter { $0.activity == "background" }.map(\.id))
+            }
             isShowingCached = true
         }
 
@@ -336,18 +443,34 @@ final class RemoteMonitorStore {
             serverInfo = info
             persistServer(server)
 
-            async let sessionsTask = api.sessions(server: server)
-            async let activeTask = api.activeSessionIDs(server: server)
             // 模型目录在连接时就拉好，会话页进来能直接显示模型名而不是原始 ref。
-            async let modelsTask = api.models(
-                server: server, directory: selectedSession?.directory
-            )
-            let (loaded, active) = try await (sessionsTask, activeTask)
-            let loadedModels = try? await modelsTask
-            guard current == generation else { return }
-
-            applySessions(loaded)
-            applyActiveSessionIDs(active)
+            let loaded: [RemoteSession]
+            let loadedModels: [RemoteModelInfo]?
+            if server.provider == .kimiCode {
+                async let sessionsTask = api.sessions(server: server)
+                async let modelsTask = api.models(
+                    server: server, directory: selectedSession?.directory
+                )
+                loaded = try await sessionsTask
+                loadedModels = try? await modelsTask
+                guard current == generation else { return }
+                applySessions(loaded)
+                applyKimiSessionActivity(from: loaded)
+            } else {
+                async let sessionsTask = api.sessions(server: server)
+                async let activeTask = api.activeSessionIDs(server: server)
+                async let modelsTask = api.models(
+                    server: server, directory: selectedSession?.directory
+                )
+                let pair = try await (sessionsTask, activeTask)
+                loaded = pair.0
+                let active = pair.1
+                loadedModels = try? await modelsTask
+                guard current == generation else { return }
+                applySessions(loaded)
+                applyActiveSessionIDs(active)
+                backgroundSessionIDs = []
+            }
             if let loadedModels, !loadedModels.isEmpty {
                 models = loadedModels
                 cache.saveModels(loadedModels)
@@ -409,7 +532,8 @@ final class RemoteMonitorStore {
         cursorInitialized = false
         historyExhausted = false
         contextUsage = nil
-        resetKimiTransientState()
+        clearKimiState()
+        backgroundSessionIDs = []
         sendError = nil
     }
 
@@ -432,26 +556,86 @@ final class RemoteMonitorStore {
         reconnectTask = nil
         subagentDiscoveryTask?.cancel()
         subagentDiscoveryTask = nil
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshQueued = false
+        invalidatePendingRefreshState()
+        pendingRefreshInFlight = false
+        pendingRefreshRunID = nil
+        turnsRemovedSyncTask?.cancel()
+        turnsRemovedSyncTask = nil
+        modelsRefreshTask?.cancel()
+        modelsRefreshTask = nil
+        profileRevisionBySession = [:]
         cancelDetailLoading()
         phase = .idle
         activeSessionIDs = []
+        backgroundSessionIDs = []
         swarmProfileRevision = nil
     }
 
     func refresh() async {
         guard phase == .connected else { return }
+        if let task = refreshTask {
+            refreshQueued = true
+            await task.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            repeat {
+                self.refreshQueued = false
+                await self.performRefresh()
+            } while self.refreshQueued && !Task.isCancelled
+            self.refreshTask = nil
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func performRefresh() async {
+        guard phase == .connected else { return }
         do {
-            async let sessionsTask = api.sessions(server: server)
-            async let activeTask = api.activeSessionIDs(server: server)
-            let (loaded, active) = try await (sessionsTask, activeTask)
-            applySessions(loaded)
-            applyActiveSessionIDs(active)
+            if server.provider == .kimiCode {
+                let loaded = try await api.sessions(server: server)
+                guard phase == .connected else { return }
+                applySessions(loaded)
+                applyKimiSessionActivity(from: loaded)
+            } else {
+                async let sessionsTask = api.sessions(server: server)
+                async let activeTask = api.activeSessionIDs(server: server)
+                let (loaded, active) = try await (sessionsTask, activeTask)
+                guard phase == .connected else { return }
+                applySessions(loaded)
+                applyActiveSessionIDs(active)
+                backgroundSessionIDs = []
+            }
             if let selectedSessionID {
                 await loadDetail(selectedSessionID, generation: generation)
             }
         } catch {
             let remote = (error as? RemoteError) ?? RemoteError(error.localizedDescription)
             if remote.statusCode == 401 { phase = .unauthorized }
+        }
+    }
+
+    private func scheduleRefreshDebounced() {
+        guard phase == .connected else { return }
+        // OpenCode 保持原有立即刷新行为（仅由 in-flight 去重合并）；Kimi 被动刷新走 0.3s 防抖。
+        guard server.provider == .kimiCode else {
+            Task { [weak self] in await self?.refresh() }
+            return
+        }
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+            } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.refreshDebounceTask = nil
+            await self.refresh()
         }
     }
 
@@ -463,6 +647,9 @@ final class RemoteMonitorStore {
         cursorInitialized = false
         historyExhausted = false
         contextUsage = nil
+        invalidatePendingRefreshState()
+        turnsRemovedSyncTask?.cancel()
+        turnsRemovedSyncTask = nil
         resetKimiTransientState()
         sendError = nil
         pendingError = nil
@@ -700,6 +887,8 @@ final class RemoteMonitorStore {
         sessions.removeAll { $0.id == id }
         archivedSessions.removeAll { $0.id == id }
         activeSessionIDs.remove(id)
+        backgroundSessionIDs.remove(id)
+        purgeSessionState(id)
         if selectedSessionID == id {
             selectedSessionID = nil
             cancelDetailLoading()
@@ -981,11 +1170,11 @@ final class RemoteMonitorStore {
 
         if let probe = turnDiffProbe {
             guard await probe.value, turnDiffSupport != .unsupported else { return }
-            await fetchTurnDiff(sessionID: sessionID, userMessageID: userMessageID, key: key)
+            _ = await fetchTurnDiff(sessionID: sessionID, userMessageID: userMessageID, key: key)
             return
         }
         if turnDiffSupport == .supported {
-            await fetchTurnDiff(sessionID: sessionID, userMessageID: userMessageID, key: key)
+            _ = await fetchTurnDiff(sessionID: sessionID, userMessageID: userMessageID, key: key)
             return
         }
 
@@ -1266,6 +1455,7 @@ final class RemoteMonitorStore {
             onUserMessageAppended: onUserMessageAppended
         ) { return }
         let messageID = "msg_" + UUID().uuidString
+        lastTurnOutcomeBySession.removeValue(forKey: sessionID)
         messages.append(RemoteMessage(
             id: messageID, role: .user, text: trimmed,
             status: .sending, images: draft.images, files: draft.files
@@ -1308,6 +1498,29 @@ final class RemoteMonitorStore {
         let token = UUID()
         guard stoppingSessionIDs.insert(sessionID).inserted else { return }
         stopTokens[sessionID] = token
+        if let kimi = api.kimiFeature {
+            do {
+                let cancelled = try await kimi.stopSessionWithResult(
+                    server: server, sessionID: sessionID, includeBackground: false
+                )
+                guard stopTokens[sessionID] == token else { return }
+                if !cancelled {
+                    guard finishStop(sessionID, token: token) else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.selectedSessionID == sessionID else { return }
+                        await self.loadDetail(sessionID, generation: self.generation)
+                    }
+                    return
+                }
+                scheduleStopTimeout(sessionID, token: token)
+            } catch is CancellationError {
+                _ = finishStop(sessionID, token: token)
+            } catch {
+                guard finishStop(sessionID, token: token) else { return }
+                if let message = Self.visibleMessage(error) { sendError = message }
+            }
+            return
+        }
         do {
             try await api.interrupt(server: server, sessionID: sessionID)
             scheduleStopTimeout(sessionID, token: token)
@@ -1350,9 +1563,21 @@ final class RemoteMonitorStore {
         guard !sessionID.isEmpty else { return }
         do {
             try await api.cancelInbox(server: server, sessionID: sessionID, inputID: inputID)
-            inbox.removeAll { $0.id == inputID }
+            removeInboxItem(inputID, sessionID: sessionID)
+        } catch let error as RemoteError where error.code == 40402 {
+            removeInboxItem(inputID, sessionID: sessionID)
+            sendError = nil
+            await refreshInbox(sessionID, generation: generation)
         } catch {
             if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func removeInboxItem(_ inputID: String, sessionID: String) {
+        inbox.removeAll { $0.id == inputID }
+        if var cached = cache.loadInbox(sessionID: sessionID) {
+            cached.removeAll { $0.id == inputID }
+            cache.saveInbox(cached, sessionID: sessionID)
         }
     }
 
@@ -1524,7 +1749,10 @@ final class RemoteMonitorStore {
                 resetStaleSubagentLoading(sessionID)
                 return
             }
-            transcript.messages = Self.mergeMessages(page.messages, into: transcript.messages)
+            transcript.messages = Self.mergeMessages(
+                page.messages, into: transcript.messages,
+                preserveTrailing: server.provider != .kimiCode
+            )
             transcript.isLoaded = true
             transcript.isLoading = false
             transcript.error = nil
@@ -1562,6 +1790,7 @@ final class RemoteMonitorStore {
         subagentSessions = [:]
         subagentTranscripts = [:]
         subagentActivity = [:]
+        endedAgentIDs.removeAll()
         deletedSubagentIDs.removeAll()
         loadingSubagentMetadata.removeAll()
         loadingSubagentTranscripts.removeAll()
@@ -1835,6 +2064,8 @@ final class RemoteMonitorStore {
     func handle(_ event: RemoteEvent) {
         switch event {
         case .connected:
+            // 桥在 WS 重连时重置 reducer 的 profile_revision，store 也清空以免拒收新连接的较低 revision。
+            profileRevisionBySession = [:]
             phase = .connected
             retryAttempt = 0
             Task { [weak self] in
@@ -1843,9 +2074,13 @@ final class RemoteMonitorStore {
             }
         case let .executionStarted(sessionID):
             activeSessionIDs.insert(sessionID)
+            endedAgentIDs.remove(sessionID)
+            retryBySession.removeValue(forKey: sessionID)
+            lastTurnOutcomeBySession.removeValue(forKey: sessionID)
             touch(sessionID)
         case let .executionEnded(sessionID):
             _ = finishStop(sessionID)
+            retryBySession.removeValue(forKey: sessionID)
             activeSessionIDs.remove(sessionID)
             touch(sessionID)
             if sessionID == selectedSessionID {
@@ -1860,12 +2095,10 @@ final class RemoteMonitorStore {
                     }
                 }
             } else {
-                Task { [weak self] in
-                    await self?.refresh()
-                    await self?.markViewedIfNeeded()
-                }
+                scheduleRefreshDebounced()
             }
         case let .textDelta(sessionID, messageID, _, delta):
+            retryBySession.removeValue(forKey: sessionID)
             if sessionID == selectedSessionID {
                 updateMessage(sessionID: sessionID, messageID: messageID) { message in
                     message.text += delta
@@ -1877,6 +2110,7 @@ final class RemoteMonitorStore {
                 }
             }
         case let .reasoningDelta(sessionID, messageID, _, delta):
+            retryBySession.removeValue(forKey: sessionID)
             if sessionID == selectedSessionID {
                 updateMessage(sessionID: sessionID, messageID: messageID) { message in
                     message.reasoning += delta
@@ -1888,6 +2122,7 @@ final class RemoteMonitorStore {
                 }
             }
         case let .tool(sessionID, messageID, toolID, name, status, output, input, subagent):
+            retryBySession.removeValue(forKey: sessionID)
             if sessionID == selectedSessionID {
                 updateMessage(sessionID: sessionID, messageID: messageID) { message in
                     Self.applyToolEvent(
@@ -1932,9 +2167,11 @@ final class RemoteMonitorStore {
             })
             sessions.removeAll { $0.id == sessionID }
             activeSessionIDs.subtract(tree)
+            backgroundSessionIDs.subtract(tree)
             for id in tree {
                 parentIDs.removeValue(forKey: id)
                 _ = finishStop(id)
+                purgeSessionState(id)
             }
             if selectedSessionID == sessionID {
                 selectedSessionID = nil
@@ -1962,6 +2199,9 @@ final class RemoteMonitorStore {
             }
         case let .sessionArchived(sessionID):
             sessions.removeAll { $0.id == sessionID }
+            activeSessionIDs.remove(sessionID)
+            backgroundSessionIDs.remove(sessionID)
+            cache.saveSessions(sessions)
         case let .sessionUnarchived(sessionID):
             _ = sessionID
             refreshSoon()
@@ -2002,13 +2242,19 @@ final class RemoteMonitorStore {
                 inbox[index].delivery = delivery
             }
         case let .permissionReplied(sessionID, requestID):
-            if let requestID { pendingPermissions.removeAll { $0.id == requestID } }
+            if let requestID {
+                pendingPermissions.removeAll { $0.id == requestID }
+                markResolvedRequest(requestID)
+            }
             Task { [weak self] in await self?.clearAttention(sessionID) }
-            refreshPendingSoon()
+            scheduleRefreshPending()
         case let .formReplied(sessionID, formID), let .formCancelled(sessionID, formID):
-            if let formID { pendingForms.removeAll { $0.id == formID } }
+            if let formID {
+                pendingForms.removeAll { $0.id == formID }
+                markResolvedRequest(formID)
+            }
             Task { [weak self] in await self?.clearAttention(sessionID) }
-            refreshPendingSoon()
+            scheduleRefreshPending()
         case let .permissionAsked(sessionID), let .formCreated(sessionID):
             Task { [weak self] in await self?.markAttention(sessionID) }
             refreshPendingSoon()
@@ -2029,9 +2275,12 @@ final class RemoteMonitorStore {
             guard sessionID == selectedSessionID else { return }
             self.shells = shells
             self.jobs = jobs
-        case let .agentState(sessionID, model, _, _):
-            guard let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-            sessions[index].model = model
+        case let .agentState(sessionID, model, thinking, permissionMode):
+            if let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[index].model = model
+            }
+            if let thinking { thinkingBySession[sessionID] = thinking }
+            if let permissionMode { permissionModeBySession[sessionID] = permissionMode }
         case let .swarmModeUpdated(sessionID, enabled, revision):
             guard sessionID == selectedSessionID, pendingSwarmToken == nil else { return }
             applySwarmMode(enabled, revision: revision)
@@ -2041,49 +2290,162 @@ final class RemoteMonitorStore {
             inbox = visible
             cache.saveInbox(visible, sessionID: sessionID)
         case let .todoUpdated(sessionID, agentID, items):
-            guard sessionID == selectedSessionID, KimiSubagentKey.mainAgentID(agentID) else { return }
-            kimiTodos = items
+            if agentID.isEmpty || KimiSubagentKey.mainAgentID(agentID) {
+                todoBySession[sessionID] = items
+            } else {
+                let scopeKey = KimiSubagentKey.scopeKey(sessionID: sessionID, agentID: agentID)
+                subagentTodos[scopeKey] = items
+            }
         case let .goalUpdated(sessionID, goal):
-            guard sessionID == selectedSessionID else { return }
-            kimiGoal = goal
-        case let .kimiProfileUpdated(sessionID, model, _, _, planMode, compacting, pendingPromptID, _, _, _, _, _):
+            if let goal {
+                goalBySession[sessionID] = goal
+            } else {
+                goalBySession.removeValue(forKey: sessionID)
+            }
+        case let .kimiProfileUpdated(
+            sessionID, model, thinking, permissionMode, planMode, compacting,
+            pendingPromptID, pendingInstruction, towerMode, missingModel,
+            profileRevision, agentStatus
+        ):
+            let staleRevision: Bool = {
+                guard let profileRevision,
+                      let current = profileRevisionBySession[sessionID]
+                else { return false }
+                return profileRevision < current
+            }()
+            if staleRevision {
+                // 旧 revision 不覆盖设置类字段，但 compacting / pending / status 仍更新。
+                compactingBySession[sessionID] = compacting
+                if pendingPromptID != nil || pendingInstruction != nil {
+                    pendingCompactionBySession[sessionID] = PendingCompactionState(
+                        promptID: pendingPromptID, instruction: pendingInstruction
+                    )
+                } else {
+                    pendingCompactionBySession.removeValue(forKey: sessionID)
+                }
+                if let agentStatus, !agentStatus.isEmpty {
+                    agentStatusBySession[sessionID] = agentStatus
+                } else {
+                    agentStatusBySession.removeValue(forKey: sessionID)
+                }
+                return
+            }
+            if let profileRevision {
+                profileRevisionBySession[sessionID] = profileRevision
+            }
             if let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].model = model
             }
-            guard sessionID == selectedSessionID else { return }
-            if planMode != nil { kimiPlanMode = planMode }
-            kimiCompacting = compacting
-            kimiPendingCompactionPromptID = pendingPromptID
-        case let .turnRetryUpdated(sessionID, attempt, _, _, message):
-            guard sessionID == selectedSessionID else { return }
-            kimiRetryMessage = attempt == nil ? nil : (message ?? "正在重试…")
-        case let .kimiNotice(sessionID, level, title, detail, _):
-            guard sessionID == selectedSessionID else { return }
-            let head = title.isEmpty ? level : title
-            kimiLastNotice = detail.flatMap { $0.isEmpty ? nil : "\(head)：\($0)" } ?? head
-        case let .turnOutcome(sessionID, _, outcome, _, _, _, _):
-            guard !outcome.isEmpty, let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-            sessions[index].lastTurnOutcome = outcome
+            if let thinking { thinkingBySession[sessionID] = thinking }
+            else { thinkingBySession.removeValue(forKey: sessionID) }
+            if let permissionMode { permissionModeBySession[sessionID] = permissionMode }
+            else { permissionModeBySession.removeValue(forKey: sessionID) }
+            if let planMode { planModeBySession[sessionID] = planMode }
+            else { planModeBySession.removeValue(forKey: sessionID) }
+            compactingBySession[sessionID] = compacting
+            if pendingPromptID != nil || pendingInstruction != nil {
+                pendingCompactionBySession[sessionID] = PendingCompactionState(
+                    promptID: pendingPromptID, instruction: pendingInstruction
+                )
+            } else {
+                pendingCompactionBySession.removeValue(forKey: sessionID)
+            }
+            if let towerMode { towerModeBySession[sessionID] = towerMode }
+            else { towerModeBySession.removeValue(forKey: sessionID) }
+            if let missingModel, !missingModel.isEmpty {
+                missingModelBySession[sessionID] = missingModel
+            } else {
+                missingModelBySession.removeValue(forKey: sessionID)
+            }
+            if let agentStatus, !agentStatus.isEmpty {
+                agentStatusBySession[sessionID] = agentStatus
+            } else {
+                agentStatusBySession.removeValue(forKey: sessionID)
+            }
+        case let .turnRetryUpdated(sessionID, attempt, maxAttempts, _, message):
+            if let attempt {
+                let base: String
+                if let maxAttempts {
+                    base = "模型请求失败，第 \(attempt)/\(maxAttempts) 次重试中"
+                } else {
+                    base = "模型请求失败，第 \(attempt) 次重试中"
+                }
+                let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                retryBySession[sessionID] = trimmed.isEmpty ? base : "\(base)（\(trimmed)）"
+            } else {
+                retryBySession.removeValue(forKey: sessionID)
+            }
+        case let .kimiNotice(sessionID, level, title, detail, code):
+            latestNotice = RemoteNoticeBanner(
+                sessionID: sessionID, level: level, title: title,
+                detail: detail, code: code
+            )
+            if code == "model_not_configured" || code == "model.not_configured" {
+                let hint = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !hint.isEmpty {
+                    missingModelBySession[sessionID] = hint
+                } else if !title.isEmpty {
+                    missingModelBySession[sessionID] = title
+                } else {
+                    missingModelBySession[sessionID] = "未配置模型，请切换模型。"
+                }
+            }
+        case let .turnOutcome(
+            sessionID, turnID, outcome, endReason, errorMessage, continuation, kind
+        ):
+            retryBySession.removeValue(forKey: sessionID)
+            guard kind != "system", continuation != "turn" else { return }
+            if outcome.isEmpty {
+                lastTurnOutcomeBySession.removeValue(forKey: sessionID)
+                return
+            }
+            if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[index].lastTurnOutcome = outcome
+            }
+            lastTurnOutcomeBySession[sessionID] = KimiTurnOutcomeState(
+                turnID: turnID, outcome: outcome, endReason: endReason,
+                errorMessage: errorMessage, continuation: continuation, kind: kind
+            )
         case let .turnsRemoved(sessionID, turnIDs):
             let removeSet = Set(turnIDs)
             if sessionID == selectedSessionID {
                 messages.removeAll { message in
                     message.sourceTurnID.map { removeSet.contains($0) } ?? false
                 }
+                cache.saveMessages(messages, sessionID: sessionID)
+                scheduleTurnsRemovedSync(sessionID)
             } else if var transcript = subagentTranscripts[sessionID] {
                 transcript.messages.removeAll { message in
                     message.sourceTurnID.map { removeSet.contains($0) } ?? false
                 }
                 subagentTranscripts[sessionID] = transcript
+                scheduleTurnsRemovedSync(sessionID)
             }
-        case let .interactionsChanged(_, removedIDs, _):
-            guard !removedIDs.isEmpty else { return }
-            let removeSet = Set(removedIDs)
-            pendingPermissions.removeAll { removeSet.contains($0.id) }
-            pendingForms.removeAll { removeSet.contains($0.id) }
+        case let .interactionsChanged(sessionID, removedIDs, hasPendingHint):
+            guard matchesSelectedSession(sessionID) else { return }
+            if !removedIDs.isEmpty {
+                let removeSet = Set(removedIDs)
+                pendingPermissions.removeAll { removeSet.contains($0.id) }
+                pendingForms.removeAll { removeSet.contains($0.id) }
+                for id in removeSet { markResolvedRequest(id) }
+            }
+            if hasPendingHint {
+                Task { [weak self] in await self?.markAttention(sessionID) }
+            }
+            scheduleRefreshPending()
         case let .kimiAgentEnded(sessionID, agentID):
             let scopeKey = KimiSubagentKey.scopeKey(sessionID: sessionID, agentID: agentID)
             activeSessionIDs.remove(scopeKey)
+            endedAgentIDs.insert(scopeKey)
+            subagentActivity.removeValue(forKey: scopeKey)
+            if var transcript = subagentTranscripts[scopeKey] {
+                transcript.isLoading = false
+                subagentTranscripts[scopeKey] = transcript
+            }
+            if var child = subagentSessions[scopeKey] {
+                child.activity = "ended"
+                subagentSessions[scopeKey] = child
+            }
         case let .sessionUpserted(session):
             if session.parentID != nil {
                 subagentSessions[session.id] = session
@@ -2099,11 +2461,17 @@ final class RemoteMonitorStore {
             sessions.sort(by: Self.sessionOrder(pinned: pinnedSessionIDs))
             if session.activity == "turn" {
                 activeSessionIDs.insert(session.id)
+                backgroundSessionIDs.remove(session.id)
+            } else if session.activity == "background" {
+                activeSessionIDs.remove(session.id)
+                backgroundSessionIDs.insert(session.id)
             } else {
                 activeSessionIDs.remove(session.id)
+                backgroundSessionIDs.remove(session.id)
             }
+            cache.saveSessions(sessions)
         case .modelsInvalidated:
-            Task { [weak self] in await self?.loadControlCatalog() }
+            scheduleModelsRefresh()
         case .ignored:
             break
         }
@@ -2231,14 +2599,98 @@ final class RemoteMonitorStore {
         scheduleSubagentFamilyRefresh(for: sessionID)
     }
 
+    /// 切换会话只清当前会话的临时横幅，按 session 存的状态字典保留（切回来还在）。
     private func resetKimiTransientState() {
-        kimiTodos = []
-        kimiGoal = nil
-        kimiPlanMode = nil
-        kimiCompacting = false
-        kimiPendingCompactionPromptID = nil
-        kimiRetryMessage = nil
-        kimiLastNotice = nil
+        latestNotice = nil
+    }
+
+    /// 真正断开/销毁 store 时清空 Kimi 会话级状态。
+    private func clearKimiState() {
+        todoBySession = [:]
+        subagentTodos = [:]
+        goalBySession = [:]
+        planModeBySession = [:]
+        permissionModeBySession = [:]
+        thinkingBySession = [:]
+        compactingBySession = [:]
+        pendingCompactionBySession = [:]
+        missingModelBySession = [:]
+        towerModeBySession = [:]
+        agentStatusBySession = [:]
+        retryBySession = [:]
+        lastTurnOutcomeBySession = [:]
+        latestNotice = nil
+        endedAgentIDs = []
+        profileRevisionBySession = [:]
+        recentlyResolvedRequestIDs = [:]
+        invalidatePendingRefreshState()
+        pendingRefreshInFlight = false
+        pendingRefreshRunID = nil
+        turnsRemovedSyncTask?.cancel()
+        turnsRemovedSyncTask = nil
+        modelsRefreshTask?.cancel()
+        modelsRefreshTask = nil
+        refreshDebounceTask?.cancel()
+        refreshDebounceTask = nil
+    }
+
+    private func purgeSessionState(_ id: String) {
+        todoBySession.removeValue(forKey: id)
+        goalBySession.removeValue(forKey: id)
+        planModeBySession.removeValue(forKey: id)
+        permissionModeBySession.removeValue(forKey: id)
+        thinkingBySession.removeValue(forKey: id)
+        compactingBySession.removeValue(forKey: id)
+        pendingCompactionBySession.removeValue(forKey: id)
+        missingModelBySession.removeValue(forKey: id)
+        towerModeBySession.removeValue(forKey: id)
+        agentStatusBySession.removeValue(forKey: id)
+        retryBySession.removeValue(forKey: id)
+        lastTurnOutcomeBySession.removeValue(forKey: id)
+        profileRevisionBySession.removeValue(forKey: id)
+        endedAgentIDs.remove(id)
+    }
+
+    private func invalidatePendingRefreshState() {
+        pendingRefreshTask?.cancel()
+        pendingRefreshTask = nil
+        pendingRefreshScheduled = false
+        pendingRefreshDirty = false
+        pendingRefreshRunID = nil
+        pendingRequestSeq += 1
+    }
+
+    private func applyKimiSessionActivity(from loaded: [RemoteSession]) {
+        guard server.provider == .kimiCode else { return }
+        let active = Set(loaded.filter { $0.activity == "turn" }.map(\.id))
+        let background = Set(loaded.filter { $0.activity == "background" }.map(\.id))
+        applyActiveSessionIDs(active)
+        backgroundSessionIDs = background
+    }
+
+    private func scheduleModelsRefresh() {
+        guard phase == .connected else { return }
+        if modelsRefreshTask != nil { return }
+        modelsRefreshTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            defer { self.modelsRefreshTask = nil }
+            guard self.phase == .connected else { return }
+            do {
+                let loaded = try await self.api.models(
+                    server: self.server, directory: self.selectedSession?.directory
+                )
+                guard !Task.isCancelled else { return }
+                if !loaded.isEmpty {
+                    self.models = loaded
+                    self.cache.saveModels(loaded)
+                }
+            } catch {
+                // 保留现有目录。
+            }
+        }
     }
 
     /// 最新一页是权威的；已经手动加载的更早消息保留在前面。
@@ -2271,7 +2723,9 @@ final class RemoteMonitorStore {
             activeSessionIDs = incoming
             return
         }
-        let subagentIDs = activeSessionIDs.filter { isSubagentSession($0) }
+        let subagentIDs = activeSessionIDs.filter {
+            isSubagentSession($0) || KimiSubagentKey.parse($0) != nil
+        }
         activeSessionIDs = incoming.union(subagentIDs)
     }
 
@@ -2315,10 +2769,16 @@ final class RemoteMonitorStore {
             // 绝不保留尾部幽灵（撤销 / turns.removed / item.removed 后被删消息不复活）。
             guard !fresh.isEmpty else { return [] }
             let freshIDs = Set(fresh.map(\.id))
+            let freshTurnIDs = Set(fresh.compactMap(\.sourceTurnID))
             let minFreshOrdinal = fresh.compactMap(\.ordinal).min()
             let older = existing.filter { message in
-                guard !freshIDs.contains(message.id), let ord = message.ordinal,
-                      let minOrd = minFreshOrdinal else { return false }
+                guard !freshIDs.contains(message.id) else { return false }
+                if let turnID = message.sourceTurnID, freshTurnIDs.contains(turnID) {
+                    return false
+                }
+                guard let ord = message.ordinal, let minOrd = minFreshOrdinal else {
+                    return false
+                }
                 return ord < minOrd
             }
             return older + fresh
@@ -2410,25 +2870,47 @@ final class RemoteMonitorStore {
         cache.saveInbox(visible, sessionID: sessionID)
     }
 
-    private func refreshPending(generation: Int) async {
+    /// 立即（但仍受 seq/generation/选中会话保护）拉一次权限/表单快照。
+    func refreshPending(generation: Int) async {
+        await performRefreshPending(expectedGeneration: generation)
+    }
+
+    private func performRefreshPending(expectedGeneration: Int? = nil) async {
+        let gen = expectedGeneration ?? generation
         guard let targetID = selectedSessionID,
               let session = selectedSession,
-              generation == self.generation
+              gen == self.generation
         else { return }
+        pendingRequestSeq += 1
+        let seq = pendingRequestSeq
         let requests: RemotePendingRequests
         do {
-            requests = try await api.pendingRequests(server: server, sessionID: targetID, directory: session.directory)
+            requests = try await api.pendingRequests(
+                server: server, sessionID: targetID, directory: session.directory
+            )
         } catch {
-            guard generation == self.generation, selectedSessionID == targetID,
-                  let message = Self.visibleMessage(error) else { return }
+            guard seq == pendingRequestSeq, gen == self.generation,
+                  selectedSessionID == targetID,
+                  let message = Self.visibleMessage(error)
+            else { return }
             pendingError = message
             return
         }
-        guard generation == self.generation, selectedSessionID == targetID else { return }
+        guard seq == pendingRequestSeq, gen == self.generation,
+              selectedSessionID == targetID
+        else { return }
 
+        pruneResolvedRequestTombstones()
         var permissions: [RemotePermissionRequest] = []
         for request in requests.permissions {
-            let root = await rootSessionID(for: request.sessionID)
+            if isRequestTombstoned(request.id) { continue }
+            let root: String?
+            if let parsed = KimiSubagentKey.parse(request.sessionID) {
+                root = parsed.sessionID
+            } else {
+                root = await rootSessionID(for: request.sessionID)
+            }
+            guard seq == pendingRequestSeq else { return }
             // lineage 查不到时 fail open：宁可多显示一张卡，也不能把根任务静默卡死。
             if root == nil || root == targetID {
                 permissions.append(request)
@@ -2436,12 +2918,23 @@ final class RemoteMonitorStore {
         }
         var forms: [RemoteFormRequest] = []
         for form in requests.forms {
-            let formRoot = await rootSessionID(for: form.sessionID)
+            if isRequestTombstoned(form.id) { continue }
+            let formRoot: String?
+            if form.isGlobal {
+                formRoot = "global"
+            } else if let parsed = KimiSubagentKey.parse(form.sessionID) {
+                formRoot = parsed.sessionID
+            } else {
+                formRoot = await rootSessionID(for: form.sessionID)
+            }
+            guard seq == pendingRequestSeq else { return }
             if form.isGlobal || formRoot == nil || formRoot == targetID {
                 forms.append(form)
             }
         }
-        guard generation == self.generation, selectedSessionID == targetID else { return }
+        guard seq == pendingRequestSeq, gen == self.generation,
+              selectedSessionID == targetID
+        else { return }
         pendingPermissions = permissions
         pendingForms = forms
         pendingError = nil
@@ -2449,6 +2942,104 @@ final class RemoteMonitorStore {
             attentionSessionIDs.remove(targetID)
         } else {
             attentionSessionIDs.insert(targetID)
+        }
+    }
+
+    /// 单飞去抖 150ms，合并 WS 连续 interaction 事件；in-flight 时最多再补拉一次。
+    func scheduleRefreshPending() {
+        guard selectedSessionID != nil else { return }
+        if pendingRefreshInFlight {
+            pendingRefreshDirty = true
+            return
+        }
+        if pendingRefreshScheduled { return }
+        pendingRefreshTask?.cancel()
+        pendingRefreshScheduled = true
+        pendingRefreshTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(150))
+            } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.pendingRefreshScheduled = false
+            self.pendingRefreshTask = nil
+            await self.runPendingRefresh()
+        }
+    }
+
+    private func runPendingRefresh() async {
+        guard !pendingRefreshInFlight else {
+            pendingRefreshDirty = true
+            return
+        }
+        let runID = UUID()
+        pendingRefreshRunID = runID
+        pendingRefreshInFlight = true
+        defer {
+            if pendingRefreshRunID == runID {
+                pendingRefreshInFlight = false
+                pendingRefreshRunID = nil
+            }
+        }
+        pendingRefreshDirty = false
+        await performRefreshPending()
+        if pendingRefreshDirty {
+            pendingRefreshDirty = false
+            await performRefreshPending()
+        }
+    }
+
+    private func pruneResolvedRequestTombstones(now: Date = Date()) {
+        recentlyResolvedRequestIDs = recentlyResolvedRequestIDs.filter {
+            now.timeIntervalSince($0.value) < resolvedRequestTTL
+        }
+    }
+
+    private func markResolvedRequest(_ id: String) {
+        pruneResolvedRequestTombstones()
+        recentlyResolvedRequestIDs[id] = Date()
+    }
+
+    private func isRequestTombstoned(_ id: String) -> Bool {
+        guard let date = recentlyResolvedRequestIDs[id] else { return false }
+        return Date().timeIntervalSince(date) < resolvedRequestTTL
+    }
+
+    private func matchesSelectedSession(_ sessionID: String) -> Bool {
+        guard let selected = selectedSessionID else { return false }
+        if sessionID == selected { return true }
+        if let parsed = KimiSubagentKey.parse(sessionID), parsed.sessionID == selected {
+            return true
+        }
+        return parentID(of: sessionID) == selected
+    }
+
+    func scheduleTurnsRemovedSync(_ sessionID: String) {
+        guard server.provider == .kimiCode else { return }
+        turnsRemovedSyncTask?.cancel()
+        turnsRemovedSyncTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(150))
+            } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.turnsRemovedSyncTask = nil
+            if self.selectedSessionID == sessionID {
+                let gen = self.generation
+                do {
+                    let page = try await self.api.messagesPage(
+                        server: self.server, sessionID: sessionID, cursor: nil
+                    )
+                    guard gen == self.generation, self.selectedSessionID == sessionID else {
+                        return
+                    }
+                    self.mergeDetail(page.messages)
+                    self.adoptCursorFromLatestPage(page.nextCursor)
+                    self.cache.saveMessages(self.messages, sessionID: sessionID)
+                } catch {
+                    // 最新页对齐失败不打扰界面；WS 快照仍会继续修正本地状态。
+                }
+            } else if self.subagentTranscripts[sessionID] != nil {
+                await self.loadSubagentTranscript(sessionID, createIfNeeded: false)
+            }
         }
     }
 
@@ -2474,8 +3065,11 @@ final class RemoteMonitorStore {
                 decision: decision, message: message
             )
             pendingPermissions.removeAll { $0.id == request.id }
+            markResolvedRequest(request.id)
+            scheduleRefreshPending()
         } catch let error as RemoteError where Self.expiredInteraction(error) {
             pendingPermissions.removeAll { $0.id == request.id }
+            markResolvedRequest(request.id)
             report("已在别处处理或已过期。", scope: errorScope)
             await refreshPending(generation: generation)
         } catch {
@@ -2493,8 +3087,11 @@ final class RemoteMonitorStore {
                 server: server, sessionID: form.sessionID, formID: form.id, answer: answer
             )
             pendingForms.removeAll { $0.id == form.id }
+            markResolvedRequest(form.id)
+            scheduleRefreshPending()
         } catch let error as RemoteError where Self.expiredInteraction(error) {
             pendingForms.removeAll { $0.id == form.id }
+            markResolvedRequest(form.id)
             report("已在别处处理或已过期。", scope: errorScope)
             await refreshPending(generation: generation)
         } catch {
@@ -2509,8 +3106,11 @@ final class RemoteMonitorStore {
         do {
             try await api.cancelForm(server: server, sessionID: form.sessionID, formID: form.id)
             pendingForms.removeAll { $0.id == form.id }
+            markResolvedRequest(form.id)
+            scheduleRefreshPending()
         } catch let error as RemoteError where Self.expiredInteraction(error) {
             pendingForms.removeAll { $0.id == form.id }
+            markResolvedRequest(form.id)
             report("已在别处处理或已过期。", scope: errorScope)
             await refreshPending(generation: generation)
         } catch {
@@ -2518,8 +3118,11 @@ final class RemoteMonitorStore {
         }
     }
 
-    private static func expiredInteraction(_ error: RemoteError) -> Bool {
-        error.isInteractionGone
+    static func expiredInteraction(_ error: RemoteError) -> Bool {
+        if let code = error.code {
+            return [40902, 40404, 41001, 41002].contains(code)
+        }
+        return error.statusCode == 409 || error.statusCode == 410
     }
 
     private func report(_ message: String, scope: RemoteErrorScope) {
@@ -2532,16 +3135,11 @@ final class RemoteMonitorStore {
     }
 
     private func refreshSoon() {
-        Task { [weak self] in
-            await self?.refresh()
-        }
+        scheduleRefreshDebounced()
     }
 
     private func refreshPendingSoon() {
-        Task { [weak self] in
-            guard let self else { return }
-            await refreshPending(generation: generation)
-        }
+        scheduleRefreshPending()
     }
 
     private static func sessionOrder(pinned: Set<String>) -> (RemoteSession, RemoteSession) -> Bool {
@@ -2565,7 +3163,7 @@ final class RemoteMonitorStore {
     private func touch(_ sessionID: String) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         sessions[index].updatedAt = Date()
-        sessions.sort { $0.updatedAt > $1.updatedAt }
+        sessions.sort(by: Self.sessionOrder(pinned: pinnedSessionIDs))
     }
 
     private func updateMessage(

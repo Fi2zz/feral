@@ -122,6 +122,17 @@ extension KimiBridgeClient {
         )
     }
 
+    func queuePromptIDs(
+        server: RemoteServer, sessionID: String
+    ) async throws -> (activePromptID: String?, queuedPromptIDs: [String]) {
+        let info = try await rest.queueInfo(sessionID: KimiScope.root(sessionID), agentID: "main")
+        let active = info.active?.promptID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (
+            active?.isEmpty == true ? nil : active,
+            info.queued.map(\.promptID).filter { !$0.isEmpty }
+        )
+    }
+
     // MARK: 5. Goal 控制
 
     func createGoal(

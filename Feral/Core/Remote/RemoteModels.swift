@@ -993,6 +993,79 @@ nonisolated struct RemotePlanOption: Equatable, Identifiable, Sendable {
     }
 }
 
+/// Kimi 挂起的计划压缩（`agent` 帧 `pending_compaction`）。
+nonisolated struct PendingCompactionState: Equatable, Sendable {
+    var promptID: String?
+    var instruction: String?
+
+    init(promptID: String? = nil, instruction: String? = nil) {
+        self.promptID = promptID
+        self.instruction = instruction
+    }
+}
+
+/// Kimi 最新一轮 agent turn 的结局，供「继续」按钮判断。
+nonisolated struct KimiTurnOutcomeState: Equatable, Sendable {
+    var turnID: String?
+    var outcome: String
+    var endReason: String?
+    var errorMessage: String?
+    var continuation: String?
+    var kind: String
+
+    init(
+        turnID: String? = nil,
+        outcome: String,
+        endReason: String? = nil,
+        errorMessage: String? = nil,
+        continuation: String? = nil,
+        kind: String = "agent"
+    ) {
+        self.turnID = turnID
+        self.outcome = outcome
+        self.endReason = endReason
+        self.errorMessage = errorMessage
+        self.continuation = continuation
+        self.kind = kind
+    }
+
+    var isContinuable: Bool {
+        outcome == "interrupted" || (outcome == "failed" && endReason != "blocked")
+    }
+}
+
+/// K12 通知横幅；`id` 每次新通知变化，便于 UI 触发出现动画。
+nonisolated struct RemoteNoticeBanner: Equatable, Identifiable, Sendable {
+    var id: UUID
+    var sessionID: String
+    var level: String
+    var title: String
+    var detail: String?
+    var code: String?
+
+    init(
+        id: UUID = UUID(),
+        sessionID: String,
+        level: String,
+        title: String,
+        detail: String? = nil,
+        code: String? = nil
+    ) {
+        self.id = id
+        self.sessionID = sessionID
+        self.level = level
+        self.title = title
+        self.detail = detail
+        self.code = code
+    }
+
+    var displayText: String {
+        let head = title.isEmpty ? level : title
+        if let detail, !detail.isEmpty { return "\(head)：\(detail)" }
+        return head
+    }
+}
+
 nonisolated struct RemotePermissionRequest: Equatable, Identifiable, Sendable {
     var id: String
     var sessionID: String

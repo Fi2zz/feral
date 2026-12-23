@@ -1,26 +1,24 @@
 import Foundation
 
+enum OutboxReconcileResult: Equatable, Sendable {
+    case confirmedDelivered
+    case confirmedNotDelivered
+    case inconclusive
+}
+
 extension RemoteMonitorStore {
-    func reconcileIfDelivered(_ item: RemoteOutboxItem) async -> Bool {
-        guard item.attemptedSubmission else { return false }
-        if server.provider == .opencode { return await openCodeHasPrompt(item) }
-        guard let found = await kimiHasPrompt(item) else {
-            if item.state != .conflict {
-                updateOutboxState(item, state: .uncertain, message: "暂时无法核对送达状态。")
-            }
-            return true
+    func reconcileIfDelivered(_ item: RemoteOutboxItem) async -> OutboxReconcileResult {
+        guard item.attemptedSubmission else { return .confirmedNotDelivered }
+        if server.provider == .opencode {
+            return await openCodeHasPrompt(item) ? .confirmedDelivered : .confirmedNotDelivered
         }
-        if found {
-            completeOutboxItem(item, messageStatus: .sent)
-            return true
-        }
-        return false
+        return await kimiPromptStatus(item)
     }
 
     private func openCodeHasPrompt(_ item: RemoteOutboxItem) async -> Bool {
-        if let message = try? await api.message(
+        if (try? await api.message(
             server: server, sessionID: item.sessionID, messageID: item.id
-        ), message != nil {
+        )) != nil {
             completeOutboxItem(item, messageStatus: .sent)
             return true
         }
@@ -31,24 +29,38 @@ extension RemoteMonitorStore {
         return true
     }
 
-    private func kimiHasPrompt(_ item: RemoteOutboxItem) async -> Bool? {
+    /// 只做轻量对账：1 次 `GET /prompts`（active+queued）+ 1 次最新一页 turns。
+    private func kimiPromptStatus(_ item: RemoteOutboxItem) async -> OutboxReconcileResult {
         do {
-            let inbox = try await api.inbox(server: server, sessionID: item.sessionID)
-            if inbox.contains(where: { $0.id == item.id }) { return true }
-            var cursor: String?
-            var visited: Set<String> = []
-            while true {
-                let page = try await api.messagesPage(
-                    server: server, sessionID: item.sessionID, cursor: cursor
+            if let kimi = api.kimiFeature {
+                let queue = try await kimi.queuePromptIDs(
+                    server: server, sessionID: item.sessionID
                 )
-                if page.messages.contains(where: { $0.promptIDs.contains(item.id) || $0.id == item.id }) {
-                    return true
+                if queue.activePromptID == item.id
+                    || queue.queuedPromptIDs.contains(item.id) {
+                    completeOutboxItem(item, messageStatus: .sent)
+                    return .confirmedDelivered
                 }
-                guard let next = page.nextCursor else { return false }
-                guard next != cursor, visited.insert(next).inserted else { return nil }
-                cursor = next
+            } else {
+                let inbox = try await api.inbox(server: server, sessionID: item.sessionID)
+                if inbox.contains(where: { $0.id == item.id || $0.promptID == item.id }) {
+                    completeOutboxItem(item, messageStatus: .sent)
+                    return .confirmedDelivered
+                }
             }
-        } catch { return nil }
+            let page = try await api.messagesPage(
+                server: server, sessionID: item.sessionID, cursor: nil
+            )
+            if page.messages.contains(where: {
+                $0.promptIDs.contains(item.id) || $0.id == item.id
+            }) {
+                completeOutboxItem(item, messageStatus: .sent)
+                return .confirmedDelivered
+            }
+            return .confirmedNotDelivered
+        } catch {
+            return .inconclusive
+        }
     }
 
     func expiredTemporaryFile(_ item: RemoteOutboxItem) async -> Bool {

@@ -3,9 +3,9 @@ import Foundation
 extension RemoteMonitorStore {
     func flushOutbox() async {
         guard phase == .connected else { return }
-        let now = Date()
         let ids = outbox.filter {
-            $0.state == .pending && $0.autoAttemptCount < 5
+            $0.state == .pending
+                && $0.autoAttemptCount < RemoteMonitorStore.maxOutboxAutoAttempts
         }.map(\.id)
         for id in ids {
             await outboxCoordinator.run { [weak self] in
@@ -28,9 +28,19 @@ extension RemoteMonitorStore {
     func attemptOutbox(_ id: String, manual: Bool) async {
         guard let item = outbox.first(where: { $0.id == id }) else { return }
         guard manual || item.state == .pending else { return }
-        guard item.submissionMode != .post || manual || item.autoAttemptCount < 5 else { return }
+        guard item.submissionMode != .post || manual
+                || item.autoAttemptCount < RemoteMonitorStore.maxOutboxAutoAttempts
+        else { return }
 
-        if await reconcileIfDelivered(item) { return }
+        switch await reconcileIfDelivered(item) {
+        case .confirmedDelivered:
+            return
+        case .inconclusive:
+            handleInconclusiveReconcile(item)
+            return
+        case .confirmedNotDelivered:
+            break
+        }
         guard let current = outbox.first(where: { $0.id == id }) else { return }
         if current.state == .conflict || current.state == .attachmentExpired { return }
         if server.provider == .kimiCode, current.contentData == nil {
@@ -86,6 +96,10 @@ extension RemoteMonitorStore {
     }
 
     private func finishOutboxSuccess(_ item: RemoteOutboxItem, receipt: RemotePromptReceipt) {
+        if receipt.wasAborted {
+            handleAbortedOutboxItem(item)
+            return
+        }
         switch receipt.status {
         case .running:
             completeOutboxItem(item, messageStatus: .sent)
@@ -100,6 +114,48 @@ extension RemoteMonitorStore {
         }
     }
 
+    /// 2.11 准备期被撤回：从未发给模型、服务端 transcript 也移除了该 prompt。
+    private func handleAbortedOutboxItem(_ item: RemoteOutboxItem) {
+        removeOutboxItem(item.id)
+        if inbox.contains(where: { $0.id == item.id }) {
+            removeInboxItem(item.id, sessionID: item.sessionID)
+        }
+        removeAbortedOptimisticMessage(item.id, sessionID: item.sessionID)
+        if item.sessionID == selectedSessionID {
+            showCommandNotice("该条消息已在准备阶段被撤回，未发送给模型")
+            scheduleTurnsRemovedSync(item.sessionID)
+        }
+    }
+
+    private func handleInconclusiveReconcile(_ original: RemoteOutboxItem) {
+        let item = outbox.first { $0.id == original.id } ?? original
+        if item.state == .conflict || item.state == .attachmentExpired { return }
+        var updated = item
+        updated.autoAttemptCount += 1
+        if updated.autoAttemptCount < RemoteMonitorStore.maxOutboxAutoAttempts {
+            let message = "暂时无法核对送达状态。"
+            updated.state = .pending
+            updated.lastError = message
+            let index = min(
+                max(updated.autoAttemptCount - 1, 0),
+                max(outboxRetryDelays.count - 1, 0)
+            )
+            let delay = outboxRetryDelays.isEmpty ? 1 : outboxRetryDelays[index]
+            updated.nextRetryAt = Date().addingTimeInterval(delay)
+            updateOutboxItem(updated)
+            updateMessageIfPresent(item.id, message: message)
+            outboxCoordinator.schedule(id: item.id, delay: delay) { [weak self] in
+                await self?.flushOutbox()
+            }
+        } else {
+            updated.state = .uncertain
+            updated.lastError = "重试已达上限，仍未确认送达状态。"
+            updated.nextRetryAt = nil
+            updateOutboxItem(updated)
+            updateMessageIfPresent(item.id, message: updated.lastError ?? "")
+        }
+    }
+
     func completeOutboxItem(_ item: RemoteOutboxItem, messageStatus: RemoteMessageStatus) {
         removeOutboxItem(item.id)
         setOutboxMessageStatus(item.id, status: messageStatus)
@@ -111,9 +167,23 @@ extension RemoteMonitorStore {
         let item = outbox.first { $0.id == original.id } ?? original
         let message = (error as? RemoteError)?.message ?? error.localizedDescription
         if error is CancellationError { return }
-        if let remote = error as? RemoteError, remote.code == 40927 {
-            updateOutboxState(item, state: .conflict, message: "内容与首次提交冲突，请编辑后重发。")
-            return
+        if let remote = error as? RemoteError, let code = remote.code {
+            switch code {
+            case 40927:
+                updateOutboxState(item, state: .conflict, message: "内容与首次提交冲突，请编辑后重发。")
+                return
+            case 40931:
+                updateOutboxState(item, state: .conflict, message: "会话被其它实例占用，请重试或接管。")
+                return
+            case 40932:
+                updateOutboxState(item, state: .conflict, message: "会话状态已过期，请刷新后重试。")
+                return
+            case 41307:
+                updateOutboxState(item, state: .uncertain, message: message)
+                return
+            default:
+                break
+            }
         }
         if isAttachmentFailure(item, error: error) {
             updateOutboxState(item, state: .attachmentExpired, message: "附件已过期，请重新选择。")
@@ -125,7 +195,7 @@ extension RemoteMonitorStore {
         }
         var updated = item
         updated.lastError = message
-        guard updated.autoAttemptCount < 5 else {
+        guard updated.autoAttemptCount < RemoteMonitorStore.maxOutboxAutoAttempts else {
             updateOutboxState(updated, state: .uncertain, message: "重试已达上限，仍未确认：\(message)")
             return
         }

@@ -844,11 +844,10 @@ struct RemoteMonitorRequestsTests {
     @Test("表单回复与取消")
     func repliesAndCancelsForm() async {
         let api = FakeRemoteAPI()
-        api.pendingHandler = { _, _, _ in
-            RemotePendingRequests(forms: [
-                RemoteFormRequest(id: "f1", sessionID: "root", title: "问", fields: [], metadata: nil)
-            ])
-        }
+        var forms = [RemoteFormRequest(
+            id: "f1", sessionID: "root", title: "问", fields: [], metadata: nil
+        )]
+        api.pendingHandler = { _, _, _ in RemotePendingRequests(forms: forms) }
         var answered: [String: RemoteFormValue] = [:]
         var cancelled = false
         api.replyFormHandler = { _, _, _, answer in answered = answer }
@@ -859,7 +858,14 @@ struct RemoteMonitorRequestsTests {
         #expect(answered["ok"] == .boolean(true))
         #expect(store.pendingForms.isEmpty)
 
-        // 重新拉一次，验证取消路径。
+        // 刚回复的表单在墓碑 TTL 内不会因慢半拍的 old snapshot 复活。
+        await store.refresh()
+        #expect(store.pendingForms.isEmpty)
+
+        // 重新拉一次新表单，验证取消路径。
+        forms = [RemoteFormRequest(
+            id: "f2", sessionID: "root", title: "问 2", fields: [], metadata: nil
+        )]
         await store.refresh()
         await store.cancelForm(store.pendingForms[0])
         #expect(cancelled)

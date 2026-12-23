@@ -40,6 +40,10 @@ protocol KimiFeatureAPI: Sendable {
     ) async throws
     func steerQueuedPrompts(server: RemoteServer, sessionID: String, promptIDs: [String]) async throws
     func abortQueueItem(server: RemoteServer, sessionID: String, promptID: String) async throws
+    /// 轻量查询 `GET /prompts` 的 active + queued prompt_id（outbox 对账用，不翻历史 turns）。
+    func queuePromptIDs(
+        server: RemoteServer, sessionID: String
+    ) async throws -> (activePromptID: String?, queuedPromptIDs: [String])
 
     // 4. 交互审批扩展
     func replyApprovalBody(
