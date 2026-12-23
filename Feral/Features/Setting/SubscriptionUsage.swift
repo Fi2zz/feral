@@ -28,8 +28,27 @@ struct SubscriptionUsageWindow: Identifiable, Equatable, Sendable {
     var percent: Int { displayPercent ?? Int((usedFraction * 100).rounded()) }
 }
 
+struct SubscriptionUsageExtraLine: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let value: String
+    let detail: String?
+}
+
 struct SubscriptionUsageSnapshot: Equatable, Sendable {
     let windows: [SubscriptionUsageWindow]
+    let extraLines: [SubscriptionUsageExtraLine]
+    let sourceDescription: String?
+
+    init(
+        windows: [SubscriptionUsageWindow],
+        extraLines: [SubscriptionUsageExtraLine] = [],
+        sourceDescription: String? = nil
+    ) {
+        self.windows = windows
+        self.extraLines = extraLines
+        self.sourceDescription = sourceDescription
+    }
 }
 
 enum SubscriptionUsageAvailability: Equatable, Sendable {

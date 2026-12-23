@@ -1,3 +1,4 @@
+import KimiKit
 import SwiftUI
 import UIKit
 import VisionKit
@@ -21,6 +22,13 @@ struct RemotePairingView: View {
     @State private var directConnecting = false
     @State private var phase: Phase = .idle
     @State private var isScanning = false
+    @State private var kimiRegion: KimiRegion = .mainland
+    @State private var kimiRegionToken = 0
+    @State private var currentConnectedDeviceID: String?
+    @State private var renamingDevice: KimiDevice?
+    @State private var renameAlias = ""
+    @State private var removingDevice: KimiDevice?
+    @State private var deactivatingDevice: KimiDevice?
 
     init(initialProvider: RemoteProvider = .opencode, onPaired: @escaping (RemoteServer) -> Void) {
         self.onPaired = onPaired
@@ -117,10 +125,14 @@ struct RemotePairingView: View {
             }
             .task(id: provider) {
                 guard provider == .kimiCode else { return }
+                kimiRegion = await KimiAuthStore.shared.currentRegion()
                 kimiLoggedIn = await KimiAuthStore.shared.isLoggedIn
+                resolveCurrentConnectedDevice()
                 if kimiLoggedIn {
-                    if let deviceID = qrSession.takePendingAfterLogin() {
-                        connectKimiScanned(deviceID: deviceID)
+                    if let target = qrSession.takePendingTargetAfterLogin() {
+                        connectKimiScanned(
+                            deviceID: target.deviceID, sessionID: target.sessionID
+                        )
                     } else {
                         await kimiStore.load()
                     }
@@ -165,6 +177,137 @@ struct RemotePairingView: View {
                     }
                 }
             }
+            .alert("重命名电脑", isPresented: renamePresented) {
+                TextField("电脑名称", text: $renameAlias)
+                Button("取消", role: .cancel) { renamingDevice = nil }
+                Button("保存") {
+                    guard let device = renamingDevice else { return }
+                    let alias = renameAlias
+                    renamingDevice = nil
+                    _Concurrency.Task {
+                        let ok = await kimiStore.renameDevice(deviceID: device.deviceID, alias: alias)
+                        await MainActor.run {
+                            if !ok { kimiError = kimiStore.actionError }
+                        }
+                    }
+                }
+            } message: {
+                Text("名称长度需在 1–50 个字符之间")
+            }
+            .confirmationDialog(
+                "移除这台电脑？",
+                isPresented: removePresented,
+                presenting: removingDevice
+            ) { device in
+                Button("移除设备", role: .destructive) {
+                    removingDevice = nil
+                    _Concurrency.Task {
+                        let ok = await kimiStore.removeDevice(
+                            deviceID: device.deviceID,
+                            currentDeviceID: currentConnectedDeviceID
+                        )
+                        await MainActor.run {
+                            if !ok { kimiError = kimiStore.actionError }
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) { removingDevice = nil }
+            } message: { _ in
+                Text("将该电脑从 Kimi 账号的远程控制设备中移除；本地 `kimi rc` 记录可能需重启恢复。")
+            }
+            .confirmationDialog(
+                "停用这台电脑？",
+                isPresented: deactivatePresented,
+                presenting: deactivatingDevice
+            ) { device in
+                Button("停用", role: .destructive) {
+                    deactivatingDevice = nil
+                    _Concurrency.Task {
+                        let ok = await kimiStore.deactivateDevice(
+                            deviceID: device.deviceID,
+                            currentDeviceID: currentConnectedDeviceID
+                        )
+                        await MainActor.run {
+                            if !ok { kimiError = kimiStore.actionError }
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) { deactivatingDevice = nil }
+            } message: { _ in
+                Text("停用后这台电脑将无法通过 Kimi 远程控制连接；可在电脑上重新开启 `kimi rc`。")
+            }
+        }
+    }
+
+    private var renamePresented: Binding<Bool> {
+        Binding(get: { renamingDevice != nil }, set: { if !$0 { renamingDevice = nil } })
+    }
+
+    private var removePresented: Binding<Bool> {
+        Binding(get: { removingDevice != nil }, set: { if !$0 { removingDevice = nil } })
+    }
+
+    private var deactivatePresented: Binding<Bool> {
+        Binding(get: { deactivatingDevice != nil }, set: { if !$0 { deactivatingDevice = nil } })
+    }
+
+    @ViewBuilder
+    private func kimiDeviceRow(_ device: KimiDevice) -> some View {
+        let isCurrent = device.deviceID == currentConnectedDeviceID
+        HStack(spacing: 4) {
+            Button {
+                selectKimiDevice(device)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.alias)
+                        Text(device.isOnline ? "在线" : "离线")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if isCurrent {
+                            Text("当前连接中的电脑不可直接移除或停用，以免断开连接")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Spacer()
+                    if device.isOnline {
+                        Image(systemName: "checkmark.circle")
+                            .foregroundStyle(.tint)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!device.isOnline || kimiConnection.isConnecting)
+
+            Menu {
+                Button {
+                    renamingDevice = device
+                    renameAlias = device.alias
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
+                Button {
+                    deactivatingDevice = device
+                } label: {
+                    Label("停用", systemImage: "pause.circle")
+                }
+                .disabled(isCurrent)
+                Button(role: .destructive) {
+                    removingDevice = device
+                } label: {
+                    Label("移除设备", systemImage: "trash")
+                }
+                .disabled(isCurrent)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.body)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(device.alias) 管理")
         }
     }
 
@@ -212,11 +355,11 @@ struct RemotePairingView: View {
                 .foregroundStyle(.secondary)
         }
         Section("Kimi 账号") {
-            KimiLoginView(onChanged: handleKimiLoginChanged)
+            KimiLoginView(onChanged: handleKimiLoginChanged, regionToken: kimiRegionToken)
         }
-        if let kimiError = kimiError ?? kimiConnection.error {
+        if let errorText = kimiError ?? kimiConnection.error ?? kimiStore.actionError {
             Section {
-                Text(kimiError)
+                Text(errorText)
                     .font(.callout)
                     .foregroundStyle(.red)
             }
@@ -259,29 +402,7 @@ struct RemotePairingView: View {
                 }
 
                 ForEach(kimiStore.devices) { device in
-                    Button {
-                        do {
-                            onPaired(try device.savedServer())
-                            dismiss()
-                        } catch {
-                            kimiError = "保存到钥匙串失败：\(error.localizedDescription)"
-                        }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(device.alias)
-                                Text(device.isOnline ? "在线" : "离线")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if device.isOnline {
-                                Image(systemName: "checkmark.circle")
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                    }
-                    .disabled(!device.isOnline || kimiConnection.isConnecting)
+                    kimiDeviceRow(device)
                 }
 
                 Button("刷新设备") {
@@ -351,6 +472,31 @@ struct RemotePairingView: View {
     private func clearKimiErrors() {
         kimiError = nil
         kimiConnection.clearError()
+        kimiStore.clearActionError()
+    }
+
+    private func resolveCurrentConnectedDevice() {
+        guard let currentID = UserDefaults.standard.string(
+            forKey: "feral.remote.currentComputerID"
+        ),
+              let servers = try? RemoteServerStore().load(),
+              let current = servers.first(where: { $0.id == currentID }),
+              current.provider == .kimiCode
+        else {
+            currentConnectedDeviceID = nil
+            return
+        }
+        currentConnectedDeviceID = current.deviceID
+    }
+
+    private func selectKimiDevice(_ device: KimiDevice) {
+        do {
+            let server = try device.savedServer(relayOrigin: kimiRegion.relayOrigin)
+            onPaired(server)
+            dismiss()
+        } catch {
+            kimiError = "保存到钥匙串失败：\(error.localizedDescription)"
+        }
     }
 
     private func handleScannedCode(_ code: String) {
@@ -361,20 +507,51 @@ struct RemotePairingView: View {
             connectWithLink()
         case .kimiCode:
             isScanning = false
-            switch qrSession.handleScan(code, loggedIn: kimiLoggedIn) {
-            case .invalid:
-                kimiConnection.cancel()
-                kimiError = KimiRemoteQR.invalidMessage
-            case let .connect(deviceID, _):
-                connectKimiScanned(deviceID: deviceID)
-            case .waitForLogin:
-                clearKimiErrors()
-            }
+            _Concurrency.Task { await handleKimiScan(code) }
         }
     }
 
-    private func connectKimiScanned(deviceID: String) {
+    private func handleKimiScan(_ code: String) async {
+        let qrRegion = KimiRegionSupport.region(forQRText: code)
+        let currentRegion = await KimiAuthStore.shared.currentRegion()
+        let targetRegion = qrRegion ?? currentRegion
+        if targetRegion != currentRegion {
+            let wasLoggedIn = await KimiAuthStore.shared.isLoggedIn
+            try? await KimiAuthStore.shared.setRegion(targetRegion)
+            kimiRegion = targetRegion
+            kimiRegionToken += 1
+            kimiLoggedIn = await KimiAuthStore.shared.isLoggedIn
+            resolveCurrentConnectedDevice()
+            if wasLoggedIn || targetRegion == .global {
+                qrSession.reset()
+                _ = qrSession.handleScan(code, loggedIn: false)
+                kimiError = targetRegion == .global
+                    ? KimiRegionSupport.globalLoginRequiredMessage
+                    : "这是中国大陆区电脑，请先登录中国大陆区 Kimi 账号"
+                return
+            }
+        } else if targetRegion == .global, !kimiLoggedIn {
+            qrSession.reset()
+            _ = qrSession.handleScan(code, loggedIn: false)
+            kimiRegion = .global
+            kimiError = KimiRegionSupport.globalLoginRequiredMessage
+            return
+        }
+        kimiRegion = targetRegion
+        switch qrSession.handleScan(code, loggedIn: kimiLoggedIn) {
+        case .invalid:
+            kimiConnection.cancel()
+            kimiError = KimiRemoteQR.invalidMessage
+        case let .connect(deviceID, sessionID):
+            connectKimiScanned(deviceID: deviceID, sessionID: sessionID)
+        case .waitForLogin:
+            clearKimiErrors()
+        }
+    }
+
+    private func connectKimiScanned(deviceID: String, sessionID: String? = nil) {
         clearKimiErrors()
+        let relayOrigin = kimiRegion.relayOrigin
         kimiConnection.connect(
             deviceID: deviceID,
             isStillLoggedIn: { await KimiAuthStore.shared.isLoggedIn },
@@ -382,7 +559,11 @@ struct RemotePairingView: View {
                 try await kimiStore.connectableDevice(deviceID: deviceID)
             },
             save: { device in
-                try device.savedServer()
+                let server = try device.savedServer(relayOrigin: relayOrigin)
+                if let sessionID, !sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    KimiPendingDeepLinkStore.shared.set(serverID: server.id, sessionID: sessionID)
+                }
+                return server
             },
             storeFailed: {
                 if case .failed = kimiStore.phase { return true }
@@ -397,12 +578,16 @@ struct RemotePairingView: View {
 
     private func handleKimiLoginChanged() {
         _Concurrency.Task {
+            kimiRegion = await KimiAuthStore.shared.currentRegion()
             let loggedIn = await KimiAuthStore.shared.isLoggedIn
             kimiLoggedIn = loggedIn
+            resolveCurrentConnectedDevice()
             if loggedIn {
                 clearKimiErrors()
-                if let deviceID = qrSession.takePendingAfterLogin() {
-                    connectKimiScanned(deviceID: deviceID)
+                if let target = qrSession.takePendingTargetAfterLogin() {
+                    connectKimiScanned(
+                        deviceID: target.deviceID, sessionID: target.sessionID
+                    )
                 } else {
                     await kimiStore.load()
                 }

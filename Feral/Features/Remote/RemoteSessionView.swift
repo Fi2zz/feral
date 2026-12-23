@@ -66,10 +66,35 @@ struct RemoteSessionView: View {
     @AppStorage("feral.remote.runningSendMode") private var runningSendMode = "steer"
     @State private var openedSubagent: RemoteSubagentTarget?
     @State private var openedBtw: BtwSheetTarget?
+    @State private var showingRenameSession = false
+    @State private var renameSessionTitle = ""
+    @State private var isShowingPromptHistory = false
+    @State private var feedbackDetailTarget: FeedbackDetailTarget?
+    @State private var loadedDraftScope: String?
+    @State private var draftSaveTask: Task<Void, Never>?
+    @State private var isSwitchingSessionDraft = false
+    @State private var shareFilePayload: ShareFilePayload?
     @StateObject private var voice = VoiceInputController()
     @State private var boundVoiceKey: VoiceSessionKey?
     @State private var voiceAwakeToken = UUID()
     @Environment(\.scenePhase) private var scenePhase
+
+    private var liveSession: RemoteSession {
+        store.selectedSessionID == session.id ? (store.selectedSession ?? session) : session
+    }
+
+    private var draftScopeKey: String {
+        RemoteDraftScope.sessionKey(session.id)
+    }
+
+    private var worktreePollingKey: String {
+        [
+            session.id,
+            liveSession.worktreeDetail?.setup?.status ?? "",
+            store.selectedSessionID == session.id ? "selected" : "",
+            scenePhase == .active ? "active" : "inactive",
+        ].joined(separator: "|")
+    }
 
     private var voiceSessionKey: VoiceSessionKey {
         .remote(serverID: store.server.id, sessionID: session.id)
@@ -176,7 +201,20 @@ struct RemoteSessionView: View {
                         },
                         onForkTurn: store.supportsKimiInteractions
                             && store.selectedSessionID == session.id
-                            ? { turnNumber in forkFromTurn(turnNumber) } : nil
+                            ? { turnNumber in forkFromTurn(turnNumber) } : nil,
+                        supportsFeedback: store.canUseKimiFeedback,
+                        feedbackState: { turn in
+                            store.kimiFeedbackState(
+                                sessionID: session.id,
+                                turnID: turn.sourceTurnID ?? turn.id
+                            )
+                        },
+                        onFeedbackUp: { turn in
+                            handleFeedback(turn, rating: "up")
+                        },
+                        onFeedbackDown: { turn in
+                            handleFeedback(turn, rating: "down")
+                        }
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -191,6 +229,16 @@ struct RemoteSessionView: View {
                 bottomBanners
             } composer: {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let notice = KimiLongTextPolicy.notice(for: draft) {
+                        Text(notice.message)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.secondary.opacity(0.1), in: Capsule())
+                            .padding(.horizontal, 16)
+                            .accessibilityIdentifier("remote.longPasteNotice")
+                    }
                     kimiComposerHeader
                     composer
                 }
@@ -381,6 +429,32 @@ struct RemoteSessionView: View {
                 store: store, sessionID: session.id, directory: session.directory
             )
         }
+        .sheet(isPresented: $isShowingPromptHistory) {
+            PromptHistorySheet(store: store, sessionID: session.id) { text in
+                appendDraftBelow(text)
+            }
+        }
+        .sheet(item: $feedbackDetailTarget) { target in
+            KimiFeedbackDetailsSheet { reasons, content in
+                await store.submitKimiFeedbackDetails(
+                    sessionID: session.id, turnID: target.turnID,
+                    reasons: reasons, content: content
+                )
+            }
+        }
+        .sheet(item: $shareFilePayload) { payload in
+            RemoteShareSheet(items: [payload.url])
+        }
+        .alert("重命名会话", isPresented: $showingRenameSession) {
+            TextField("标题", text: $renameSessionTitle)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                let title = renameSessionTitle
+                _Concurrency.Task {
+                    await store.renameSession(liveSession, title: title)
+                }
+            }
+        }
         .alert(
             "撤回从这里开始？",
             isPresented: Binding(
@@ -480,9 +554,27 @@ struct RemoteSessionView: View {
                     }
                 }
             }
+            await loadDraftIfNeeded()
+        }
+        .task(id: worktreePollingKey) {
+            guard store.supportsKimiInteractions,
+                  store.selectedSessionID == session.id,
+                  liveSession.worktreeDetail?.setup?.status == "running"
+            else { return }
+            while !_Concurrency.Task.isCancelled {
+                try? await _Concurrency.Task.sleep(for: .seconds(3))
+                if _Concurrency.Task.isCancelled { return }
+                guard store.selectedSessionID == session.id else { return }
+                if scenePhase != .active { continue }
+                await store.refreshSession(session.id)
+                let status = store.sessions.first(where: { $0.id == session.id })?
+                    .worktreeDetail?.setup?.status
+                if status != "running" { return }
+            }
         }
         .onDisappear {
             store.setDetailVisible(false)
+            flushDraftOnDisappear()
             mentionSearchTask?.cancel()
             voice.cancel()
             speaker.stop()
@@ -527,6 +619,7 @@ struct RemoteSessionView: View {
             _ = store.consumeShareMarkdownPayload()
         }
         .onChange(of: draft) { _, text in
+            scheduleDraftSave()
             guard store.supportsKimiInteractions,
                   let query = KimiMentionQuery.activeQuery(in: text)
             else { return }
@@ -538,8 +631,11 @@ struct RemoteSessionView: View {
                 await store.loadMentionFiles(directory: directory, query: query)
             }
         }
-        .onChange(of: session.id) { _, _ in
-            resetForSessionChange()
+        .onChange(of: selectedServerFiles) { _, _ in
+            scheduleDraftSave()
+        }
+        .onChange(of: session.id) { oldID, _ in
+            resetForSessionChange(previousSessionID: oldID)
         }
         .observesKeyboardVisibility($keyboardVisible)
         .sheet(item: Binding(
@@ -924,7 +1020,19 @@ struct RemoteSessionView: View {
         toast.show(message)
     }
 
-    private func resetForSessionChange() {
+    private func resetForSessionChange(previousSessionID: String? = nil) {
+        isSwitchingSessionDraft = true
+        let oldText = draft
+        let oldFiles = currentUploadedDraftFiles()
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        if let previousSessionID, !previousSessionID.isEmpty {
+            let previousScope = loadedDraftScope
+                ?? RemoteDraftScope.sessionKey(previousSessionID)
+            _Concurrency.Task {
+                await store.saveDraft(scopeKey: previousScope, text: oldText, files: oldFiles)
+            }
+        }
         boundVoiceKey = nil
         configureVoiceForSession()
         uploadTasks.values.forEach { $0.cancel() }
@@ -972,6 +1080,105 @@ struct RemoteSessionView: View {
         isRetrying = false
         voice.cancel()
         speaker.stop()
+        loadDraftForNewSession()
+    }
+
+    private func loadDraftForNewSession() {
+        let newScope = RemoteDraftScope.sessionKey(session.id)
+        loadedDraftScope = newScope
+        _Concurrency.Task {
+            let record = await store.loadDraft(scopeKey: newScope)
+            await MainActor.run {
+                guard loadedDraftScope == newScope, draft.isEmpty else {
+                    isSwitchingSessionDraft = false
+                    return
+                }
+                draft = record?.text ?? ""
+                if let files = record?.files, selectedServerFiles.isEmpty {
+                    selectedServerFiles = files
+                }
+                isSwitchingSessionDraft = false
+            }
+        }
+    }
+
+    private func loadDraftIfNeeded() async {
+        let scope = RemoteDraftScope.sessionKey(session.id)
+        guard loadedDraftScope != scope else { return }
+        loadedDraftScope = scope
+        let record = await store.loadDraft(scopeKey: scope)
+        await MainActor.run {
+            guard loadedDraftScope == scope, store.selectedSessionID == session.id else { return }
+            if draft.isEmpty {
+                draft = record?.text ?? ""
+            }
+            if selectedServerFiles.isEmpty, let files = record?.files {
+                selectedServerFiles = files
+            }
+        }
+    }
+
+    private func currentUploadedDraftFiles() -> [RemoteFileReference] {
+        (remoteFiles.compactMap(\.reference) + selectedServerFiles).filter { file in
+            guard let fileID = file.fileID else { return false }
+            return !fileID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func scheduleDraftSave() {
+        guard loadedDraftScope != nil, !isSwitchingSessionDraft else { return }
+        draftSaveTask?.cancel()
+        let scope = loadedDraftScope ?? draftScopeKey
+        let text = draft
+        let files = currentUploadedDraftFiles()
+        draftSaveTask = _Concurrency.Task {
+            try? await _Concurrency.Task.sleep(for: .milliseconds(300))
+            guard !_Concurrency.Task.isCancelled else { return }
+            await store.saveDraft(scopeKey: scope, text: text, files: files)
+        }
+    }
+
+    private func flushDraftOnDisappear() {
+        guard let scope = loadedDraftScope else { return }
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        let text = draft
+        let files = currentUploadedDraftFiles()
+        _Concurrency.Task {
+            await store.saveDraft(scopeKey: scope, text: text, files: files)
+        }
+    }
+
+    private func clearDraftForCurrentScope() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        let scope = draftScopeKey
+        loadedDraftScope = scope
+        _Concurrency.Task {
+            await store.clearDraft(scopeKey: scope)
+        }
+    }
+
+    private func handleFeedback(_ turn: RemoteTurn, rating: String) {
+        let turnID = turn.sourceTurnID ?? turn.id
+        let replyID = turn.assistants.last?.id
+        _Concurrency.Task {
+            if rating == "up" {
+                let result = await store.toggleKimiFeedbackUp(
+                    sessionID: session.id, turnID: turnID, replyID: replyID
+                )
+                if case let .failed(message) = result { showToast(message) }
+            } else {
+                let result = await store.toggleKimiFeedbackDown(
+                    sessionID: session.id, turnID: turnID, replyID: replyID
+                )
+                if case .down = result {
+                    feedbackDetailTarget = FeedbackDetailTarget(turnID: turnID)
+                } else if case let .failed(message) = result {
+                    showToast(message)
+                }
+            }
+        }
     }
 
     /// 「已用 / 上限 · 百分比」；还不知道模型上限时只显示已用。
@@ -1114,6 +1321,12 @@ struct RemoteSessionView: View {
                     } label: {
                         Label("命令与技能", systemImage: "terminal")
                     }
+                    Button {
+                        isShowingPromptHistory = true
+                    } label: {
+                        Label("历史输入", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("remote.promptHistoryMenu")
                     if store.kimiExperimentalTowerEnabled {
                         Toggle(isOn: Binding(
                             get: { store.currentTowerMode == true },
@@ -1123,6 +1336,83 @@ struct RemoteSessionView: View {
                         }
                     }
                 }
+                Section("会话操作") {
+                    Button {
+                        renameSessionTitle = liveSession.displayTitle
+                        showingRenameSession = true
+                    } label: {
+                        Label("重命名会话", systemImage: "pencil")
+                    }
+                    .disabled(store.phase != .connected)
+                    .accessibilityIdentifier("remote.renameMenu")
+                    Button {
+                        _Concurrency.Task { _ = await store.generateSessionTitle(sessionID: session.id) }
+                    } label: {
+                        Label("智能生成标题", systemImage: "wand.and.stars")
+                    }
+                    .disabled(store.phase != .connected)
+                    .accessibilityIdentifier("remote.generateTitleMenu")
+                    Button {
+                        _Concurrency.Task {
+                            if let forked = await store.forkSessionFromTurn(
+                                sessionID: session.id, turnNumber: nil
+                            ) {
+                                onSessionCreated(forked)
+                            }
+                        }
+                    } label: {
+                        Label("Fork 当前会话", systemImage: "arrow.triangle.branch")
+                    }
+                    .disabled(store.phase != .connected)
+                    .accessibilityIdentifier("remote.forkSessionMenu")
+                    Button {
+                        _Concurrency.Task {
+                            await store.archiveSession(
+                                liveSession, archived: !isCurrentSessionArchived
+                            )
+                        }
+                    } label: {
+                        Label(isCurrentSessionArchived ? "取消归档" : "归档会话",
+                              systemImage: isCurrentSessionArchived
+                                ? "tray.and.arrow.up" : "archivebox")
+                    }
+                    .disabled(store.phase != .connected)
+                    Button {
+                        _Concurrency.Task {
+                            shareMarkdownText = await store.shareMarkdown(for: liveSession)
+                        }
+                    } label: {
+                        Label("分享 Markdown", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        _Concurrency.Task {
+                            guard let data = await store.exportDiagnosticZip(liveSession) else {
+                                showToast(store.sessionActionError ?? "导出诊断包失败")
+                                return
+                            }
+                            do {
+                                let url = try RemoteKimiExport.writeDiagnosticZip(
+                                    data,
+                                    title: liveSession.displayTitle,
+                                    sessionID: liveSession.id
+                                )
+                                shareFilePayload = ShareFilePayload(url: url)
+                            } catch {
+                                showToast("导出诊断包失败：\(error.localizedDescription)")
+                            }
+                        }
+                    } label: {
+                        Label("导出诊断包 (.zip，含日志)", systemImage: "archivebox")
+                    }
+                    .accessibilityIdentifier("remote.exportZipMenu")
+                    Button {
+                        _Concurrency.Task { _ = await store.reloadSessionConfig(sessionID: session.id) }
+                    } label: {
+                        Label("重新加载会话配置", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(store.phase != .connected || isCurrentSessionArchived)
+                    .accessibilityIdentifier("remote.reloadSessionMenu")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -1131,8 +1421,23 @@ struct RemoteSessionView: View {
         .accessibilityLabel("会话信息")
     }
 
+    private var isCurrentSessionArchived: Bool {
+        store.archivedSessions.contains { $0.id == session.id }
+    }
+
     @ViewBuilder
     private var bottomBanners: some View {
+        if let worktree = liveSession.worktreeDetail {
+            WorktreeStatusCard(
+                store: store,
+                session: liveSession,
+                worktree: worktree
+            ) { text in
+                appendDraftBelow(text)
+            }
+            .padding(.horizontal, 12)
+        }
+
         Button {
             withAnimation(.easeInOut(duration: 0.16)) {
                 showingProjectMenu.toggle()
@@ -1595,7 +1900,9 @@ struct RemoteSessionView: View {
             onSendDelivery: { choice in
                 runningSendMode = choice.rawValue
                 send(choice)
-            }
+            },
+            onShowPromptHistory: store.supportsKimiInteractions
+                ? { isShowingPromptHistory = true } : nil
         )
     }
 
@@ -1631,6 +1938,11 @@ struct RemoteSessionView: View {
             return
         }
         let text = explicitText ?? draft
+        if store.supportsKimiInteractions,
+           let limitMessage = KimiLongTextPolicy.overLimitMessage(for: text, gates: store.kimiGates) {
+            showToast(limitMessage)
+            return
+        }
         let images = pendingImages + restoredOutboxImages
         let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles + selectedServerFiles
         if let skill = selectedSkill, store.supportsKimiInteractions {
@@ -1649,6 +1961,7 @@ struct RemoteSessionView: View {
             editingOutboxIDs = []
             uploadTasks.removeAll()
             selectedSkill = nil
+            clearDraftForCurrentScope()
             _Concurrency.Task {
                 do {
                     _ = try await store.activateSkill(
@@ -1674,6 +1987,7 @@ struct RemoteSessionView: View {
             selectedServerFiles = []
             restoredOutboxImages = []
             uploadTasks.removeAll()
+            clearDraftForCurrentScope()
             openBtw(question: question)
             return
         }
@@ -1692,6 +2006,7 @@ struct RemoteSessionView: View {
         restoredOutboxImages = []
         editingOutboxIDs = []
         uploadTasks.removeAll()
+        clearDraftForCurrentScope()
         _Concurrency.Task {
             await store.sendDraft(RemoteSendDraft(
                 sessionID: session.id, text: text, images: images,
@@ -1945,6 +2260,9 @@ struct RemoteSessionView: View {
     private func updateRemoteFile(_ id: UUID, _ change: (inout RemoteFileAttachment) -> Void) {
         guard let index = remoteFiles.firstIndex(where: { $0.id == id }) else { return }
         change(&remoteFiles[index])
+        if remoteFiles[index].reference?.fileID != nil {
+            scheduleDraftSave()
+        }
     }
 
     private static func message(_ error: any Error) -> String {
@@ -1990,6 +2308,16 @@ private struct BtwSheetTarget: Identifiable {
     let id = UUID()
     let agentID: String
     let initialQuestion: String?
+}
+
+private struct FeedbackDetailTarget: Identifiable {
+    let id = UUID()
+    let turnID: String
+}
+
+private struct ShareFilePayload: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 extension RemoteModelInfo {

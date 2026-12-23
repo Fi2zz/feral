@@ -114,33 +114,55 @@ struct RemoteProjectPickerSheet: View {
         }
     }
 
+    @ViewBuilder
     private func projectRow(_ project: RemoteProject) -> some View {
-        Button {
-            create(in: project)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "folder")
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.displayName)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(project.directory)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        if store.server.provider == .kimiCode && store.kimiGates.canUseWorktree {
+            NavigationLink {
+                KimiNewSessionOptionsView(
+                    store: store,
+                    workspaceID: project.id,
+                    directory: project.directory,
+                    title: nil
+                ) { created in
+                    finish(created)
                 }
-                Spacer(minLength: 8)
-                if creatingKey == project.id {
-                    ProgressView().controlSize(.small)
-                }
+            } label: {
+                projectRowLabel(project)
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            .disabled(creatingKey != nil || store.phase != .connected)
+            .accessibilityIdentifier("remote.newSession.project.\(project.id)")
+        } else {
+            Button {
+                create(in: project)
+            } label: {
+                projectRowLabel(project)
+            }
+            .buttonStyle(.plain)
+            .disabled(creatingKey != nil || store.phase != .connected)
+            .accessibilityIdentifier("remote.newSession.project.\(project.id)")
         }
-        .buttonStyle(.plain)
-        .disabled(creatingKey != nil || store.phase != .connected)
-        .accessibilityIdentifier("remote.newSession.project.\(project.id)")
+    }
+
+    private func projectRowLabel(_ project: RemoteProject) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "folder")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project.displayName)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(project.directory)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if creatingKey == project.id {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func refresh() async {

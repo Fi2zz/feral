@@ -93,6 +93,10 @@ protocol KimiFeatureAPI: Sendable {
     func setArchivedBatch(
         server: RemoteServer, ids: [String], archived: Bool
     ) async throws -> (succeeded: Int, failed: Int)
+    /// 撤回任意已受理但未执行的 prompt（如 worktree held prompt），40402 幂等。
+    func abortPrompt(server: RemoteServer, sessionID: String, promptID: String) async throws
+    /// 本地未读：手动标为未读（清除已读并加入 manualUnreadIDs）。
+    func markSessionUnread(server: RemoteServer, sessionID: String) async
 
     // 3. 队列高级操作
     func moveQueueItem(

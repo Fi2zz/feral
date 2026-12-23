@@ -66,7 +66,7 @@ extension RemoteMonitorStore {
         updateOutboxItem(working)
         do {
             let receipt = try await promptWithRouteFallback(working, priorAttempted: priorAttempted)
-            finishOutboxSuccess(working, receipt: receipt)
+            await finishOutboxSuccess(working, receipt: receipt)
         } catch is CancellationError {
             return
         } catch {
@@ -99,7 +99,7 @@ extension RemoteMonitorStore {
         )
     }
 
-    private func finishOutboxSuccess(_ item: RemoteOutboxItem, receipt: RemotePromptReceipt) {
+    private func finishOutboxSuccess(_ item: RemoteOutboxItem, receipt: RemotePromptReceipt) async {
         if receipt.wasAborted {
             handleAbortedOutboxItem(item)
             return
@@ -107,10 +107,13 @@ extension RemoteMonitorStore {
         switch receipt.status {
         case .running:
             completeOutboxItem(item, messageStatus: .sent)
+            await recordPromptHistory(text: item.text, sessionID: item.sessionID)
         case .queued:
             completeOutboxItem(item, messageStatus: .sent)
+            await recordPromptHistory(text: item.text, sessionID: item.sessionID)
             appendOutboxInbox(RemoteInboxItem(
-                id: item.id, sessionID: item.sessionID, text: item.text,
+                id: receipt.promptID.isEmpty ? item.id : receipt.promptID,
+                sessionID: item.sessionID, text: item.text,
                 delivery: item.delivery ?? .queue, isCompaction: false
             ))
         case .blocked, .failed:

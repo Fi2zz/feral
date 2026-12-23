@@ -1,3 +1,4 @@
+import KimiKit
 import SwiftUI
 
 /// 电脑上的根 session 列表，含新建、归档筛选和行操作。
@@ -16,10 +17,18 @@ struct RemoteSessionListView: View {
     @State private var toast = ChatToastModel()
     @State private var collapsedProjects: Set<String> = []
     @State private var listTopInset: CGFloat = 0
+    @State private var worktreeDeletion: WorktreeDeletionTarget?
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var showingImportSheet = false
+
+    private var supportsUnread: Bool {
+        store.capabilities.readReceipts || store.capabilities.localUnread
+    }
 
     private var visibleSessions: [RemoteSession] {
         var base = store.showsArchived ? store.archivedSessions : store.sessions
-        if showsCatchUp && store.capabilities.readReceipts {
+        if showsCatchUp && supportsUnread {
             base = base.filter { $0.isUnread || store.attentionSessionIDs.contains($0.id) }
         }
         return base
@@ -63,6 +72,52 @@ struct RemoteSessionListView: View {
 
     var body: some View {
         List {
+            if store.server.provider == .kimiCode,
+               store.phase == .connected,
+               store.kimiGates.canUseSessionImport {
+                Section {
+                    Button {
+                        showingImportSheet = true
+                    } label: {
+                        Label("显示电脑终端里的其它会话", systemImage: "square.and.arrow.down.on.square")
+                    }
+                    .accessibilityIdentifier("remote.importHiddenSessions")
+                }
+                .listRowBackground(Color.clear)
+            }
+            if store.server.provider == .kimiCode, !visibleSessions.isEmpty {
+                Section {
+                    HStack {
+                        if isSelecting {
+                            Button("取消") {
+                                isSelecting = false
+                                selectedIDs = []
+                            }
+                            Spacer()
+                            Text("已选 \(selectedIDs.count) 项")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(selectedIDs.count == visibleSessions.count ? "取消全选" : "全选") {
+                                if selectedIDs.count == visibleSessions.count {
+                                    selectedIDs = []
+                                } else {
+                                    selectedIDs = Set(visibleSessions.map(\.id))
+                                }
+                            }
+                        } else {
+                            Spacer()
+                            Button("多选管理") {
+                                isSelecting = true
+                                selectedIDs = []
+                            }
+                            .accessibilityIdentifier("remote.batchSelect")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .listRowBackground(Color.clear)
+                }
+            }
             if let presented = store.presentedBannerPhase {
                 Section {
                     RemoteConnectionBanner(
@@ -93,24 +148,40 @@ struct RemoteSessionListView: View {
                         if !collapsedProjects.contains(group.id) {
                             ForEach(group.sessions) { session in
                                 Button {
-                                    onOpenSession(session)
+                                    if isSelecting {
+                                        if selectedIDs.contains(session.id) {
+                                            selectedIDs.remove(session.id)
+                                        } else {
+                                            selectedIDs.insert(session.id)
+                                        }
+                                    } else {
+                                        onOpenSession(session)
+                                    }
                                 } label: {
-                                    RemoteSessionRow(
-                                        session: session,
-                                        isWorking: !store.showsArchived
-                                            && store.activeSessionIDs.contains(session.id),
-                                        hasAttention: !store.showsArchived
-                                            && store.attentionSessionIDs.contains(session.id),
-                                        isPinned: store.isPinned(session.id),
-                                        isMuted: store.isMuted(session.id),
-                                        showsUnread: store.capabilities.readReceipts
-                                    )
+                                    HStack(spacing: 8) {
+                                        if isSelecting {
+                                            Image(systemName: selectedIDs.contains(session.id)
+                                                  ? "checkmark.circle.fill" : "circle")
+                                                .foregroundStyle(selectedIDs.contains(session.id)
+                                                    ? Color.accentColor : Color.secondary)
+                                        }
+                                        RemoteSessionRow(
+                                            session: session,
+                                            isWorking: !store.showsArchived
+                                                && store.activeSessionIDs.contains(session.id),
+                                            hasAttention: !store.showsArchived
+                                                && store.attentionSessionIDs.contains(session.id),
+                                            isPinned: store.isPinned(session.id),
+                                            isMuted: store.isMuted(session.id),
+                                            showsUnread: supportsUnread
+                                        )
+                                    }
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu { menu(for: session) }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
-                                        deleting = session
+                                        requestDelete(session)
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -221,9 +292,76 @@ struct RemoteSessionListView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             Color.clear.frame(height: ChatTopBarMetrics.height)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSelecting {
+                HStack(spacing: 12) {
+                    Text("已选 \(selectedIDs.count) 项")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(store.showsArchived ? "恢复" : "归档") {
+                        performBatchAction()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedIDs.isEmpty)
+                    .accessibilityIdentifier("remote.batchAction")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+        }
         .scrollContentBackground(.hidden)
         .background(FeralTheme.chatBackground)
         .refreshable { await store.refresh() }
+        .task(id: store.phase) {
+            guard store.phase == .connected else { return }
+            if let session = await store.consumePendingDeepLinkIfNeeded() {
+                onOpenSession(session)
+            }
+        }
+        .onChange(of: store.showsArchived) { _, _ in
+            isSelecting = false
+            selectedIDs = []
+        }
+        .sheet(isPresented: $showingImportSheet) {
+            RemoteKimiImportSheet(store: store) { count in
+                toast.show(KimiImportTarget.importSummary(count: count))
+            }
+        }
+        .sheet(item: $worktreeDeletion) { target in
+            WorktreeDeleteConfirmSheet(
+                target: target,
+                onDelete: { deleteBranch in
+                    worktreeDeletion = nil
+                    _Concurrency.Task {
+                        let outcome = await store.deleteSessionWithWorktree(
+                            target.session, removeWorktree: true, deleteBranch: deleteBranch
+                        )
+                        await MainActor.run {
+                            if outcome == "failed" {
+                                toast.show("会话已删除，但工作树目录已保留")
+                            } else if let error = store.sessionActionError {
+                                toast.show(error)
+                            }
+                        }
+                    }
+                },
+                onKeep: {
+                    worktreeDeletion = nil
+                    _Concurrency.Task {
+                        _ = await store.deleteSessionWithWorktree(
+                            target.session, removeWorktree: false, deleteBranch: false
+                        )
+                        await MainActor.run {
+                            if let error = store.sessionActionError {
+                                toast.show(error)
+                            }
+                        }
+                    }
+                }
+            )
+        }
         .sheet(item: $share) { payload in
             if let text = payload.text {
                 RemoteShareSheet(items: [text])
@@ -289,6 +427,22 @@ struct RemoteSessionListView: View {
         } label: {
             Label(store.isMuted(session.id) ? "取消静音" : "静音",
                   systemImage: store.isMuted(session.id) ? "bell.slash.fill" : "bell.slash")
+        }
+
+        if store.capabilities.localUnread {
+            if session.isUnread {
+                Button {
+                    _Concurrency.Task { await store.markSessionViewed(session) }
+                } label: {
+                    Label("标为已读", systemImage: "envelope.open")
+                }
+            } else {
+                Button {
+                    _Concurrency.Task { await store.markSessionUnread(session.id) }
+                } label: {
+                    Label("标为未读", systemImage: "envelope.badge")
+                }
+            }
         }
 
         Button {
@@ -374,10 +528,81 @@ struct RemoteSessionListView: View {
             }
         }
 
+        if store.server.provider == .kimiCode {
+            Button {
+                _Concurrency.Task { _ = await store.generateSessionTitle(sessionID: session.id) }
+            } label: {
+                Label("智能生成标题", systemImage: "wand.and.stars")
+            }
+        }
+
         Button(role: .destructive) {
-            deleting = session
+            requestDelete(session)
         } label: {
             Label("删除", systemImage: "trash")
+        }
+    }
+
+    private func requestDelete(_ session: RemoteSession) {
+        guard store.server.provider == .kimiCode,
+              let path = session.worktreeDetail?.path ?? session.worktreePath,
+              !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            deleting = session
+            return
+        }
+        let sessionID = session.id
+        _Concurrency.Task {
+            let inspections = await store.inspectWorktrees(paths: [path])
+            await MainActor.run {
+                guard store.sessions.contains(where: { $0.id == sessionID })
+                    || store.archivedSessions.contains(where: { $0.id == sessionID })
+                else {
+                    if let error = store.sessionActionError { toast.show(error) }
+                    return
+                }
+                if let inspection = inspections?.first(where: { $0.path == path }) {
+                    worktreeDeletion = WorktreeDeletionTarget(
+                        session: session, inspection: inspection, path: path
+                    )
+                } else if let error = store.sessionActionError {
+                    toast.show(error)
+                } else if inspections != nil {
+                    worktreeDeletion = WorktreeDeletionTarget(
+                        session: session,
+                        inspection: KimiWorktreeInspection(
+                            path: path, uncommittedFiles: 0, unpushedCommits: 0, sessions: []
+                        ),
+                        path: path
+                    )
+                } else {
+                    toast.show("无法检查工作树状态，请稍后重试")
+                }
+            }
+        }
+    }
+
+    private func performBatchAction() {
+        let ids = Array(selectedIDs)
+        guard !ids.isEmpty else { return }
+        let archived = !store.showsArchived
+        _Concurrency.Task {
+            let result = await store.setArchivedBatch(ids: ids, archived: archived)
+            await MainActor.run {
+                if let result {
+                    toast.show(KimiImportTarget.batchMessage(
+                        archived: archived,
+                        succeeded: result.succeeded,
+                        failed: result.failed
+                    ))
+                    selectedIDs = []
+                    if result.failed == 0 {
+                        isSelecting = false
+                    }
+                } else {
+                    toast.show(store.sessionActionError ?? "操作失败")
+                }
+            }
         }
     }
 

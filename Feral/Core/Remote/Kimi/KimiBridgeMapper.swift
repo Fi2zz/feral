@@ -25,7 +25,8 @@ nonisolated enum KimiBridgeMapper {
             worktreeStatus: s.worktree?.missing == true ? "missing" : s.worktree?.setup?.status,
             worktreeBranch: s.worktree?.branch,
             worktreePath: s.worktree?.path,
-            worktreeFailureSummary: worktreeFailureSummary(s.worktree?.setup?.failure)
+            worktreeFailureSummary: worktreeFailureSummary(s.worktree?.setup?.failure),
+            worktreeDetail: s.worktree
         )
     }
 

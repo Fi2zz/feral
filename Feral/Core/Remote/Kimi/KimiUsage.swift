@@ -72,10 +72,14 @@ nonisolated struct KimiUsageClient: Sendable {
     }
 
     func fetch() async throws -> KimiCodeUsage {
+        KimiCodeUsage(snapshot: try await fetchSnapshot())
+    }
+
+    func fetch(token: String) async throws -> KimiCodeUsage {
         let service = KimiUsageService(
             session: session,
             auth: auth,
-            credentialProvider: credential,
+            credentialProvider: { _ in token },
             usageBaseURLOverride: usageBaseURLOverride
         )
         do {
@@ -88,15 +92,16 @@ nonisolated struct KimiUsageClient: Sendable {
         }
     }
 
-    func fetch(token: String) async throws -> KimiCodeUsage {
+    /// 读取完整快照（含 monthCode / extraUsage / sourceDescription），region 可覆盖直连区服。
+    func fetchSnapshot(region: KimiRegion? = nil) async throws -> KimiUsageSnapshot {
         let service = KimiUsageService(
             session: session,
             auth: auth,
-            credentialProvider: { _ in token },
+            credentialProvider: credential,
             usageBaseURLOverride: usageBaseURLOverride
         )
         do {
-            return KimiCodeUsage(snapshot: try await service.fetchDirect(region: region))
+            return try await service.fetchDirect(region: region ?? self.region)
         } catch let usageError as KimiUsageError {
             throw usageError
         } catch {

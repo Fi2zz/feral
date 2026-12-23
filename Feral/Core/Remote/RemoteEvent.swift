@@ -69,6 +69,7 @@ nonisolated enum RemoteEvent: Equatable, Sendable {
     case kimiAgentEnded(sessionID: String, agentID: String)
     case sessionUpserted(RemoteSession)
     case modelsInvalidated
+    case uiPreferencesUpdated(revision: Int, pinnedSessionIDs: [String]?, clientID: String?)
 }
 
 nonisolated enum RemoteEventDecoder {

@@ -125,7 +125,7 @@ struct RemoteDiagnosticsView: View {
                 live: inputs.live
             )
             if let authStatus = inputs.authStatus {
-                layers.append(KimiLayerBuilder.modelAccountLayer(authStatusResult: authStatus))
+                layers.append(RemoteKimiDiagnosticsPresentation.modelAccountReport(authStatus))
             }
             kimiLayers = layers
         }

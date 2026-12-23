@@ -61,6 +61,11 @@ struct RemoteTranscriptView: View {
     var loadTurnFileDiff: (RemoteTurn, KimiTurnFileChange) async throws -> (lines: [KimiDiffLine], patch: String) = { _, _ in ([], "") }
     /// 「从此轮分叉」（Kimi，传 turn_number）；nil 时隐藏入口。
     var onForkTurn: ((Int) -> Void)? = nil
+    /// Kimi 回答赞踩（capabilities.feedback 且托管账号 authenticated）。
+    var supportsFeedback = false
+    var feedbackState: (RemoteTurn) -> KimiFeedbackState? = { _ in nil }
+    var onFeedbackUp: ((RemoteTurn) -> Void)? = nil
+    var onFeedbackDown: ((RemoteTurn) -> Void)? = nil
 
     @State private var viewerTarget: ImageViewerTarget?
     @State private var downloadingFileIDs: Set<String> = []
@@ -528,6 +533,39 @@ struct RemoteTranscriptView: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    if turn.isFinished, supportsFeedback {
+                        let state = feedbackState(turn)
+                        HStack(spacing: 2) {
+                            Button {
+                                onFeedbackUp?(turn)
+                            } label: {
+                                Image(systemName: state?.rating == "up"
+                                      ? "hand.thumbsup.fill" : "hand.thumbsup")
+                                    .font(.caption)
+                                    .foregroundStyle(state?.rating == "up"
+                                        ? Color.accentColor : Color.secondary)
+                                    .frame(width: 32, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(state?.rating == "up" ? "取消赞" : "赞")
+                            .accessibilityIdentifier("remote.feedback.up.\(turn.id)")
+                            Button {
+                                onFeedbackDown?(turn)
+                            } label: {
+                                Image(systemName: state?.rating == "down"
+                                      ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                                    .font(.caption)
+                                    .foregroundStyle(state?.rating == "down"
+                                        ? Color.red : Color.secondary)
+                                    .frame(width: 32, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(state?.rating == "down" ? "取消踩" : "踩")
+                            .accessibilityIdentifier("remote.feedback.down.\(turn.id)")
+                        }
+                    }
                     if turn.isFinished, turn.turnNumber != nil, onForkTurn != nil {
                         Menu {
                             turnForkMenu(turn)

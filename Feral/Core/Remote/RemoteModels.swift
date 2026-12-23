@@ -349,6 +349,7 @@ nonisolated struct RemoteSession: Hashable, Identifiable, Sendable, Codable {
     var worktreeBranch: String? = nil
     var worktreePath: String? = nil
     var worktreeFailureSummary: String? = nil
+    var worktreeDetail: KimiWorktreeState? = nil
 
     var isBackgroundBusy: Bool { activity == "background" }
 
@@ -360,6 +361,10 @@ nonisolated struct RemoteSession: Hashable, Identifiable, Sendable, Codable {
     var isUnread: Bool {
         guard let idleMilliseconds else { return false }
         return idleMilliseconds > (viewedMilliseconds ?? 0)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 }
 

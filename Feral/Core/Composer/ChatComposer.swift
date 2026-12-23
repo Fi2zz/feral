@@ -36,6 +36,8 @@ struct ChatComposer: View {
     var onPickRemoteFiles: () -> Void = {}
     var onUploadRemoteFiles: () -> Void = {}
     var onSendDelivery: ((RemoteDelivery) -> Void)? = nil
+    /// 历史输入入口（Kimi 本地持久化，仅填入草稿不自动发送）。
+    var onShowPromptHistory: (() -> Void)? = nil
 
     private static let controlSize: CGFloat = 36
     private static let cornerRadius: CGFloat = 26
@@ -413,6 +415,14 @@ struct ChatComposer: View {
                     }
                 }
 
+                if let onShowPromptHistory {
+                    Button {
+                        onShowPromptHistory()
+                    } label: {
+                        Label("历史输入", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("remote.composer.history")
+                }
                 if !commands.isEmpty {
                     Section("命令") {
                         ForEach(commands) { command in

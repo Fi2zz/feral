@@ -489,8 +489,16 @@ actor KimiBridgeLive {
                 events.append(.sessionDeleted(sessionID: id))
             case .modelsInvalidated:
                 events.append(.modelsInvalidated)
-            case .uiPreferencesChanged:
-                break
+            case let .uiPreferencesChanged(revision, changed, clientID):
+                let pinned: [String]?
+                if let value = changed["sidebar.pinned_sessions"] {
+                    pinned = (value.arrayValue ?? []).compactMap(\.stringValue).filter { !$0.isEmpty }
+                } else {
+                    pinned = nil
+                }
+                events.append(.uiPreferencesUpdated(
+                    revision: revision, pinnedSessionIDs: pinned, clientID: clientID
+                ))
             }
         }
 

@@ -103,7 +103,7 @@ extension KimiBridgeClient {
     func forkSessionAtTurn(
         server: RemoteServer, sessionID: String, title: String?, turnIndex: Int?
     ) async throws -> RemoteSession {
-        KimiBridgeMapper.session(try await rest.forkSession(
+        mapSession(try await rest.forkSession(
             id: KimiScope.root(sessionID), title: title, turnIndex: turnIndex
         ))
     }
@@ -114,7 +114,7 @@ extension KimiBridgeClient {
     }
 
     func reloadSession(server: RemoteServer, sessionID: String) async throws -> RemoteSession {
-        KimiBridgeMapper.session(try await rest.reloadSession(id: KimiScope.root(sessionID)))
+        mapSession(try await rest.reloadSession(id: KimiScope.root(sessionID)))
     }
 
     func generateSessionTitle(
@@ -129,6 +129,13 @@ extension KimiBridgeClient {
         archived
             ? try await rest.archiveBatch(ids: ids)
             : try await rest.restoreBatch(ids: ids)
+    }
+
+    func abortPrompt(server: RemoteServer, sessionID: String, promptID: String) async throws {
+        await ensureMetaLoaded()
+        try await rest.abortPrompt(
+            sessionID: KimiScope.root(sessionID), promptID: promptID
+        )
     }
 
     // MARK: 3. 队列高级操作
@@ -730,7 +737,7 @@ extension KimiBridgeClient {
             agentConfig: agentConfig.isEmpty ? nil : agentConfig,
             worktree: worktree
         )
-        return KimiBridgeMapper.session(created)
+        return mapSession(created)
     }
 
     private static func normalizedDir(_ raw: String) -> String {
@@ -744,7 +751,7 @@ extension KimiBridgeClient {
         var body: [String: Any] = [:]
         if let useRemote { body["use_remote"] = useRemote }
         if let includeLocalChanges { body["include_local_changes"] = includeLocalChanges }
-        return KimiBridgeMapper.session(try await rest.worktreeAction(
+        return mapSession(try await rest.worktreeAction(
             sessionID: KimiScope.root(sessionID), action: action, body: body
         ))
     }

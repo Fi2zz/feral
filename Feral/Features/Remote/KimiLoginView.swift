@@ -1,4 +1,5 @@
 import AuthenticationServices
+import KimiKit
 import SwiftUI
 import UIKit
 
@@ -149,18 +150,22 @@ final class KimiLoginCoordinator: NSObject, ASWebAuthenticationPresentationConte
 
 struct KimiLoginView: View {
     var onChanged: () -> Void = {}
+    var regionToken: Int = 0
 
     @State private var coordinator: KimiLoginCoordinator
     @State private var loggedIn = false
     @State private var deviceCount: Int?
     @State private var confirmingSignOut = false
+    @State private var region: KimiRegion = .mainland
 
     @MainActor
     init(
         onChanged: @escaping () -> Void = {},
-        coordinator: KimiLoginCoordinator? = nil
+        coordinator: KimiLoginCoordinator? = nil,
+        regionToken: Int = 0
     ) {
         self.onChanged = onChanged
+        self.regionToken = regionToken
         _coordinator = State(initialValue: coordinator ?? KimiLoginCoordinator())
     }
 
@@ -176,6 +181,9 @@ struct KimiLoginView: View {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("已登录 Kimi")
+                            Text("当前区服：\(KimiRegionSupport.displayName(region)) · 切换账号请先退出登录")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             if let deviceCount {
                                 Text(deviceCount == 0 ? "账号下还没有电脑" : "账号下 \(deviceCount) 台电脑")
                                     .font(.caption)
@@ -192,6 +200,18 @@ struct KimiLoginView: View {
                     }
                 }
             } else {
+                if !isWaiting {
+                    Picker("登录区域", selection: $region) {
+                        Text("中国大陆").tag(KimiRegion.mainland)
+                        Text("Global（国际区）").tag(KimiRegion.global)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .onChange(of: region) { _, newRegion in
+                        applyRegion(newRegion)
+                    }
+                    .accessibilityIdentifier("kimi.login.region")
+                }
                 if isWaiting {
                     waiting
                 } else {
@@ -208,15 +228,16 @@ struct KimiLoginView: View {
                 }
             }
         }
-        .task {
-            loggedIn = await KimiAuthStore.shared.isLoggedIn
-            if loggedIn { await refreshDeviceCount() }
+        .task(id: regionToken) {
+            await refreshAuthState()
         }
         .onChange(of: coordinator.phase) { _, phase in
             if phase == .loggedIn {
                 loggedIn = true
                 onChanged()
-                _Concurrency.Task { await refreshDeviceCount() }
+                _Concurrency.Task {
+                    await refreshAuthState()
+                }
             }
         }
         .onDisappear {
@@ -268,11 +289,48 @@ struct KimiLoginView: View {
         }
     }
 
+    private func refreshAuthState() async {
+        let logged = await KimiAuthStore.shared.isLoggedIn
+        let currentRegion = await KimiAuthStore.shared.currentRegion()
+        loggedIn = logged
+        region = currentRegion
+        if logged {
+            await refreshDeviceCount()
+        } else {
+            deviceCount = nil
+        }
+    }
+
+    private func applyRegion(_ newRegion: KimiRegion) {
+        _Concurrency.Task {
+            do {
+                try await KimiAuthStore.shared.setRegion(newRegion)
+            } catch {
+                return
+            }
+            let wasLoggedIn = await MainActor.run { loggedIn }
+            let nowLoggedIn = await KimiAuthStore.shared.isLoggedIn
+            await MainActor.run {
+                loggedIn = nowLoggedIn
+                if !nowLoggedIn {
+                    deviceCount = nil
+                }
+                if wasLoggedIn {
+                    onChanged()
+                }
+            }
+            if nowLoggedIn {
+                await refreshDeviceCount()
+            }
+        }
+    }
+
     private func refreshDeviceCount() async {
         guard await KimiAuthStore.shared.isLoggedIn else {
             deviceCount = nil
             return
         }
-        deviceCount = (try? await KimiDeviceClient().devices().devices.count)
+        let origin = await KimiAuthStore.shared.currentRegion().relayOrigin
+        deviceCount = (try? await KimiDeviceClient(relayOrigin: URL(string: origin)).devices().devices.count)
     }
 }

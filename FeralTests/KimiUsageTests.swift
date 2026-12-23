@@ -216,7 +216,7 @@ struct KimiUsageTests {
             Issue.record("应当有额度")
             return
         }
-        #expect(snapshot.windows.map(\.title) == ["5 小时", "本周", "本月"])
+        #expect(snapshot.windows.map(\.title) == ["5 小时", "本周", "本月", "月度 Code 额度"])
         #expect(snapshot.windows[0].usedFraction == 0.42)
     }
 

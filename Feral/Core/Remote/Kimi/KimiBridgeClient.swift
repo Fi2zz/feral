@@ -100,17 +100,22 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
     private let httpTokenProvider: @Sendable (Bool) async throws -> String
     let box = KimiBridgeStateBox()
     let usageService: KimiUsageService
+    let defaults: UserDefaults
+    let unreadStore: KimiLocalUnreadStore
 
     init(
         server: RemoteServer,
         auth: KimiKit.KimiAuthStore = .shared,
         session: URLSession = .kimi,
         transport: (any KimiKit.KimiTransport)? = nil,
-        liveConfiguration: KimiLiveConfiguration = .init()
+        liveConfiguration: KimiLiveConfiguration = .init(),
+        defaults: UserDefaults = .standard
     ) {
         self.server = server
         self.auth = auth
         self.session = session
+        self.defaults = defaults
+        self.unreadStore = KimiLocalUnreadStore(defaults: defaults, serverID: server.id)
 
         let tokenProvider: @Sendable (Bool) async throws -> String = { forceRefresh in
             if server.isKimiDirect {
@@ -398,23 +403,29 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
 
     // MARK: - Sessions & projects
 
+    func mapSession(_ s: KimiSession) -> RemoteSession {
+        var remote = KimiBridgeMapper.session(s)
+        remote.viewedMilliseconds = unreadStore.viewedMilliseconds(for: s.id)
+        return remote
+    }
+
     func sessions(server: RemoteServer) async throws -> [RemoteSession] {
         let list = try await bridgeCall { try await rest.sessions(archived: false, includeGit: false) }
         box.mutate { $0.lastSessions = list }
-        return list.map(KimiBridgeMapper.session)
+        return list.map { mapSession($0) }
     }
 
     func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession] { [] }
 
     func archivedSessions(server: RemoteServer) async throws -> [RemoteSession] {
         let list = try await bridgeCall { try await rest.sessions(archived: true, includeGit: false) }
-        return list.map(KimiBridgeMapper.session)
+        return list.map { mapSession($0) }
     }
 
     func searchSessions(server: RemoteServer, query: String) async throws -> [RemoteSession] {
         await ensureMetaLoaded()
         let list = try await bridgeCall { try await rest.searchSessions(query: query) }
-        return list.map(KimiBridgeMapper.session)
+        return list.map { mapSession($0) }
     }
 
     func projects(server: RemoteServer) async throws -> [RemoteProject] {
@@ -434,7 +445,7 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
             }
             return try await rest.createSession(workspaceID: exact?.id, directory: directory)
         }
-        return KimiBridgeMapper.session(s)
+        return mapSession(s)
     }
 
     func renameSession(server: RemoteServer, sessionID: String, title: String) async throws {
@@ -453,7 +464,7 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
 
     func forkSession(server: RemoteServer, sessionID: String) async throws -> RemoteSession {
         try await bridgeCall {
-            KimiBridgeMapper.session(try await rest.forkSession(id: KimiScope.root(sessionID)))
+            mapSession(try await rest.forkSession(id: KimiScope.root(sessionID)))
         }
     }
 
@@ -484,7 +495,7 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
             return remote
         }
         return try await bridgeCall {
-            KimiBridgeMapper.session(try await rest.session(id: id))
+            mapSession(try await rest.session(id: id))
         }
     }
 
@@ -820,7 +831,14 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
         }
     }
 
-    func markViewed(server: RemoteServer, sessionID: String, idle: Int64) async throws {}
+    func markViewed(server: RemoteServer, sessionID: String, idle: Int64) async throws {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        unreadStore.markViewed(sessionID: KimiScope.root(sessionID), atMillis: max(nowMs, idle))
+    }
+
+    func markSessionUnread(server: RemoteServer, sessionID: String) async {
+        unreadStore.markUnread(sessionID: KimiScope.root(sessionID))
+    }
 
     // MARK: - Files & shells
 

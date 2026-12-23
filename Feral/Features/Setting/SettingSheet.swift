@@ -81,8 +81,30 @@ struct SettingSheet: View {
                             onRefreshComputers()
                             kimiAuthEpoch += 1
                         })
+                        NavigationLink {
+                            KimiAgentsMDEditorView(onAddServer: { isShowingPairing = true })
+                        } label: {
+                            Label("全局指令（AGENTS.md）", systemImage: "doc.text")
+                        }
+                        .accessibilityIdentifier("settings.kimi.agentsMD")
+                        NavigationLink {
+                            KimiDeviceManagementView(
+                                currentDeviceID: currentKimiDeviceID,
+                                onSelectServer: { server in
+                                    onSelectComputer(server)
+                                    onRefreshComputers()
+                                }
+                            )
+                        } label: {
+                            Label("Kimi 电脑管理", systemImage: "desktopcomputer")
+                        }
+                        .accessibilityIdentifier("settings.kimi.devices")
                     }
-                    KimiUsageSection(reloadToken: kimiAuthEpoch)
+                    KimiUsageSection(
+                        reloadToken: kimiAuthEpoch,
+                        computers: computers,
+                        currentComputerID: currentComputerID
+                    )
                 case .keys:
                     DeepSeekKeySection(onError: showToast)
                 case .computers:
@@ -126,6 +148,15 @@ struct SettingSheet: View {
                 AlertToast(displayMode: .alert, type: .regular, title: toastText)
             }
         }
+    }
+
+    private var currentKimiDeviceID: String? {
+        guard let currentComputerID,
+              let server = computers.first(where: {
+                  $0.id == currentComputerID && $0.provider == .kimiCode
+              })
+        else { return nil }
+        return server.deviceID
     }
 
     private func showToast(_ message: String) {

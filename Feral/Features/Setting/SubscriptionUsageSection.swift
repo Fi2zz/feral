@@ -45,6 +45,30 @@ struct SubscriptionUsageSection: View {
                     usageRow(window)
                 }
             }
+            if !snapshot.extraLines.isEmpty {
+                ForEach(snapshot.extraLines) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(line.title)
+                            Spacer()
+                            Text(line.value)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        if let detail = line.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            if let sourceDescription = snapshot.sourceDescription, !sourceDescription.isEmpty {
+                Text(sourceDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let refreshError = state.refreshError {
                 UsageErrorRow(message: refreshError, isRefreshing: state.isRefreshing) {
                     await load()
