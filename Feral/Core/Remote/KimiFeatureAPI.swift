@@ -4,6 +4,17 @@ import KimiKit
 /// `KimiFeatureAPI.updateProfile` 返回类型（K4 包内 `KimiProfileResult`：`session`/`agent` 均可选）。
 typealias KimiProfileUpdateResult = KimiKit.KimiProfileResult
 
+/// skill 激活结果：`held == true` 表示 worktree 未就绪、服务端暂存等待执行。
+nonisolated struct KimiSkillActivationOutcome: Equatable, Sendable {
+    var promptID: String
+    var held: Bool
+
+    init(promptID: String, held: Bool = false) {
+        self.promptID = promptID
+        self.held = held
+    }
+}
+
 /// Kimi 专属高级能力门面。由 `KimiBridgeClient` 实现；调用方通过 `api.kimiFeature` 获取。
 /// 所有协议返回/参数的 KimiKit 模型均直接来自 `KimiKit`（View 侧 `import KimiKit` 即可使用）。
 protocol KimiFeatureAPI: Sendable {
@@ -15,7 +26,7 @@ protocol KimiFeatureAPI: Sendable {
     // 2. 会话模式与 profile
     func updateProfile(
         server: RemoteServer, sessionID: String, model: String?, thinking: String?,
-        permissionMode: String?, planMode: Bool?, swarmMode: Bool?
+        permissionMode: String?, planMode: Bool?, swarmMode: Bool?, towerMode: Bool?
     ) async throws -> KimiProfileUpdateResult
     func compactSession(
         server: RemoteServer, sessionID: String, instruction: String?
@@ -71,6 +82,15 @@ protocol KimiFeatureAPI: Sendable {
     func activateSkill(
         server: RemoteServer, sessionID: String, skill: KimiSkill, args: String?, promptID: String?
     ) async throws -> String
+    /// 统一 skill 激活：无参走 `:activate`（可读 held）；带 args 走带 `skills` 的 prompt。
+    func activateSkillResult(
+        server: RemoteServer, sessionID: String, skill: KimiSkill, args: String?, promptID: String?
+    ) async throws -> KimiSkillActivationOutcome
+    /// 带 `skills` 数组提交普通 prompt（PUT 2.10.1+，content 由 K3 builder 保证含非空 text 块）。
+    func promptWithSkills(
+        server: RemoteServer, sessionID: String, text: String,
+        skills: [KimiSkillRef], delivery: RemoteDelivery?
+    ) async throws -> RemotePromptReceipt
     func sessionTools(server: RemoteServer, sessionID: String) async throws -> [KimiAgentToolInfo]
 
     // 7. 子代理补充与旁路 :btw
@@ -181,6 +201,34 @@ protocol KimiFeatureAPI: Sendable {
 }
 
 extension KimiFeatureAPI {
+    /// K8 兼容 7 参数调用：不修改 tower。
+    func updateProfile(
+        server: RemoteServer, sessionID: String, model: String?, thinking: String?,
+        permissionMode: String?, planMode: Bool?, swarmMode: Bool?
+    ) async throws -> KimiProfileUpdateResult {
+        try await updateProfile(
+            server: server, sessionID: sessionID, model: model, thinking: thinking,
+            permissionMode: permissionMode, planMode: planMode, swarmMode: swarmMode,
+            towerMode: nil
+        )
+    }
+
+    func activateSkillResult(
+        server: RemoteServer, sessionID: String, skill: KimiSkill, args: String?, promptID: String?
+    ) async throws -> KimiSkillActivationOutcome {
+        let pid = try await activateSkill(
+            server: server, sessionID: sessionID, skill: skill, args: args, promptID: promptID
+        )
+        return KimiSkillActivationOutcome(promptID: pid, held: false)
+    }
+
+    func promptWithSkills(
+        server: RemoteServer, sessionID: String, text: String,
+        skills: [KimiSkillRef], delivery: RemoteDelivery?
+    ) async throws -> RemotePromptReceipt {
+        throw KimiError(message: "当前连接不支持带技能发送。")
+    }
+
     func feedbackUpDown(
         server: RemoteServer, sessionID: String, turnID: String, rating: String
     ) async throws -> Int {

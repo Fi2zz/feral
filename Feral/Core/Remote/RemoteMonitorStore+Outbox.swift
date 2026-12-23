@@ -42,7 +42,11 @@ extension RemoteMonitorStore {
             break
         }
         guard let current = outbox.first(where: { $0.id == id }) else { return }
-        if current.state == .conflict || current.state == .attachmentExpired { return }
+        // 手动「重试 / 接管并重发」允许 conflict 项原 prompt_id + 原 contentData 重发（如 40931 接管后）。
+        let manualConflictRetry = manual && current.state == .conflict
+        if (current.state == .conflict || current.state == .attachmentExpired) && !manualConflictRetry {
+            return
+        }
         if server.provider == .kimiCode, current.contentData == nil {
             updateOutboxState(current, state: .uncertain, message: "旧版待发内容不完整，请编辑后重发。")
             return
@@ -170,16 +174,16 @@ extension RemoteMonitorStore {
         if let remote = error as? RemoteError, let code = remote.code {
             switch code {
             case 40927:
-                updateOutboxState(item, state: .conflict, message: "内容与首次提交冲突，请编辑后重发。")
+                updateOutboxState(item, state: .conflict, message: "内容与首次提交冲突，请编辑后重发。", code: code)
                 return
             case 40931:
-                updateOutboxState(item, state: .conflict, message: "会话被其它实例占用，请重试或接管。")
+                updateOutboxState(item, state: .conflict, message: "会话被其它实例占用，请重试或接管。", code: code)
                 return
             case 40932:
-                updateOutboxState(item, state: .conflict, message: "会话状态已过期，请刷新后重试。")
+                updateOutboxState(item, state: .conflict, message: "会话状态已过期，请刷新后重试。", code: code)
                 return
             case 41307:
-                updateOutboxState(item, state: .uncertain, message: message)
+                updateOutboxState(item, state: .uncertain, message: message, code: code)
                 return
             default:
                 break
@@ -230,12 +234,13 @@ extension RemoteMonitorStore {
     }
 
     func updateOutboxState(
-        _ item: RemoteOutboxItem, state: RemoteOutboxState, message: String
+        _ item: RemoteOutboxItem, state: RemoteOutboxState, message: String, code: Int? = nil
     ) {
         guard outbox.contains(where: { $0.id == item.id }) else { return }
         var updated = outbox.first { $0.id == item.id } ?? item
         updated.state = state
         updated.lastError = message
+        updated.lastErrorCode = code
         updated.nextRetryAt = nil
         updateOutboxItem(updated)
         updateMessageIfPresent(item.id, message: message)

@@ -54,7 +54,8 @@ nonisolated enum KimiBridgeMapper {
             catalogID: model.model,
             contextLimit: model.maxContextSize,
             variants: model.thinkingSegments,
-            explicitID: model.model
+            explicitID: model.model,
+            defaultEffort: model.defaultThinkingSegment
         )
     }
 

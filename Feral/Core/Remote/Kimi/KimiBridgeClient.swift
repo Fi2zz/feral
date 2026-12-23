@@ -507,13 +507,30 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
     ) async throws {
         let rootID = KimiScope.root(sessionID)
         var config: [String: Any] = ["model": model.modelID]
-        if let variant = KimiScope.nonBlank(variant), variant != "default" {
-            config["thinking"] = variant
+        var effectiveThinking = KimiScope.nonBlank(variant)
+        if effectiveThinking == "default" { effectiveThinking = nil }
+        if effectiveThinking == nil {
+            // 切模型时若旧思考档不被新模型支持，显式带上新模型默认档，避免后续请求报 effort 不支持。
+            let current = box.read { $0.sessionThinking[rootID] }
+            if let current, !current.isEmpty, !model.variants.isEmpty,
+               !model.variants.contains(current),
+               let fallback = KimiScope.nonBlank(model.defaultEffort) {
+                effectiveThinking = fallback
+            }
+        }
+        if let effectiveThinking {
+            config["thinking"] = effectiveThinking
         }
         try await bridgeCall {
             _ = try await rest.updateProfile(sessionID: rootID, agentConfig: config)
         }
-        box.mutate { $0.sessionThinking[rootID] = variant ?? $0.sessionThinking[rootID] }
+        box.mutate { storage in
+            if let effectiveThinking {
+                storage.sessionThinking[rootID] = effectiveThinking
+            } else {
+                storage.sessionThinking[rootID] = nil
+            }
+        }
     }
 
     func redeemPairing(_ link: OpenCodePairingLink) async throws -> RemoteServer {

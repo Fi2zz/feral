@@ -103,6 +103,16 @@ final class RemoteMonitorStore {
     private(set) var backgroundSessionIDs: Set<String> = []
     private var profileRevisionBySession: [String: Int] = [:]
     private(set) var inbox: [RemoteInboxItem] = []
+    private(set) var skillsBySession: [String: [KimiSkill]] = [:]
+    private(set) var kimiGates: KimiKit.KimiGates = KimiKit.KimiGates(
+        capabilities: nil, serverVersion: nil
+    )
+    private(set) var pendingBtwInitialText: String?
+    private(set) var pendingDraftText: String?
+    private(set) var shareMarkdownPayload: String?
+    private(set) var requestsModelPicker = false
+    private var confirmedInbox: [RemoteInboxItem] = []
+    private var queueMoveChain: Task<Void, Never>?
     private(set) var pendingPermissions: [RemotePermissionRequest] = []
     private(set) var pendingForms: [RemoteFormRequest] = []
     private(set) var pendingError: String?
@@ -118,6 +128,33 @@ final class RemoteMonitorStore {
     private var pendingSwarmToken: UUID?
 
     var swarmModeSupported: Bool { server.provider == .kimiCode }
+
+    var skills: [KimiSkill] {
+        selectedSessionID.flatMap { skillsBySession[$0] } ?? []
+    }
+    var kimiExperimentalTowerEnabled: Bool {
+        kimiGates.experimentalFlags["tower"] == true
+    }
+    var canUseQueueFrames: Bool { kimiGates.canUseQueueFrames }
+    var canUseContinue: Bool { kimiGates.canUseContinue }
+    var canUseSkills: Bool { kimiGates.canUseSkills }
+
+    func clearPendingDraftText() {
+        pendingDraftText = nil
+    }
+
+    func clearPendingBtwInitialText() {
+        pendingBtwInitialText = nil
+    }
+
+    func dismissModelPickerRequest() {
+        requestsModelPicker = false
+    }
+
+    func consumeShareMarkdownPayload() -> String? {
+        defer { shareMarkdownPayload = nil }
+        return shareMarkdownPayload
+    }
 
     func clearCommandNotice() {
         commandNotice = nil
@@ -443,6 +480,7 @@ final class RemoteMonitorStore {
             guard current == generation else { return }
             server = server.choosing(address)
             serverInfo = info
+            kimiGates = info.kimiGates
             persistServer(server)
 
             // 模型目录在连接时就拉好，会话页进来能直接显示模型名而不是原始 ref。
@@ -660,6 +698,7 @@ final class RemoteMonitorStore {
         pendingSwarmToken = nil
         messages = cache.loadMessages(sessionID: sessionID)?.map(\.message) ?? []
         inbox = cache.loadInbox(sessionID: sessionID) ?? []
+        confirmedInbox = inbox
         pendingPermissions = []
         pendingForms = []
         clearSubagentFamily()
@@ -947,6 +986,9 @@ final class RemoteMonitorStore {
               !inbox.contains(where: { $0.id == item.id })
         else { return }
         inbox.append(item)
+        if !confirmedInbox.contains(where: { $0.id == item.id }) {
+            confirmedInbox.append(item)
+        }
     }
 
     func setOutboxMessageStatus(_ id: String, status: RemoteMessageStatus) {
@@ -998,6 +1040,9 @@ final class RemoteMonitorStore {
             self.agents = agents
             mcpServers = mcp
             controlError = nil
+            if let kimi = api.kimiFeature {
+                kimiGates = await kimi.kimiGates(server: server)
+            }
         } catch {
             if let message = Self.visibleMessage(error) { controlError = message }
         }
@@ -1010,20 +1055,40 @@ final class RemoteMonitorStore {
     func switchModel(_ model: RemoteModelInfo, variant: String? = nil) async {
         guard let sessionID = selectedSessionID else { return }
         let normalized = variant == "default" ? nil : variant
+        var effectiveVariant = normalized
+        if server.provider == .kimiCode, effectiveVariant == nil {
+            let current = thinkingBySession[sessionID]
+                ?? sessions.first { $0.id == sessionID }?.modelVariant
+            if let current, !current.isEmpty, !model.variants.isEmpty,
+               !model.variants.contains(current),
+               let fallback = Self.nonBlank(model.defaultEffort) {
+                effectiveVariant = fallback
+            }
+        }
         do {
             try await api.switchModel(
-                server: server, sessionID: sessionID, model: model, variant: normalized
+                server: server, sessionID: sessionID, model: model, variant: effectiveVariant
             )
+            let alias = model.explicitID ?? model.id
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
-                sessions[index].model = model.id
-                sessions[index].modelVariant = normalized
+                sessions[index].model = alias
+                sessions[index].modelVariant = effectiveVariant
             }
-            defaults.set(model.id, forKey: "feral.remote.lastModel.\(server.id)")
-            defaults.set(normalized ?? "", forKey: "feral.remote.lastModelVariant.\(server.id)")
+            if server.provider == .kimiCode, let effectiveVariant {
+                thinkingBySession[sessionID] = effectiveVariant
+            }
+            defaults.set(alias, forKey: "feral.remote.lastModel.\(server.id)")
+            defaults.set(effectiveVariant ?? "", forKey: "feral.remote.lastModelVariant.\(server.id)")
             controlError = nil
         } catch {
             if let message = Self.visibleMessage(error) { controlError = message }
         }
+    }
+
+    private static func nonBlank(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func interceptSwarmCommand(
@@ -1107,18 +1172,48 @@ final class RemoteMonitorStore {
         }
     }
 
-    /// 加载 @ 提及用的文件列表；与文件浏览器的状态互不影响。
-    func loadMentionFiles(directory: String) async {
+    /// 加载 @ 提及用的文件列表；Kimi 走递归 `fs:search`（空 query / 失败回退顶层目录），
+    /// OpenCode 保持原顶层目录 + `.gitignore` 过滤。
+    func loadMentionFiles(directory: String, query: String = "") async {
+        if server.provider == .kimiCode {
+            let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                var entries = try await api.findFiles(
+                    server: server, directory: directory, query: cleanQuery, limit: 50
+                )
+                if entries.isEmpty, cleanQuery.isEmpty {
+                    entries = try await api.listDirectory(
+                        server: server, directory: directory, path: directory
+                    ).entries
+                }
+                entries = entries.filter { entry in
+                    let path = entry.path.hasPrefix(directory + "/")
+                        ? String(entry.path.dropFirst(directory.count + 1))
+                        : entry.path
+                    return !RemoteFileTree.isHidden(path: path)
+                }
+                mentionFiles = entries
+                controlError = nil
+                return
+            } catch {
+                if let listing = try? await api.listDirectory(
+                    server: server, directory: directory, path: directory
+                ) {
+                    mentionFiles = listing.entries
+                    controlError = nil
+                    return
+                }
+                if let message = Self.visibleMessage(error) { controlError = message }
+                return
+            }
+        }
         do {
             var entries = try await api.listDirectory(
                 server: server, directory: directory, path: directory
             ).entries
-            let gitignore = server.provider == .kimiCode
-                ? (directory as NSString).appendingPathComponent(".gitignore")
-                : ".gitignore"
             let rules: [RemoteGitignore.Rule]
             if let text = try? await api.readFile(
-                server: server, directory: directory, path: gitignore
+                server: server, directory: directory, path: ".gitignore"
             ) {
                 rules = RemoteGitignore.parse(text)
             } else {
@@ -1425,37 +1520,54 @@ final class RemoteMonitorStore {
     func send(
         _ text: String, images: [RemoteImage] = [],
         files: [RemoteFileReference] = [], delivery: RemoteDelivery? = nil,
-        onUserMessageAppended: ((String) -> Void)? = nil
+        onUserMessageAppended: ((String) -> Void)? = nil,
+        onDraftText: ((String) -> Void)? = nil,
+        onOpenedSession: ((RemoteSession) -> Void)? = nil
     ) async {
         guard let sessionID = selectedSessionID else { return }
         await sendDraft(RemoteSendDraft(
             sessionID: sessionID, text: text, images: images,
             files: files, delivery: delivery
-        ), onUserMessageAppended: onUserMessageAppended)
+        ), onUserMessageAppended: onUserMessageAppended,
+           onDraftText: onDraftText, onOpenedSession: onOpenedSession)
     }
 
     func send(
         to sessionID: String, text: String,
-        onUserMessageAppended: ((String) -> Void)? = nil
+        onUserMessageAppended: ((String) -> Void)? = nil,
+        onDraftText: ((String) -> Void)? = nil,
+        onOpenedSession: ((RemoteSession) -> Void)? = nil
     ) async {
         await sendDraft(
             RemoteSendDraft(sessionID: sessionID, text: text),
-            onUserMessageAppended: onUserMessageAppended
+            onUserMessageAppended: onUserMessageAppended,
+            onDraftText: onDraftText, onOpenedSession: onOpenedSession
         )
     }
 
     func sendDraft(
         _ draft: RemoteSendDraft,
         onUserMessageAppended: ((String) -> Void)? = nil,
-        replacingOutboxIDs: [String] = []
+        replacingOutboxIDs: [String] = [],
+        onDraftText: ((String) -> Void)? = nil,
+        onOpenedSession: ((RemoteSession) -> Void)? = nil
     ) async {
         let sessionID = draft.sessionID
-        let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !draft.images.isEmpty || !draft.files.isEmpty else { return }
         if await interceptSwarmCommand(
             trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
             onUserMessageAppended: onUserMessageAppended
         ) { return }
+        if await interceptSlashCommand(
+            trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
+            onDraftText: onDraftText, onOpenedSession: onOpenedSession
+        ) { return }
+        if server.provider == .kimiCode, !draft.files.isEmpty {
+            trimmed = RemoteFileReference.cleanedTextRemovingReferences(
+                trimmed, files: draft.files
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let messageID = "msg_" + UUID().uuidString
         lastTurnOutcomeBySession.removeValue(forKey: sessionID)
         messages.append(RemoteMessage(
@@ -1492,6 +1604,532 @@ final class RemoteMonitorStore {
         }
         if let message = outbox.first(where: { $0.id == messageID })?.lastError {
             reportOutboxError(message)
+        }
+    }
+
+    // MARK: - Kimi control / skills / slash / queue / completion
+
+    func switchThinkingEffort(_ effort: String) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        let value = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        let previous = thinkingBySession[sessionID]
+        do {
+            let result = try await kimi.updateProfile(
+                server: server, sessionID: sessionID, model: nil, thinking: value,
+                permissionMode: nil, planMode: nil, swarmMode: nil, towerMode: nil
+            )
+            let applied = Self.nonBlank(result.agent?.thinking) ?? value
+            thinkingBySession[sessionID] = applied
+            if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[index].modelVariant = applied
+            }
+            sendError = nil
+            commandNotice = "已切换思考程度为 \(KimiCommandRouter.thinkingTitle(applied))。"
+                + KimiCommandRouter.cacheInvalidationNotice
+        } catch {
+            if let previous {
+                thinkingBySession[sessionID] = previous
+            } else {
+                thinkingBySession.removeValue(forKey: sessionID)
+            }
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func switchPermissionMode(_ mode: String) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        let value = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard ["manual", "yolo", "auto"].contains(value) else { return }
+        let previous = permissionModeBySession[sessionID]
+        permissionModeBySession[sessionID] = value
+        do {
+            let result = try await kimi.updateProfile(
+                server: server, sessionID: sessionID, model: nil, thinking: nil,
+                permissionMode: value, planMode: nil, swarmMode: nil, towerMode: nil
+            )
+            let applied = Self.nonBlank(result.agent?.permissionMode) ?? value
+            permissionModeBySession[sessionID] = applied
+            sendError = nil
+            if applied != value {
+                commandNotice = KimiCommandRouter.permissionPolicyFallbackNotice
+            }
+        } catch {
+            if let previous {
+                permissionModeBySession[sessionID] = previous
+            } else {
+                permissionModeBySession.removeValue(forKey: sessionID)
+            }
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func setPlanMode(_ enabled: Bool) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        let previous = planModeBySession[sessionID]
+        planModeBySession[sessionID] = enabled
+        do {
+            let result = try await kimi.updateProfile(
+                server: server, sessionID: sessionID, model: nil, thinking: nil,
+                permissionMode: nil, planMode: enabled, swarmMode: nil, towerMode: nil
+            )
+            let applied = result.agent?.planMode ?? enabled
+            planModeBySession[sessionID] = applied
+            if let tower = result.agent?.towerMode {
+                towerModeBySession[sessionID] = tower
+            }
+            sendError = nil
+        } catch {
+            if let previous {
+                planModeBySession[sessionID] = previous
+            } else {
+                planModeBySession.removeValue(forKey: sessionID)
+            }
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func setTowerMode(_ enabled: Bool) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        guard kimiExperimentalTowerEnabled else {
+            sendError = "当前电脑未开启 Tower 实验功能。"
+            return
+        }
+        let previousTower = towerModeBySession[sessionID]
+        let previousPlan = planModeBySession[sessionID]
+        towerModeBySession[sessionID] = enabled
+        if enabled { planModeBySession[sessionID] = false }
+        do {
+            let result = try await kimi.updateProfile(
+                server: server, sessionID: sessionID, model: nil, thinking: nil,
+                permissionMode: nil, planMode: nil, swarmMode: nil, towerMode: enabled
+            )
+            towerModeBySession[sessionID] = result.agent?.towerMode ?? enabled
+            if let plan = result.agent?.planMode {
+                planModeBySession[sessionID] = plan
+            } else if enabled {
+                planModeBySession[sessionID] = false
+            }
+            sendError = nil
+        } catch {
+            if let previousTower {
+                towerModeBySession[sessionID] = previousTower
+            } else {
+                towerModeBySession.removeValue(forKey: sessionID)
+            }
+            if let previousPlan {
+                planModeBySession[sessionID] = previousPlan
+            } else {
+                planModeBySession.removeValue(forKey: sessionID)
+            }
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func loadSkills(sessionID: String? = nil) async {
+        guard let kimi = api.kimiFeature, let sid = sessionID ?? selectedSessionID else { return }
+        if skillsBySession[sid] != nil { return }
+        let workspaceID = sessions.first { $0.id == sid }?.projectID
+        do {
+            let loaded = try await kimi.listSkills(
+                server: server, sessionID: sid, workspaceID: workspaceID
+            )
+            skillsBySession[sid] = loaded.filter(\.isUserActivatableForWeb)
+        } catch {
+            // 技能列表失败不打扰会话主流程。
+        }
+    }
+
+    func activateSkill(sessionID: String, skill: KimiSkill, args: String) async throws -> String {
+        guard let kimi = api.kimiFeature else {
+            throw RemoteError("当前连接不支持技能。")
+        }
+        let outcome: KimiSkillActivationOutcome
+        switch KimiCommandRouter.skillInvocationPlan(skill: skill, args: args) {
+        case .activate(let target):
+            outcome = try await kimi.activateSkillResult(
+                server: server, sessionID: sessionID, skill: target,
+                args: nil, promptID: nil
+            )
+        case .prompt(let target, _, let text):
+            outcome = try await kimi.activateSkillResult(
+                server: server, sessionID: sessionID, skill: target,
+                args: text, promptID: nil
+            )
+        }
+        if outcome.held {
+            commandNotice = KimiCommandRouter.skillHeldNotice
+        }
+        return outcome.promptID
+    }
+
+    func compactContext(instruction: String? = nil) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        let cleanInstruction = Self.nonBlank(instruction)
+        do {
+            let result = try await kimi.compactSession(
+                server: server, sessionID: sessionID, instruction: cleanInstruction
+            )
+            if result.acceptedAs == "queue" {
+                pendingCompactionBySession[sessionID] = PendingCompactionState(
+                    promptID: Self.nonBlank(result.promptID), instruction: cleanInstruction
+                )
+            } else {
+                compactingBySession[sessionID] = true
+            }
+            sendError = nil
+            commandNotice = KimiCommandRouter.compactionNotice(acceptedAs: result.acceptedAs)
+        } catch {
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func cancelScheduledCompaction(promptID: String? = nil) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        guard let pid = Self.nonBlank(promptID)
+            ?? pendingCompactionBySession[sessionID]?.promptID
+        else { return }
+        do {
+            try await kimi.cancelScheduledCompaction(
+                server: server, sessionID: sessionID, promptID: pid
+            )
+            pendingCompactionBySession.removeValue(forKey: sessionID)
+            sendError = nil
+        } catch {
+            if KimiCommandRouter.errorCode(error) == 40402 {
+                pendingCompactionBySession.removeValue(forKey: sessionID)
+                sendError = nil
+            } else if let message = Self.visibleMessage(error) {
+                sendError = message
+            }
+        }
+    }
+
+    func continueCurrentSession() async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        guard kimiGates.canUseContinue else {
+            sendError = "当前电脑版本不支持继续对话。"
+            return
+        }
+        do {
+            try await kimi.continueSession(server: server, sessionID: sessionID)
+            lastTurnOutcomeBySession.removeValue(forKey: sessionID)
+            sendError = nil
+        } catch {
+            let code = KimiCommandRouter.errorCode(error)
+            if code == 40940 {
+                lastTurnOutcomeBySession.removeValue(forKey: sessionID)
+            }
+            if code == 40113 {
+                missingModelBySession[sessionID] =
+                    KimiCommandRouter.continueErrorNotice(forCode: code)
+                    ?? "模型未配置或不可用，请先切换模型"
+                requestsModelPicker = true
+            }
+            if let notice = KimiCommandRouter.continueErrorNotice(forCode: code) {
+                sendError = notice
+            } else if let message = Self.visibleMessage(error) {
+                sendError = message
+            }
+        }
+    }
+
+    func takeoverAndRetryOutbox(_ id: String) async {
+        guard let item = outbox.first(where: { $0.id == id }),
+              let kimi = api.kimiFeature
+        else { return }
+        do {
+            try await kimi.takeoverSession(server: server, sessionID: item.sessionID)
+            sendError = nil
+            await retryOutbox(id)
+        } catch {
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    func steerQueuedPrompts(_ promptIDs: [String]) async {
+        guard let sessionID = selectedSessionID, let kimi = api.kimiFeature else { return }
+        let ids = promptIDs.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !ids.isEmpty else { return }
+        do {
+            try await kimi.steerQueuedPrompts(
+                server: server, sessionID: sessionID, promptIDs: ids
+            )
+            await refreshInbox(sessionID, generation: generation)
+            sendError = nil
+        } catch {
+            if KimiCommandRouter.errorCode(error) == 40402 {
+                await refreshInbox(sessionID, generation: generation)
+                sendError = nil
+            } else if let message = Self.visibleMessage(error) {
+                sendError = message
+            }
+        }
+    }
+
+    @discardableResult
+    func abortQueueItem(_ inputID: String) async -> Bool {
+        guard let item = inbox.first(where: { $0.id == inputID }) else { return false }
+        let sessionID = item.sessionID.isEmpty ? (selectedSessionID ?? "") : item.sessionID
+        guard !sessionID.isEmpty, let kimi = api.kimiFeature else { return false }
+        do {
+            try await kimi.abortQueueItem(
+                server: server, sessionID: sessionID, promptID: inputID
+            )
+            removeInboxItem(inputID, sessionID: sessionID)
+            sendError = nil
+            return true
+        } catch {
+            if KimiCommandRouter.errorCode(error) == 40402 {
+                removeInboxItem(inputID, sessionID: sessionID)
+                await refreshInbox(sessionID, generation: generation)
+                sendError = nil
+                return true
+            }
+            if let message = Self.visibleMessage(error) { sendError = message }
+            return false
+        }
+    }
+
+    /// 队列编辑：先撤回排队项，成功后返回原文供 `typeBelow` 追加到草稿。
+    func takeBackQueuedItem(_ inputID: String) async -> String? {
+        guard let item = inbox.first(where: { $0.id == inputID }) else { return nil }
+        let text = item.text
+        return await abortQueueItem(inputID) ? text : nil
+    }
+
+    @discardableResult
+    func moveInboxItem(_ inputID: String, direction: QueueMoveDirection) async -> Bool {
+        guard let kimi = api.kimiFeature, let sessionID = selectedSessionID else { return false }
+        guard let plan = QueueOrderPlanner.plan(
+            itemIDs: inbox.map(\.id), moving: inputID, direction: direction
+        ) else { return false }
+        let generationAtStart = generation
+        inbox = QueueOrderPlanner.reordered(items: inbox, ids: plan.orderedIDs)
+        cache.saveInbox(inbox, sessionID: sessionID)
+        let previous = queueMoveChain
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            do {
+                try await kimi.moveQueueItem(
+                    server: self.server, sessionID: sessionID,
+                    promptID: inputID, beforePromptID: plan.beforePromptID
+                )
+                guard self.selectedSessionID == sessionID,
+                      self.generation == generationAtStart
+                else { return }
+                self.sendError = nil
+                self.confirmedInbox = QueueOrderPlanner.reordered(
+                    items: self.confirmedInbox, ids: plan.orderedIDs
+                )
+            } catch {
+                guard self.selectedSessionID == sessionID else { return }
+                self.inbox = self.confirmedInbox
+                self.cache.saveInbox(self.inbox, sessionID: sessionID)
+                if KimiCommandRouter.errorCode(error) == 40402 {
+                    await self.refreshInbox(sessionID, generation: self.generation)
+                    self.sendError = nil
+                } else {
+                    if let message = Self.visibleMessage(error) { self.sendError = message }
+                    await self.refreshInbox(sessionID, generation: self.generation)
+                }
+            }
+        }
+        queueMoveChain = task
+        await task.value
+        return inbox.map(\.id) == plan.orderedIDs && sendError == nil
+    }
+
+    private func interceptSlashCommand(
+        _ text: String,
+        draft: RemoteSendDraft,
+        replacingIDs: [String],
+        onDraftText: ((String) -> Void)?,
+        onOpenedSession: ((RemoteSession) -> Void)?
+    ) async -> Bool {
+        guard server.provider == .kimiCode,
+              draft.sessionID == selectedSessionID,
+              replacingIDs.isEmpty,
+              draft.images.isEmpty, draft.files.isEmpty,
+              let parsed = KimiCommandRouter.parseSlashInput(text, skills: skills)
+        else { return false }
+        _ = await performSlashAction(
+            parsed.action, sessionID: draft.sessionID,
+            onDraftText: onDraftText, onOpenedSession: onOpenedSession
+        )
+        return true
+    }
+
+    @discardableResult
+    func performSlashAction(
+        _ action: KimiSlashAction,
+        sessionID: String? = nil,
+        onDraftText: ((String) -> Void)? = nil,
+        onOpenedSession: ((RemoteSession) -> Void)? = nil,
+        onBtw: ((String) -> Void)? = nil
+    ) async -> Bool {
+        guard let targetID = sessionID ?? selectedSessionID else { return false }
+        switch action {
+        case .newSession:
+            let directory = sessions.first { $0.id == targetID }?.directory
+                ?? selectedSession?.directory ?? ""
+            if let created = await createSession(directory: directory) {
+                if let onOpenedSession {
+                    onOpenedSession(created)
+                } else {
+                    await select(created.id)
+                }
+            }
+        case .togglePlan(let value):
+            let target = value ?? !(planModeBySession[targetID] ?? false)
+            await setPlanMode(target)
+        case .swarm(let value):
+            let target = value ?? !swarmModeEnabled
+            await applySwarmAndNotify(target)
+        case .tower(let value):
+            let target = value ?? !(towerModeBySession[targetID] ?? false)
+            await setTowerMode(target)
+        case .goalControl(let control):
+            guard let kimi = api.kimiFeature else { return true }
+            do {
+                try await kimi.controlGoal(
+                    server: server, sessionID: targetID, action: control
+                )
+                sendError = nil
+                commandNotice = "已更新目标状态"
+            } catch {
+                if let code = KimiCommandRouter.goalErrorMessage(forCode: KimiCommandRouter.errorCode(error)) {
+                    sendError = code
+                } else if let message = Self.visibleMessage(error) {
+                    sendError = message
+                }
+            }
+        case .goalCreate(let objective):
+            guard let kimi = api.kimiFeature else { return true }
+            let clean = objective.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else {
+                sendError = "目标描述不能为空。"
+                return true
+            }
+            do {
+                try await kimi.createGoal(
+                    server: server, sessionID: targetID,
+                    objective: clean, initialPromptText: nil
+                )
+                sendError = nil
+                commandNotice = "已创建目标"
+            } catch {
+                if let mapped = KimiCommandRouter.goalErrorMessage(
+                    forCode: KimiCommandRouter.errorCode(error)
+                ) {
+                    sendError = mapped
+                } else if let message = Self.visibleMessage(error) {
+                    sendError = message
+                }
+            }
+        case .btw(let question):
+            pendingBtwInitialText = question
+            if let onBtw {
+                onBtw(question)
+            } else {
+                commandNotice = "旁路速问即将支持"
+            }
+        case .compact(let instruction):
+            await compactContext(instruction: instruction)
+        case .undoLatest:
+            await performUndo(sessionID: targetID, onDraftText: onDraftText)
+        case .fork:
+            guard let kimi = api.kimiFeature else { return true }
+            do {
+                let forked = try await kimi.forkSessionAtTurn(
+                    server: server, sessionID: targetID, title: nil, turnIndex: nil
+                )
+                upsertSession(forked)
+                sendError = nil
+                if let onOpenedSession {
+                    onOpenedSession(forked)
+                } else {
+                    commandNotice = "已分叉新会话"
+                    await select(forked.id)
+                }
+            } catch {
+                if let message = Self.visibleMessage(error) { sendError = message }
+            }
+        case .reload:
+            guard let kimi = api.kimiFeature else { return true }
+            do {
+                let reloaded = try await kimi.reloadSession(
+                    server: server, sessionID: targetID
+                )
+                upsertSession(reloaded)
+                sendError = nil
+                if targetID == selectedSessionID {
+                    await loadDetail(targetID, generation: generation)
+                }
+            } catch {
+                if KimiCommandRouter.errorCode(error) == 40901 {
+                    sendError = "会话忙碌时无法重新加载"
+                } else if let message = Self.visibleMessage(error) {
+                    sendError = message
+                }
+            }
+        case .shareMarkdown:
+            let target = sessions.first { $0.id == targetID } ?? selectedSession
+            if let target {
+                shareMarkdownPayload = await shareMarkdown(for: target)
+                commandNotice = "已生成 Markdown 分享"
+            }
+        case .activateSkill(let skill, let args):
+            do {
+                _ = try await activateSkill(
+                    sessionID: targetID, skill: skill, args: args
+                )
+                sendError = nil
+            } catch {
+                if let message = Self.visibleMessage(error) { sendError = message }
+            }
+        }
+        return true
+    }
+
+    private func performUndo(
+        sessionID: String, onDraftText: ((String) -> Void)?
+    ) async {
+        guard let kimi = api.kimiFeature else { return }
+        guard let candidate = messages.last(where: { message in
+            guard message.role == .user else { return false }
+            return Self.nonBlank(message.sourceTurnID) != nil || message.canUndo
+        }) else {
+            sendError = "没有可撤销的消息"
+            return
+        }
+        let turnID = Self.nonBlank(candidate.sourceTurnID) ?? candidate.id
+        do {
+            let removed = try await kimi.undoTurn(
+                server: server, sessionID: sessionID, turnID: turnID
+            )
+            let removedSet = Set(removed)
+            if sessionID == selectedSessionID {
+                messages.removeAll { message in
+                    if let source = message.sourceTurnID, removedSet.contains(source) {
+                        return true
+                    }
+                    return message.id == candidate.id
+                }
+                cache.saveMessages(messages, sessionID: sessionID)
+            }
+            if let onDraftText {
+                onDraftText(candidate.text)
+            } else {
+                pendingDraftText = RemoteOutboxEditMerge.textBelow(
+                    existing: pendingDraftText ?? "", restored: candidate.text
+                )
+            }
+            sendError = nil
+            commandNotice = "已撤销，原文已放回输入框"
+        } catch {
+            sendError = KimiCommandRouter.undoErrorMessage(for: error)
         }
     }
 
@@ -1577,6 +2215,7 @@ final class RemoteMonitorStore {
 
     func removeInboxItem(_ inputID: String, sessionID: String) {
         inbox.removeAll { $0.id == inputID }
+        confirmedInbox.removeAll { $0.id == inputID }
         if var cached = cache.loadInbox(sessionID: sessionID) {
             cached.removeAll { $0.id == inputID }
             cache.saveInbox(cached, sessionID: sessionID)
@@ -2290,6 +2929,7 @@ final class RemoteMonitorStore {
             guard sessionID == selectedSessionID else { return }
             let visible = server.provider == .kimiCode ? items.filter { $0.delivery == .queue } : items
             inbox = visible
+            confirmedInbox = visible
             cache.saveInbox(visible, sessionID: sessionID)
         case let .todoUpdated(sessionID, agentID, items):
             if agentID.isEmpty || KimiSubagentKey.mainAgentID(agentID) {
@@ -2631,6 +3271,14 @@ final class RemoteMonitorStore {
         endedAgentIDs = []
         profileRevisionBySession = [:]
         recentlyResolvedRequestIDs = [:]
+        skillsBySession = [:]
+        queueMoveChain?.cancel()
+        queueMoveChain = nil
+        confirmedInbox = []
+        pendingBtwInitialText = nil
+        pendingDraftText = nil
+        shareMarkdownPayload = nil
+        requestsModelPicker = false
         invalidatePendingRefreshState()
         pendingRefreshInFlight = false
         pendingRefreshRunID = nil
@@ -2656,6 +3304,7 @@ final class RemoteMonitorStore {
         retryBySession.removeValue(forKey: id)
         lastTurnOutcomeBySession.removeValue(forKey: id)
         profileRevisionBySession.removeValue(forKey: id)
+        skillsBySession.removeValue(forKey: id)
         endedAgentIDs.remove(id)
     }
 
@@ -2875,6 +3524,7 @@ final class RemoteMonitorStore {
         else { return }
         let visible = loaded.filter { server.provider != .kimiCode || $0.delivery == .queue }
         inbox = visible
+        confirmedInbox = visible
         cache.saveInbox(visible, sessionID: sessionID)
     }
 

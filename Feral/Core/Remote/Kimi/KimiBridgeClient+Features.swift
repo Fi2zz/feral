@@ -51,6 +51,17 @@ extension KimiBridgeClient {
         server: RemoteServer, sessionID: String, model: String?, thinking: String?,
         permissionMode: String?, planMode: Bool?, swarmMode: Bool?
     ) async throws -> KimiProfileUpdateResult {
+        try await updateProfile(
+            server: server, sessionID: sessionID, model: model, thinking: thinking,
+            permissionMode: permissionMode, planMode: planMode, swarmMode: swarmMode,
+            towerMode: nil
+        )
+    }
+
+    func updateProfile(
+        server: RemoteServer, sessionID: String, model: String?, thinking: String?,
+        permissionMode: String?, planMode: Bool?, swarmMode: Bool?, towerMode: Bool?
+    ) async throws -> KimiProfileUpdateResult {
         var config: [String: Any] = [:]
         if let model = KimiScope.nonBlank(model) { config["model"] = model }
         if let thinking = await normalizedThinkingValue(
@@ -61,7 +72,13 @@ extension KimiBridgeClient {
         if let permissionMode = KimiScope.nonBlank(permissionMode) { config["permission_mode"] = permissionMode }
         if let planMode { config["plan_mode"] = planMode }
         if let swarmMode { config["swarm_mode"] = swarmMode }
+        if let towerMode { config["tower_mode"] = towerMode }
+        // Plan / Swarm / Tower 互斥：开启任一方时显式关闭其它（不覆盖调用方显式传入值）。
         if swarmMode == true || planMode == true { config["tower_mode"] = false }
+        if towerMode == true {
+            if planMode == nil { config["plan_mode"] = false }
+            if swarmMode == nil { config["swarm_mode"] = false }
+        }
         return try await rest.updateProfile(
             sessionID: KimiScope.root(sessionID),
             agentConfig: config.isEmpty ? nil : config
@@ -197,6 +214,46 @@ extension KimiBridgeClient {
             promptID: promptID
         )
         return result.promptID.isEmpty ? (promptID ?? "") : result.promptID
+    }
+
+    func activateSkillResult(
+        server: RemoteServer, sessionID: String, skill: KimiSkill, args: String?, promptID: String?
+    ) async throws -> KimiSkillActivationOutcome {
+        await ensureMetaLoaded()
+        let trimmedArgs = args?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rootID = KimiScope.root(sessionID)
+        let path = skill.path.isEmpty ? nil : skill.path
+        if trimmedArgs.isEmpty {
+            let result = try await rest.activateSkill(
+                sessionID: rootID, name: skill.name, path: path,
+                args: nil, promptID: promptID
+            )
+            let resolved = result.promptID.isEmpty ? (promptID ?? "") : result.promptID
+            return KimiSkillActivationOutcome(promptID: resolved, held: result.held == true)
+        }
+        let ref = KimiSkillRef(name: skill.name, path: path, args: trimmedArgs)
+        let receipt = try await promptWithSkills(
+            server: server, sessionID: rootID, text: trimmedArgs,
+            skills: [ref], delivery: nil
+        )
+        return KimiSkillActivationOutcome(promptID: receipt.promptID, held: false)
+    }
+
+    func promptWithSkills(
+        server: RemoteServer, sessionID: String, text: String,
+        skills: [KimiSkillRef], delivery: RemoteDelivery?
+    ) async throws -> RemotePromptReceipt {
+        await ensureMetaLoaded()
+        let rootID = KimiScope.root(sessionID)
+        let promptID = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let receipt = try await rest.prompt(KimiPromptSubmission(
+            sessionID: rootID,
+            promptID: promptID,
+            text: text,
+            skills: skills,
+            delivery: delivery?.rawValue
+        ))
+        return Self.remoteReceipt(receipt, fallbackID: promptID)
     }
 
     func sessionTools(server: RemoteServer, sessionID: String) async throws -> [KimiAgentToolInfo] {

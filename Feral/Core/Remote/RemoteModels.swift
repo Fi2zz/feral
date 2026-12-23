@@ -301,6 +301,30 @@ nonisolated struct RemoteFileReference: Codable, Equatable, Identifiable, Sendab
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Kimi 会把附件路径放进 `type: "file"` 内容块；正文里重复的 `@<path>`/`@<name>`
+    /// 只在转成附件引用时清一次，避免模型看到两份一样的文件提示。
+    static func cleanedTextRemovingReferences(
+        _ text: String, files: [RemoteFileReference]
+    ) -> String {
+        guard !files.isEmpty else { return text }
+        var result = text
+        for file in files {
+            var tokens: [String] = []
+            if !file.path.isEmpty { tokens.append("@\(file.path)") }
+            if !file.name.isEmpty { tokens.append("@\(file.name)") }
+            for token in tokens {
+                result = result.replacingOccurrences(of: token, with: "")
+            }
+        }
+        return result
+            .components(separatedBy: "\n")
+            .map { line in
+                line.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
 }
 
 nonisolated struct RemoteSession: Hashable, Identifiable, Sendable, Codable {
@@ -388,6 +412,8 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
     /// 空数组表示该模型不支持调节。
     var variants: [String] = []
     var explicitID: String? = nil
+    /// Kimi 目录的 `default_effort`（切模型时若当前思考档不被新模型支持则兜底带它）。
+    var defaultEffort: String? = nil
 
     var id: String { explicitID ?? "\(providerID)/\(modelID)" }
 
@@ -399,6 +425,7 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case providerID, modelID, name, catalogID, contextLimit, variants, explicitID
+        case defaultEffort
     }
 
     init(
@@ -408,7 +435,8 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
         catalogID: String? = nil,
         contextLimit: Int? = nil,
         variants: [String] = [],
-        explicitID: String? = nil
+        explicitID: String? = nil,
+        defaultEffort: String? = nil
     ) {
         self.providerID = providerID
         self.modelID = modelID
@@ -417,9 +445,10 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
         self.contextLimit = contextLimit
         self.variants = variants
         self.explicitID = explicitID
+        self.defaultEffort = defaultEffort
     }
 
-    /// 旧缓存没有 variants 字段，按空数组读，避免整份目录解码失败。
+    /// 旧缓存没有 variants/defaultEffort 字段，按空/ nil 读，避免整份目录解码失败。
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         providerID = try container.decode(String.self, forKey: .providerID)
@@ -429,6 +458,7 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
         contextLimit = try container.decodeIfPresent(Int.self, forKey: .contextLimit)
         variants = try container.decodeIfPresent([String].self, forKey: .variants) ?? []
         explicitID = try container.decodeIfPresent(String.self, forKey: .explicitID)
+        defaultEffort = try container.decodeIfPresent(String.self, forKey: .defaultEffort)
     }
 }
 

@@ -1,3 +1,4 @@
+import KimiKit
 import QuickLook
 import SwiftUI
 import UIKit
@@ -40,6 +41,20 @@ struct RemoteSessionView: View {
     /// 手动重连时先占住菊花：连接可能瞬时成功/失败，否则 loading 一帧都看不到。
     @State private var isRetrying = false
     @State private var isShowingModelPicker = false
+    @State private var isShowingThinkingSheet = false
+    @State private var isShowingPermissionSheet = false
+    @State private var pendingAutoPermissionConfirm = false
+    @State private var showingAutoPermissionConfirm = false
+    @State private var isShowingCommandsSheet = false
+    @State private var isShowingCompactSheet = false
+    @State private var compactInstruction = ""
+    @State private var selectedSkill: KimiSkill?
+    @State private var pendingQueueEditID: String?
+    @State private var pendingTakeoverOutboxID: String?
+    @State private var mentionSearchTask: Task<Void, Never>?
+    @State private var isContinuing = false
+    @State private var shareMarkdownText: String?
+    @AppStorage("feral.remote.runningSendMode") private var runningSendMode = "steer"
     @State private var openedSubagent: RemoteSubagentTarget?
     @StateObject private var voice = VoiceInputController()
     @State private var boundVoiceKey: VoiceSessionKey?
@@ -102,7 +117,12 @@ struct RemoteSessionView: View {
                         },
                         onOpenAllFiles: {
                             isBrowsingProjectFiles = true
-                        }
+                        },
+                        continueHint: showsContinueBar
+                            ? KimiCommandRouter.continueHint(for: store.currentTurnOutcome)
+                            : nil,
+                        isContinuing: isContinuing,
+                        onContinue: showsContinueBar ? { continueCurrentSession() } : nil
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -116,7 +136,10 @@ struct RemoteSessionView: View {
             ) {
                 bottomBanners
             } composer: {
-                composer
+                VStack(alignment: .leading, spacing: 6) {
+                    kimiComposerHeader
+                    composer
+                }
             }
             .padding(.top, 6)
             .padding(.bottom, 8)
@@ -197,6 +220,123 @@ struct RemoteSessionView: View {
                 }
             }
         }
+        .sheet(isPresented: $isShowingThinkingSheet) {
+            KimiThinkingSheet(
+                options: currentModelInfo?.variants ?? [],
+                selected: currentThinkingValue,
+                onSelect: { option in
+                    _Concurrency.Task { await store.switchThinkingEffort(option) }
+                }
+            )
+        }
+        .sheet(isPresented: $isShowingPermissionSheet, onDismiss: {
+            if pendingAutoPermissionConfirm {
+                pendingAutoPermissionConfirm = false
+                showingAutoPermissionConfirm = true
+            }
+        }) {
+            KimiPermissionSheet(current: store.currentPermissionMode) { mode in
+                if mode == "auto" {
+                    pendingAutoPermissionConfirm = true
+                    isShowingPermissionSheet = false
+                } else {
+                    _Concurrency.Task { await store.switchPermissionMode(mode) }
+                    isShowingPermissionSheet = false
+                }
+            }
+        }
+        .confirmationDialog(
+            "切换到完全自动模式？",
+            isPresented: $showingAutoPermissionConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("仍要切换", role: .destructive) {
+                _Concurrency.Task { await store.switchPermissionMode("auto") }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(KimiPermissionModeOption.autoStrongConfirmationMessage)
+        }
+        .sheet(isPresented: $isShowingCommandsSheet) {
+            KimiCommandsSheet(
+                sections: KimiCommandRouter.menuSections(
+                    skills: store.skills,
+                    experimentalTower: store.kimiExperimentalTowerEnabled
+                ),
+                onSelectBuiltin: { item in
+                    isShowingCommandsSheet = false
+                    if item.acceptsInput {
+                        draft = item.title + " "
+                    } else if let action = item.action {
+                        _Concurrency.Task {
+                            await store.performSlashAction(
+                                action, sessionID: session.id,
+                                onDraftText: { appendDraftBelow($0) },
+                                onOpenedSession: { created in onSessionCreated(created) }
+                            )
+                        }
+                    }
+                },
+                onSelectSkill: { skill in
+                    selectedSkill = skill
+                    isShowingCommandsSheet = false
+                }
+            )
+        }
+        .sheet(isPresented: $isShowingCompactSheet) {
+            KimiCompactSheet(instruction: $compactInstruction) {
+                let instruction = compactInstruction
+                compactInstruction = ""
+                isShowingCompactSheet = false
+                _Concurrency.Task { await store.compactContext(instruction: instruction) }
+            }
+        }
+        .confirmationDialog(
+            "编辑排队消息",
+            isPresented: Binding(
+                get: { pendingQueueEditID != nil },
+                set: { if !$0 { pendingQueueEditID = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingQueueEditID
+        ) { id in
+            Button("撤回并编辑") {
+                pendingQueueEditID = nil
+                _Concurrency.Task {
+                    if let text = await store.takeBackQueuedItem(id) {
+                        appendDraftBelow(text)
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { pendingQueueEditID = nil }
+        } message: { _ in
+            Text("撤回这条排队消息并放回输入框编辑？")
+        }
+        .alert(
+            "接管并重发",
+            isPresented: Binding(
+                get: { pendingTakeoverOutboxID != nil },
+                set: { if !$0 { pendingTakeoverOutboxID = nil } }
+            )
+        ) {
+            Button("接管并重发", role: .destructive) {
+                if let id = pendingTakeoverOutboxID {
+                    pendingTakeoverOutboxID = nil
+                    _Concurrency.Task { await store.takeoverAndRetryOutbox(id) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingTakeoverOutboxID = nil }
+        } message: {
+            Text("会话仍被占用。如果另一个 Kimi Code 进程仍在运行，接管可能会导致会话记录错乱。确定要接管吗？")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { shareMarkdownText != nil },
+                set: { if !$0 { shareMarkdownText = nil } }
+            )
+        ) {
+            RemoteShareSheet(items: [shareMarkdownText ?? ""])
+        }
         .fileImporter(
             isPresented: $isImportingRemoteFiles,
             allowedContentTypes: [.item],
@@ -218,9 +358,13 @@ struct RemoteSessionView: View {
             await store.select(session.id)
             await store.loadControlCatalog()
             await store.loadMentionFiles(directory: session.directory)
+            if store.supportsKimiInteractions {
+                await store.loadSkills(sessionID: session.id)
+            }
         }
         .onDisappear {
             store.setDetailVisible(false)
+            mentionSearchTask?.cancel()
             voice.cancel()
             speaker.stop()
             ScreenAwakeController.shared.release(voiceAwakeToken)
@@ -247,6 +391,33 @@ struct RemoteSessionView: View {
             guard let notice else { return }
             showToast(notice)
             store.clearCommandNotice()
+        }
+        .onChange(of: store.pendingDraftText) { _, text in
+            guard let text, store.selectedSessionID == session.id else { return }
+            appendDraftBelow(text)
+            store.clearPendingDraftText()
+        }
+        .onChange(of: store.requestsModelPicker) { _, requested in
+            guard requested else { return }
+            isShowingModelPicker = true
+            store.dismissModelPickerRequest()
+        }
+        .onChange(of: store.shareMarkdownPayload) { _, payload in
+            guard let payload else { return }
+            shareMarkdownText = payload
+            _ = store.consumeShareMarkdownPayload()
+        }
+        .onChange(of: draft) { _, text in
+            guard store.supportsKimiInteractions,
+                  let query = KimiMentionQuery.activeQuery(in: text)
+            else { return }
+            mentionSearchTask?.cancel()
+            let directory = session.directory
+            mentionSearchTask = Task {
+                try? await Task.sleep(for: .milliseconds(70))
+                guard !Task.isCancelled else { return }
+                await store.loadMentionFiles(directory: directory, query: query)
+            }
         }
         .onChange(of: session.id) { _, _ in
             resetForSessionChange()
@@ -276,6 +447,25 @@ struct RemoteSessionView: View {
 
     private var isSessionWorking: Bool {
         store.selectedSessionID == session.id && store.isSelectedSessionWorking
+    }
+
+    private var showsContinueBar: Bool {
+        store.selectedSessionID == session.id
+            && store.canContinueCurrentSession
+            && !store.isSelectedSessionWorking
+    }
+
+    private func continueCurrentSession() {
+        guard !isContinuing else { return }
+        isContinuing = true
+        _Concurrency.Task {
+            await store.continueCurrentSession()
+            isContinuing = false
+        }
+    }
+
+    private func appendDraftBelow(_ text: String) {
+        draft = RemoteOutboxEditMerge.textBelow(existing: draft, restored: text)
     }
 
     /// 首屏加载消息时显示 loading；.task 还没执行 select 前也算加载中，
@@ -431,6 +621,22 @@ struct RemoteSessionView: View {
         store.models.first { $0.matches(currentModelRef) }
     }
 
+    /// 当前思考档：优先 store 的实时值，回退模型默认档/首个可用档。
+    private var currentThinkingValue: String? {
+        guard let model = currentModelInfo else {
+            return store.currentThinkingEffort ?? currentModelVariant
+        }
+        if let stored = store.currentThinkingEffort ?? currentModelVariant,
+           model.variants.contains(stored) {
+            return stored
+        }
+        if let fallback = model.defaultEffort, !fallback.isEmpty,
+           model.variants.isEmpty || model.variants.contains(fallback) {
+            return fallback
+        }
+        return model.variants.first
+    }
+
     private var currentModelTitle: String {
         if let model = currentModelInfo {
             return model.name
@@ -454,22 +660,37 @@ struct RemoteSessionView: View {
         .accessibilityIdentifier("remote.model")
     }
 
+    @ViewBuilder
     private var modelPickerPanel: some View {
-        ModelPickerPanel(
-            models: store.models.map(\.pickerOption),
-            selectedModelID: currentModelInfo?.id,
-            selectedEffortID: currentModelInfo == nil ? nil : currentModelVariant,
-            emptyMessage: "没有读到可选模型。",
-            swarmEnabled: store.swarmModeSupported ? Binding(
-                get: { store.swarmModeEnabled },
-                set: { enabled in _Concurrency.Task { await store.setSwarmMode(enabled) } }
-            ) : nil,
-            onSelectModel: { option in
-                guard let model = store.models.first(where: { $0.id == option.id }) else { return }
-                selectModel(model)
-            },
-            onSelectEffort: selectVariant
-        )
+        Group {
+            if store.supportsKimiInteractions {
+                KimiModelPickerPanel(
+                    models: store.models,
+                    selectedModelID: currentModelInfo?.id,
+                    selectedThinking: currentThinkingValue,
+                    onSelectModel: { model in selectModel(model) },
+                    onSelectThinking: { option in
+                        _Concurrency.Task { await store.switchThinkingEffort(option) }
+                    }
+                )
+            } else {
+                ModelPickerPanel(
+                    models: store.models.map(\.pickerOption),
+                    selectedModelID: currentModelInfo?.id,
+                    selectedEffortID: currentModelInfo == nil ? nil : currentModelVariant,
+                    emptyMessage: "没有读到可选模型。",
+                    swarmEnabled: store.swarmModeSupported ? Binding(
+                        get: { store.swarmModeEnabled },
+                        set: { enabled in _Concurrency.Task { await store.setSwarmMode(enabled) } }
+                    ) : nil,
+                    onSelectModel: { option in
+                        guard let model = store.models.first(where: { $0.id == option.id }) else { return }
+                        selectModel(model)
+                    },
+                    onSelectEffort: selectVariant
+                )
+            }
+        }
         .task {
             if store.models.isEmpty, store.phase == .connected {
                 await store.loadControlCatalog()
@@ -482,9 +703,16 @@ struct RemoteSessionView: View {
             blockModelSwitch()
             return
         }
-        // 新模型也支持当前档位时沿用，和 OpenCode 的模型切换一致。
-        let variant = currentModelVariant.flatMap {
-            model.variants.contains($0) ? $0 : nil
+        // 新模型支持当前档位时沿用；否则 Kimi 带上新模型默认档，避免旧 effort 不被支持。
+        let currentThinking = store.currentThinkingEffort ?? currentModelVariant
+        let variant: String?
+        if let currentThinking, model.variants.contains(currentThinking) {
+            variant = currentThinking
+        } else if let fallback = model.defaultEffort, !fallback.isEmpty,
+                  model.variants.isEmpty || model.variants.contains(fallback) {
+            variant = fallback
+        } else {
+            variant = nil
         }
         _Concurrency.Task { await store.switchModel(model, variant: variant) }
     }
@@ -515,10 +743,10 @@ struct RemoteSessionView: View {
         case let .send(value):
             draft = ""
             _Concurrency.Task {
-                await store.send(to: session.id, text: value) { messageID in
+                await store.send(to: session.id, text: value, onUserMessageAppended: { messageID in
                     scroll.userDidSend()
                     scroll.pinToTop(messageID)
-                }
+                })
             }
         case let .keepDraft(value): draft = value
         case .discardAndNotify:
@@ -552,6 +780,20 @@ struct RemoteSessionView: View {
         quickLookURL = nil
         previewTemp.cleanup()
         isShowingModelPicker = false
+        isShowingThinkingSheet = false
+        isShowingPermissionSheet = false
+        pendingAutoPermissionConfirm = false
+        showingAutoPermissionConfirm = false
+        isShowingCommandsSheet = false
+        isShowingCompactSheet = false
+        compactInstruction = ""
+        selectedSkill = nil
+        pendingQueueEditID = nil
+        pendingTakeoverOutboxID = nil
+        mentionSearchTask?.cancel()
+        mentionSearchTask = nil
+        isContinuing = false
+        shareMarkdownText = nil
         isShowingNewSession = false
         showingProjectMenu = false
         openedSubagent = nil
@@ -649,6 +891,29 @@ struct RemoteSessionView: View {
                     .accessibilityIdentifier("remote.swarmMenuToggle")
                 }
             }
+            if store.supportsKimiInteractions {
+                Section("上下文与技能") {
+                    Button {
+                        isShowingCompactSheet = true
+                    } label: {
+                        Label("压缩上下文", systemImage: "rectangle.compress.vertical")
+                    }
+                    .accessibilityIdentifier("remote.compactMenu")
+                    Button {
+                        isShowingCommandsSheet = true
+                    } label: {
+                        Label("命令与技能", systemImage: "terminal")
+                    }
+                    if store.kimiExperimentalTowerEnabled {
+                        Toggle(isOn: Binding(
+                            get: { store.currentTowerMode == true },
+                            set: { enabled in _Concurrency.Task { await store.setTowerMode(enabled) } }
+                        )) {
+                            Label("Tower 模式", systemImage: "square.stack.3d.down.right")
+                        }
+                    }
+                }
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 18, weight: .medium))
@@ -741,9 +1006,23 @@ struct RemoteSessionView: View {
         }
 
         if !store.inbox.isEmpty {
-            RemoteInboxRows(items: store.inbox) { id in
-                _Concurrency.Task { await store.cancelInbox(id) }
-            }
+            RemoteInboxRows(
+                items: store.inbox,
+                showsKimiChrome: store.supportsKimiInteractions,
+                supportsQueueActions: store.supportsKimiInteractions && store.canUseQueueFrames,
+                onSteer: { id in
+                    _Concurrency.Task { await store.steerQueuedPrompts([id]) }
+                },
+                onEdit: { id in
+                    pendingQueueEditID = id
+                },
+                onMove: { id, direction in
+                    _Concurrency.Task { _ = await store.moveInboxItem(id, direction: direction) }
+                },
+                onCancel: { id in
+                    _Concurrency.Task { await store.cancelInbox(id) }
+                }
+            )
             .padding(.horizontal, 12)
         }
 
@@ -762,6 +1041,8 @@ struct RemoteSessionView: View {
                     restoredOutboxImages.append(image)
                 }
                 editingOutboxIDs.insert(item.id)
+            } onTakeover: { id in
+                pendingTakeoverOutboxID = id
             }
             .padding(.horizontal, 12)
         }
@@ -800,6 +1081,175 @@ struct RemoteSessionView: View {
         }
     }
 
+    @ViewBuilder
+    private var kimiComposerHeader: some View {
+        if store.supportsKimiInteractions, store.selectedSessionID == session.id {
+            VStack(alignment: .leading, spacing: 6) {
+                if let skill = selectedSkill {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars")
+                        Text("Skill · \(skill.name)")
+                            .font(.caption.weight(.semibold))
+                        if !skill.source.isEmpty {
+                            Text(skill.source)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 6)
+                        Button {
+                            selectedSkill = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("取消选中技能")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.secondary.opacity(0.1), in: Capsule())
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("remote.skillChip")
+                }
+
+                if store.currentCompacting {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("正在压缩上下文…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                }
+                if store.currentPendingCompaction != nil {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock")
+                        Text("已预约本轮后压缩")
+                            .font(.caption)
+                        Button("取消") {
+                            _Concurrency.Task { await store.cancelScheduledCompaction() }
+                        }
+                        .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let model = currentModelInfo, !model.variants.isEmpty {
+                            Button {
+                                isShowingThinkingSheet = true
+                            } label: {
+                                chipLabel(
+                                    "思考 · \(KimiCommandRouter.thinkingTitle(currentThinkingValue))",
+                                    systemImage: "sparkles"
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("remote.kimi.thinking")
+                        }
+
+                        Button {
+                            isShowingPermissionSheet = true
+                        } label: {
+                            chipLabel(
+                                "权限 · \(KimiPermissionModeOption.title(for: store.currentPermissionMode))",
+                                systemImage: "lock.shield"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("remote.kimi.permission")
+
+                        planChip
+
+                        Button {
+                            isShowingCommandsSheet = true
+                        } label: {
+                            chipLabel("命令与技能", systemImage: "terminal")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("remote.kimi.commands")
+
+                        if store.kimiExperimentalTowerEnabled {
+                            towerChip
+                        }
+
+                        if isSessionWorking {
+                            runningSendModeControl
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+            }
+        }
+    }
+
+    private func chipLabel(
+        _ title: String, systemImage: String, active: Bool = false, tint: Color = .secondary
+    ) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .foregroundStyle(active ? tint : Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                active ? tint.opacity(0.16) : Color.secondary.opacity(0.1),
+                in: Capsule()
+            )
+    }
+
+    private var planChip: some View {
+        let active = store.currentPlanMode == true
+        return Button {
+            _Concurrency.Task { await store.setPlanMode(!active) }
+        } label: {
+            chipLabel("计划", systemImage: "checklist", active: active, tint: .indigo)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("计划模式")
+        .accessibilityValue(active ? "已开启" : "已关闭")
+        .accessibilityIdentifier("remote.kimi.plan")
+    }
+
+    private var towerChip: some View {
+        let active = store.currentTowerMode == true
+        return Button {
+            _Concurrency.Task { await store.setTowerMode(!active) }
+        } label: {
+            chipLabel("Tower", systemImage: "square.stack.3d.down.right", active: active, tint: .purple)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("remote.kimi.tower")
+    }
+
+    private var runningSendModeControl: some View {
+        HStack(spacing: 2) {
+            runningSendModeButton("插话", value: "steer")
+            runningSendModeButton("排队", value: "queue")
+        }
+        .padding(2)
+        .background(.secondary.opacity(0.1), in: Capsule())
+        .accessibilityIdentifier("remote.runningSendMode")
+    }
+
+    private func runningSendModeButton(_ title: String, value: String) -> some View {
+        let active = runningSendMode == value
+        return Button {
+            runningSendMode = value
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(active ? Color.primary : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(active ? Color(uiColor: .systemBackground) : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     private var composer: some View {
         ChatComposer(
             text: $draft,
@@ -818,16 +1268,34 @@ struct RemoteSessionView: View {
             onStop: { _Concurrency.Task { await store.stop() } },
             onPasteImages: { attachments.appendPastedImages($0, onError: showToast) },
             isRemote: true,
-            commands: store.commands,
+            commands: normalizedComposerCommands,
             mentionFiles: store.mentionFiles.filter { !$0.isDirectory },
+            onPickMentionFile: store.supportsKimiInteractions
+                ? { file in insertRemoteMention(file.path) }
+                : nil,
             remoteFiles: remoteFiles,
             allowsRemoteUpload: store.supportsFileUpload,
             onRemoveRemoteFile: removeRemoteFile,
             onRetryRemoteFile: retryRemoteFile,
             onPickRemoteFiles: { isPickingRemoteFiles = true },
             onUploadRemoteFiles: { isImportingRemoteFiles = true },
-            onSendDelivery: { send($0) }
+            onSendDelivery: { choice in
+                runningSendMode = choice.rawValue
+                send(choice)
+            }
         )
+    }
+
+    /// `ChatComposer` 会在命令名前拼 `/`；Kimi 桥接命令本身带前导 `/`，展示前统一去掉避免 `//`。
+    private var normalizedComposerCommands: [RemoteCommand] {
+        store.commands.map { command in
+            RemoteCommand(
+                name: command.name.hasPrefix("/")
+                    ? String(command.name.dropFirst())
+                    : command.name,
+                description: command.description
+            )
+        }
     }
 
     /// 最后一条消息的“内容指纹”。流式 delta 只改文本，不会改数组身份，
@@ -852,8 +1320,41 @@ struct RemoteSessionView: View {
         let text = explicitText ?? draft
         let images = pendingImages + restoredOutboxImages
         let files = remoteFiles.compactMap(\.reference) + restoredOutboxFiles + selectedServerFiles
+        if let skill = selectedSkill, store.supportsKimiInteractions {
+            guard images.isEmpty, files.isEmpty else {
+                showToast("技能消息暂不支持图片或文件附件。")
+                return
+            }
+            if let selectedDelivery { runningSendMode = selectedDelivery.rawValue }
+            let args = text
+            draft = ""
+            attachments = []
+            remoteFiles = []
+            restoredOutboxFiles = []
+            selectedServerFiles = []
+            restoredOutboxImages = []
+            editingOutboxIDs = []
+            uploadTasks.removeAll()
+            selectedSkill = nil
+            _Concurrency.Task {
+                do {
+                    _ = try await store.activateSkill(
+                        sessionID: session.id, skill: skill, args: args
+                    )
+                } catch {
+                    showToast(Self.message(error))
+                }
+            }
+            return
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
+        var delivery = selectedDelivery
+        if let selectedDelivery {
+            runningSendMode = selectedDelivery.rawValue
+        } else if isSessionWorking {
+            delivery = runningSendMode == "queue" ? .queue : .steer
+        }
         let replacingIDs = Array(editingOutboxIDs)
         draft = ""
         attachments = []
@@ -866,11 +1367,13 @@ struct RemoteSessionView: View {
         _Concurrency.Task {
             await store.sendDraft(RemoteSendDraft(
                 sessionID: session.id, text: text, images: images,
-                files: files, delivery: selectedDelivery
+                files: files, delivery: delivery
             ), onUserMessageAppended: { messageID in
                 scroll.userDidSend()
                 scroll.pinToTop(messageID)
-            }, replacingOutboxIDs: replacingIDs)
+            }, replacingOutboxIDs: replacingIDs,
+               onDraftText: { appendDraftBelow($0) },
+               onOpenedSession: { created in onSessionCreated(created) })
         }
     }
 
@@ -964,6 +1467,8 @@ struct RemoteSessionView: View {
             if !selectedServerFiles.contains(where: { $0.path == clean }) {
                 selectedServerFiles.append(ref)
             }
+            // Kimi 走 type:'file' 附件块，不再往正文塞重复的 @absPath。
+            return
         }
         let token = "@\(path)"
         guard !draft.split(separator: " ").contains(where: { String($0) == token }) else { return }

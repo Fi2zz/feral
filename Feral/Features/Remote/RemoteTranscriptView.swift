@@ -25,6 +25,10 @@ struct RemoteTranscriptView: View {
     var onLoadTurnDocuments: (RemoteTurn) -> Void = { _ in }
     var onOpenDocument: (RemoteDocumentFile) -> Void = { _ in }
     var onOpenAllFiles: () -> Void = {}
+    /// 本轮中断/失败后的「继续」入口（仅 Kimi 状态提供）。
+    var continueHint: String? = nil
+    var isContinuing = false
+    var onContinue: (() -> Void)? = nil
 
     @State private var previewImage: RemoteImage?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
@@ -100,6 +104,14 @@ struct RemoteTranscriptView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            if !isWorking, let onContinue, let continueHint {
+                TurnContinueBar(
+                    hint: continueHint,
+                    isLoading: isContinuing,
+                    onContinue: onContinue
+                )
             }
         }
         .sheet(item: $previewImage) { image in

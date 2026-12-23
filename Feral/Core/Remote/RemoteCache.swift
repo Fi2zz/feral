@@ -31,13 +31,15 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
     var contentData: Data? = nil
     var attemptedSubmission: Bool = false
     var bodyDigest: String? = nil
+    /// 最近一次失败的业务码（如 `40931` 会话被占用），供 UI 展示「接管并重发」。
+    var lastErrorCode: Int? = nil
 
     init(
         id: String, sessionID: String, text: String,
         delivery: RemoteDelivery?, images: [RemoteImage] = [],
         files: [RemoteFileReference] = [], directory: String = "",
         state: RemoteOutboxState = .pending, submissionMode: RemoteSubmissionMode? = nil,
-        contentData: Data? = nil
+        contentData: Data? = nil, lastErrorCode: Int? = nil
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -49,12 +51,13 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
         self.state = state
         self.submissionMode = submissionMode
         self.contentData = contentData
+        self.lastErrorCode = lastErrorCode
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, sessionID, text, delivery, images, files, directory, state, lastError
         case autoAttemptCount, nextRetryAt, submissionMode, contentData
-        case attemptedSubmission, bodyDigest
+        case attemptedSubmission, bodyDigest, lastErrorCode
     }
 
     init(from decoder: any Decoder) throws {
@@ -74,6 +77,7 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
         contentData = try container.decodeIfPresent(Data.self, forKey: .contentData)
         attemptedSubmission = try container.decodeIfPresent(Bool.self, forKey: .attemptedSubmission) ?? false
         bodyDigest = try container.decodeIfPresent(String.self, forKey: .bodyDigest)
+        lastErrorCode = try container.decodeIfPresent(Int.self, forKey: .lastErrorCode)
     }
 }
 

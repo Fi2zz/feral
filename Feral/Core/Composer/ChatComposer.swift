@@ -27,6 +27,8 @@ struct ChatComposer: View {
     var isRemote = false
     var commands: [RemoteCommand] = []
     var mentionFiles: [RemoteFileEntry] = []
+    /// 非 nil 时提及文件菜单改走宿主插入逻辑（Kimi 转为附件块且不重复塞 @path 文本）。
+    var onPickMentionFile: ((RemoteFileEntry) -> Void)? = nil
     var remoteFiles: [RemoteFileAttachment] = []
     var allowsRemoteUpload = false
     var onRemoveRemoteFile: (UUID) -> Void = { _ in }
@@ -421,7 +423,13 @@ struct ChatComposer: View {
                 if !mentionFiles.isEmpty {
                     Section("提及文件") {
                         ForEach(mentionFiles.prefix(30)) { file in
-                            Button(file.path) { text += "@" + file.path + " " }
+                            Button(file.path) {
+                                if let onPickMentionFile {
+                                    onPickMentionFile(file)
+                                } else {
+                                    text += "@" + file.path + " "
+                                }
+                            }
                         }
                     }
                 }
