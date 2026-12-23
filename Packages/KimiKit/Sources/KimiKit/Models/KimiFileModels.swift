@@ -76,15 +76,19 @@ public struct KimiFileListPage: Codable, Equatable, Sendable {
     public var items: [KimiFileEntry]
     public var truncated: Bool
     public var childrenByPath: [String: [KimiFileEntry]]?
+    /// 客户端补充的本次请求根路径（非服务端字段）：当服务端 `item.path` 为相对路径时用于归一成绝对路径。
+    public var basePath: String?
 
     public init(
         items: [KimiFileEntry] = [],
         truncated: Bool = false,
-        childrenByPath: [String: [KimiFileEntry]]? = nil
+        childrenByPath: [String: [KimiFileEntry]]? = nil,
+        basePath: String? = nil
     ) {
         self.items = items
         self.truncated = truncated
         self.childrenByPath = childrenByPath
+        self.basePath = basePath
     }
 
     public init(from decoder: any Decoder) throws {
@@ -92,8 +96,18 @@ public struct KimiFileListPage: Codable, Equatable, Sendable {
         self.init(
             items: c.decodeLossyArray(KimiFileEntry.self, forKey: .items),
             truncated: c.decodeLenientBool(forKey: .truncated) ?? false,
-            childrenByPath: try? c.decode([String: [KimiFileEntry]].self, forKey: .childrenByPath)
+            childrenByPath: try? c.decode([String: [KimiFileEntry]].self, forKey: .childrenByPath),
+            basePath: nil
         )
+    }
+
+    /// 将服务端返回的路径归一为绝对路径（已是 `/` 开头原样返回；否则拼到 `basePath`）。
+    public func absolutePath(for entryPath: String) -> String {
+        if entryPath.hasPrefix("/") { return entryPath }
+        guard let basePath, !basePath.isEmpty else { return entryPath }
+        if entryPath.isEmpty || entryPath == "." { return basePath }
+        let cleanBase = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
+        return cleanBase + "/" + entryPath
     }
 
     private enum CodingKeys: String, CodingKey {

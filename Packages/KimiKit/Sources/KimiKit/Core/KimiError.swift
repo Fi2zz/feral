@@ -28,6 +28,7 @@ public struct KimiError: Error, Equatable, Sendable, CustomStringConvertible, Lo
         case titleUnavailable
         case goalConflict
         case invalidResponse
+        case unsupportedCapability
         case other
     }
 
@@ -72,6 +73,11 @@ public struct KimiError: Error, Equatable, Sendable, CustomStringConvertible, Lo
     /// 审批/提问是否已结束或过期（仅 `[40902, 40404, 41001, 41002]`；`40901`/`40931` 绝不为 true）。
     public var isInteractionGone: Bool {
         [40902, 40404, 41001, 41002].contains(code ?? Int.min)
+    }
+
+    /// 版本或能力 flag 门不满足（客户端本地拦截，未发网络请求）；调用方可据此隐藏入口。
+    public var isUnsupportedCapability: Bool {
+        kind == .unsupportedCapability
     }
 
     /// `40911` 不可撤销的具体原因（从错误信封 `data.reason` 读取，不在 `details`）。
@@ -404,6 +410,7 @@ public struct KimiError: Error, Equatable, Sendable, CustomStringConvertible, Lo
         case .undoUnavailable: return "当前对话内容暂不支持撤销。"
         case .titleUnavailable: return "暂时无法生成会话标题。"
         case .invalidResponse: return "Kimi 响应格式无法识别。"
+        case .unsupportedCapability: return "当前 Kimi Code 版本不支持此操作。"
         default: return "Kimi 请求失败（HTTP \(httpStatus)）。"
         }
     }
