@@ -263,15 +263,28 @@ public actor KimiAuthStore {
             allowErrorStatus: true
         )
 
+        // 网络返回后第一件事校验代际与区域：已过期（logout / 新登录 / setRegion）的 refresh 绝不碰 Keychain。
+        guard generation == startGeneration, region == startRegion else {
+            throw KimiAuthError.cancelled
+        }
+
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let tokenResponse = try? JSONDecoder().decode(TokenResponse.self, from: data)
         let errorCode = tokenResponse?.error ?? (object?["error"] as? String)
         let detail = tokenResponse?.errorDescription ?? extractErrorMessage(from: object)
 
-        let revoked = status == 401 || status == 403 || errorCode == "invalid_grant"
+        // OAuth 401 / invalid_grant 判撤销；403 仅在 body 明确带 OAuth invalid_grant / invalid_client 时判撤销，
+        // 纯网关 HTML/WAF 403 绝不清本地凭证。
+        let revoked = status == 401
+            || errorCode == "invalid_grant"
+            || (status == 403 && (errorCode == "invalid_grant" || errorCode == "invalid_client"))
         if revoked {
-            try? credentials.clear()
-            clearSessionCookieCache()
+            // compare-and-delete：仅当 Keychain 里仍是本次 refresh 使用的旧 token 时才清除，
+            // 若已被其它写入替换成新 token 则保留。
+            if let stored = try? credentials.load(), stored.refreshToken == current.refreshToken {
+                try? credentials.clear()
+                clearSessionCookieCache()
+            }
             throw KimiAuthError.unauthorized
         }
 
@@ -380,6 +393,10 @@ public actor KimiAuthStore {
             } catch {
                 throw KimiAuthError.keychain(error.localizedDescription)
             }
+            // 新登录成功写入凭证后递增代际并丢弃在途 refresh 引用，使所有旧 refresh 迟到结果失效。
+            generation &+= 1
+            inFlightRefresh = nil
+            inFlightExchange = nil
             cachedCookie = nil
             return .authorized(credential)
         }

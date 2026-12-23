@@ -158,6 +158,18 @@ struct KimiHTTPClientTests {
 
         #expect(urls[4].absoluteString == "https://h/kimi/api/v1/meta")
         #expect(urls[5].path == "/kimi/api/v1/meta")
+
+        // 路径里的单冒号保留为 ':' 本身，不被编码成 %3A
+        func pep(_ url: URL) -> String {
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        }
+        #expect(pep(urls[2]).contains(":"))
+        #expect(pep(urls[2]).contains("s1:compact"))
+        #expect(pep(urls[3]).contains(":"))
+        #expect(pep(urls[3]).contains("fs:content"))
+        for url in urls {
+            #expect(!pep(url).contains("%3A"))
+        }
     }
 
     // MARK: - Headers & Token
@@ -476,9 +488,10 @@ struct KimiHTTPClientTests {
         }
     }
 
-    @Test("40111 / 40112（HTTP 401 或 HTTP 200）绝不触发 OAuth 刷新且抛 .modelAuthError")
+    @Test("40110 / 40111 / 40112 / 40113（HTTP 401 或 HTTP 200）绝不触发 OAuth 刷新且保持模型错误分类")
     func modelAuthErrorsNeverRefresh() async throws {
-        for code in [40111, 40112] {
+        for code in [40110, 40111, 40112, 40113] {
+            let expectedKind: KimiError.Kind = code == 40113 ? .modelNotResolved : .modelAuthError
             for httpStatus in [401, 200] {
                 let counter = LockIntCounter()
                 let transport = ClosureHTTPTransport { _, _ in
@@ -495,7 +508,7 @@ struct KimiHTTPClientTests {
                     let _: KimiEmptyResponse = try await client.envelope(KimiEmptyResponse.self, "/api/v1/prompt")
                     Issue.record("\(code)/\(httpStatus) 不应成功")
                 } catch let error as KimiError {
-                    #expect(error.kind == .modelAuthError)
+                    #expect(error.kind == expectedKind)
                     #expect(error.code == code)
                     #expect(error.kind != .authExpired)
                 }
@@ -504,7 +517,9 @@ struct KimiHTTPClientTests {
                     try await client.send("/api/v1/prompt", method: "POST")
                     Issue.record("send \(code)/\(httpStatus) 不应成功")
                 } catch let error as KimiError {
-                    #expect(error.kind == .modelAuthError)
+                    #expect(error.kind == expectedKind)
+                    #expect(error.code == code)
+                    #expect(error.kind != .authExpired)
                 }
 
                 #expect(counter.value == 0)

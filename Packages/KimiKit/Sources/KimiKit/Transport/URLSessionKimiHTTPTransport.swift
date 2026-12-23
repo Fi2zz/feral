@@ -71,9 +71,6 @@ public final class URLSessionKimiHTTPTransport: KimiHTTPTransport, @unchecked Se
             ?? URLSessionConfiguration.ephemeral
         let delegate = UploadProgressDelegate(progress: progress)
         let progressSession = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        delegate.onFinish = { [weak progressSession] in
-            progressSession?.finishTasksAndInvalidate()
-        }
 
         let task: URLSessionDataTask
         if let fileURL = request.fileURL {
@@ -85,11 +82,19 @@ public final class URLSessionKimiHTTPTransport: KimiHTTPTransport, @unchecked Se
             getRequest.httpBody = request.body
             task = progressSession.dataTask(with: getRequest)
         }
-        delegate.task = task
+        delegate.configure(task: task) { [weak progressSession] in
+            progressSession?.finishTasksAndInvalidate()
+        }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 delegate.setContinuation(continuation)
+                if Task.isCancelled || delegate.isCancelled {
+                    // 预取消/已取消：绝不 resume task，直接取消 task 并由 delegate 以 CancellationError 完成
+                    task.cancel()
+                    delegate.cancel()
+                    return
+                }
                 task.resume()
             }
         } onCancel: {
@@ -129,33 +134,58 @@ private final class UploadProgressDelegate: NSObject, URLSessionDataDelegate, UR
     private let lock = NSLock()
     private let progress: @Sendable (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<KimiHTTPResponse, Error>?
-    private var resumed = false
+    /// 首个到达的结果（响应、错误或取消）。一旦非 nil 即代表已终结，continuation 只据此恢复一次。
+    private var pendingResult: Result<KimiHTTPResponse, Error>?
+    private var cancelled = false
     private var data = Data()
     private var httpResponse: HTTPURLResponse?
-    weak var task: URLSessionDataTask?
-    var onFinish: (() -> Void)?
+    private weak var task: URLSessionDataTask?
+    private var onFinish: (() -> Void)?
 
     init(progress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.progress = progress
     }
 
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    private var currentTask: URLSessionDataTask? {
+        lock.withLock { task }
+    }
+
+    func configure(task: URLSessionDataTask, onFinish: @escaping () -> Void) {
+        let alreadyFinished: Bool = lock.withLock {
+            self.task = task
+            if pendingResult != nil { return true }
+            self.onFinish = onFinish
+            return false
+        }
+        if alreadyFinished {
+            task.cancel()
+            onFinish()
+        }
+    }
+
+    /// 若 `cancel` 已先于 `setContinuation` 执行，立即用已保存的取消结果恢复；否则保存等待后续恢复。
     func setContinuation(_ continuation: CheckedContinuation<KimiHTTPResponse, Error>) {
-        lock.lock()
-        self.continuation = continuation
-        lock.unlock()
+        let alreadyResult = lock.withLock { () -> Result<KimiHTTPResponse, Error>? in
+            if let pendingResult { return pendingResult }
+            self.continuation = continuation
+            return nil
+        }
+        if let alreadyResult {
+            continuation.resume(with: alreadyResult)
+        }
     }
 
     func cancel() {
-        task?.cancel()
-        lock.lock()
-        let cont = resumed ? nil : continuation
-        resumed = true
-        continuation = nil
-        let finish = onFinish
-        onFinish = nil
-        lock.unlock()
-        cont?.resume(throwing: CancellationError())
-        finish?()
+        let currentTask = lock.withLock { () -> URLSessionDataTask? in
+            cancelled = true
+            return task
+        }
+        currentTask?.cancel()
+        finish(with: .failure(CancellationError()))
     }
 
     func urlSession(
@@ -165,6 +195,7 @@ private final class UploadProgressDelegate: NSObject, URLSessionDataDelegate, UR
         totalBytesSent: Int64,
         totalBytesExpectedToSend: Int64
     ) {
+        if isCancelled { return }
         progress(totalBytesSent, totalBytesExpectedToSend)
     }
 
@@ -182,27 +213,42 @@ private final class UploadProgressDelegate: NSObject, URLSessionDataDelegate, UR
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        guard !resumed else {
-            lock.unlock()
+        let result: Result<KimiHTTPResponse, Error>
+        if let error {
+            result = .failure(error)
+        } else {
+            let (response, body): (HTTPURLResponse?, Data) = lock.withLock {
+                (httpResponse ?? (task.response as? HTTPURLResponse), data)
+            }
+            if let response {
+                result = .success(makeKimiHTTPResponse(httpResponse: response, body: body))
+            } else {
+                result = .failure(URLError(.badServerResponse))
+            }
+        }
+        finish(with: result, alreadyFinishedCancelTarget: task)
+    }
+
+    private func finish(
+        with result: Result<KimiHTTPResponse, Error>,
+        alreadyFinishedCancelTarget: URLSessionTask? = nil
+    ) {
+        let state: (CheckedContinuation<KimiHTTPResponse, Error>?, (() -> Void)?)? = lock.withLock {
+            guard pendingResult == nil else { return nil }
+            pendingResult = result
+            let cont = continuation
+            continuation = nil
+            let finish = onFinish
+            onFinish = nil
+            return (cont, finish)
+        }
+        guard let state else {
+            // 已恢复过（例如提前取消）：迟到的完成回调不再触碰 continuation，但仍取消 task 释放底层资源。
+            (alreadyFinishedCancelTarget ?? currentTask)?.cancel()
             return
         }
-        resumed = true
-        let cont = continuation
-        continuation = nil
-        let response = httpResponse ?? (task.response as? HTTPURLResponse)
-        let body = data
-        let finish = onFinish
-        onFinish = nil
-        lock.unlock()
-
-        if let error {
-            cont?.resume(throwing: error)
-        } else if let response {
-            cont?.resume(returning: makeKimiHTTPResponse(httpResponse: response, body: body))
-        } else {
-            cont?.resume(throwing: URLError(.badServerResponse))
-        }
-        finish?()
+        // 先关闭会话清理钩子，再恢复 continuation，避免调用方恢复后释放 session 局部引用导致清理闭包弱引用失效。
+        state.1?()
+        state.0?.resume(with: result)
     }
 }

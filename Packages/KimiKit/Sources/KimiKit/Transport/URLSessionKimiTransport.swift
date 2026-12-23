@@ -12,6 +12,7 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
     private var delegate: WSHandshakeDelegate?
     private var box: WSHandshakeBox?
     private var stream: AsyncThrowingStream<String, Error>?
+    private var streamFinished = true
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
     private var receiveTask: Task<Void, Never>?
     private var isOpen = false
@@ -68,6 +69,7 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
             let snapshot = (task, session, continuation, receiveTask, self.box)
             generation &+= 1
             stream = newStream
+            streamFinished = false
             continuation = newContinuation
             task = wsTask
             session = newSession
@@ -156,11 +158,11 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
 
     public func frames() -> AsyncThrowingStream<String, Error> {
         lock.withLock {
-            if let stream { return stream }
-            let (newStream, newContinuation) = AsyncThrowingStream<String, Error>.makeStream()
-            stream = newStream
-            continuation = newContinuation
-            return newStream
+            if let stream, !streamFinished { return stream }
+            // 未 open / 已 close / 握手失败 / 已断流：返回立即结束的空流，绝不返回无人 finish 的新 continuation 流。
+            return AsyncThrowingStream<String, Error> { continuation in
+                continuation.finish()
+            }
         }
     }
 
@@ -192,6 +194,7 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
         let old = lock.withLock { () -> (URLSessionWebSocketTask?, URLSession?, AsyncThrowingStream<String, Error>.Continuation?, Task<Void, Never>?, WSHandshakeBox?) in
             generation &+= 1
             isOpen = false
+            streamFinished = true
             let snapshot = (task, session, continuation, receiveTask, box)
             task = nil
             session = nil
@@ -199,7 +202,6 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
             box = nil
             continuation = nil
             receiveTask = nil
-            stream = nil
             return snapshot
         }
         let (oldTask, oldSession, oldContinuation, oldLoop, oldBox) = old
@@ -224,8 +226,8 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
             self.delegate = nil
             self.box = nil
             self.continuation = nil
-            self.stream = nil
             isOpen = false
+            streamFinished = true
             return true
         }
         failedTask.cancel(with: .goingAway, reason: nil)
@@ -238,7 +240,10 @@ public final class URLSessionKimiTransport: KimiTransport, @unchecked Sendable {
 
     private func markNotOpenIfCurrent(_ wsTask: URLSessionTask) {
         lock.withLock {
-            if task === wsTask { isOpen = false }
+            if task === wsTask {
+                isOpen = false
+                streamFinished = true
+            }
         }
     }
 }

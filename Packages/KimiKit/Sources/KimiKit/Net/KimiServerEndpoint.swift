@@ -166,12 +166,13 @@ public struct KimiServerEndpoint: Sendable, Equatable {
     }
 
     private func tokenFromFragment(_ fragment: String) -> String? {
+        // 注意：URLComponents.fragment 本身已经过一次 percent decode，这里不可再次 removingPercentEncoding，
+        // 否则 token 里字面量 "%20"/"%41" 等会被二次解码变形。
         for pair in fragment.split(separator: "&") {
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2, parts[0] == "token" else { continue }
             let raw = String(parts[1])
-            let decoded = raw.removingPercentEncoding ?? raw
-            if !decoded.isEmpty { return decoded }
+            if !raw.isEmpty { return raw }
         }
         return nil
     }

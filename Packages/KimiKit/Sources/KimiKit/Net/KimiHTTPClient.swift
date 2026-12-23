@@ -50,7 +50,8 @@ public actor KimiHTTPClient {
             timeout: timeout,
             acceptJSON: true,
             fileURL: nil,
-            uploadProgress: nil
+            uploadProgress: nil,
+            checksEnvelopeAuthCode: true
         )
         let code = Self.extractCode(from: response.body)
         let statusOK = (200..<300).contains(response.statusCode)
@@ -81,7 +82,8 @@ public actor KimiHTTPClient {
             timeout: timeout,
             acceptJSON: true,
             fileURL: fileURL,
-            uploadProgress: uploadProgress
+            uploadProgress: uploadProgress,
+            checksEnvelopeAuthCode: true
         )
         return try decodeEnvelope(response, type: type, path: path)
     }
@@ -138,7 +140,8 @@ public actor KimiHTTPClient {
         timeout: TimeInterval? = nil,
         allowedStatuses: Set<Int> = [200, 206],
         fileURL: URL? = nil,
-        uploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+        uploadProgress: (@Sendable (Int64, Int64) -> Void)? = nil,
+        expectErrorEnvelopeOn200: Bool = false
     ) async throws -> KimiHTTPResponse {
         let response = try await performWithAuth(
             path: path,
@@ -150,19 +153,23 @@ public actor KimiHTTPClient {
             timeout: timeout,
             acceptJSON: false,
             fileURL: fileURL,
-            uploadProgress: uploadProgress
+            uploadProgress: uploadProgress,
+            checksEnvelopeAuthCode: false
         )
 
         guard allowedStatuses.contains(response.statusCode) else {
             throw KimiError.fromHTTP(httpStatus: response.statusCode, body: response.body, endpoint: path)
         }
 
-        // 防代理把错误包成 HTTP 200：Content-Type 为 JSON 且 body 带非 0 code 时抛 KimiError（如 /export ZIP 失败）。
-        if let code = Self.extractCode(from: response.body), code != 0 {
-            let contentType = response.value(forHeader: "content-type")?.lowercased() ?? ""
-            if contentType.contains("json") {
-                throw KimiError.fromHTTP(httpStatus: response.statusCode, body: response.body, endpoint: path)
-            }
+        // 防代理/打包接口把错误包成 HTTP 200：默认 false 不猜 JSON 文件内容（如 .json 文件里业务字段 code）。
+        // 仅 :export / /export 路径或调用方显式 expectErrorEnvelopeOn200: true 时检查严格 KAP 错误信封形状，
+        // 且文件/媒体下载路径一律豁免；非 2xx 已在上方按真实 HTTP 状态码处理。
+        let pathOnly = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+        let isExportPath = pathOnly.hasSuffix(":export") || pathOnly.hasSuffix("/export")
+        if (expectErrorEnvelopeOn200 || isExportPath),
+           !Self.isFileDownloadPath(pathOnly, method: method),
+           Self.isStrictErrorEnvelope(response) {
+            throw KimiError.fromHTTP(httpStatus: response.statusCode, body: response.body, endpoint: path)
         }
 
         return response
@@ -198,13 +205,17 @@ public actor KimiHTTPClient {
         timeout: TimeInterval?,
         acceptJSON: Bool,
         fileURL: URL?,
-        uploadProgress: (@Sendable (Int64, Int64) -> Void)?
+        uploadProgress: (@Sendable (Int64, Int64) -> Void)?,
+        checksEnvelopeAuthCode: Bool
     ) async throws -> KimiHTTPResponse {
         let url = try makeURL(path: path, query: query)
         let normalizedMethod = method.uppercased()
 
         for attempt in 0...1 {
-            let token = try await resolveToken(forceRefresh: attempt > 0)
+            // onUnauthorized 非空时回调内部已负责刷新/更新 token：重试直接读最新值（forceRefresh: false），
+            // 避免回调已刷新后 token provider 又强制刷新一次（序列 [false, true] -> [false, false]）。
+            // 仅未提供 onUnauthorized 时，重试仍传 forceRefresh: true 让 refreshingTokenProvider 自行刷新。
+            let token = try await resolveToken(forceRefresh: attempt > 0 && onUnauthorized == nil)
             let mergedHeaders = buildHeaders(
                 token: token,
                 custom: headers,
@@ -246,24 +257,34 @@ public actor KimiHTTPClient {
             }
 
             let code = Self.extractCode(from: response.body)
-            let isModelCredentialError = code == 40111 || code == 40112
-            let isAuthExpiredSignal = !isModelCredentialError
-                && (response.statusCode == 401 || code == 40101)
+            let isModelCredentialError = code.map { [40110, 40111, 40112, 40113].contains($0) } ?? false
+            // envelope/send 检查 KAP 信封 code == 40101（含 HTTP 200 错误信封）；
+            // raw 返回原始文件字节（.json 文件内容可能含业务 code 40101），只对真实 HTTP 401 判登录态失效。
+            let isAuthExpiredSignal = !isModelCredentialError && (
+                checksEnvelopeAuthCode
+                    ? (code == 40101 || (response.statusCode == 401 && code == nil))
+                    : (response.statusCode == 401 && (code == nil || code == 40101))
+            )
 
             if isAuthExpiredSignal {
+                let hasDirectTunnelToken = endpoint.isDirect
+                    && !(endpoint.resolvedDirectToken() ?? "").isEmpty
+                if hasDirectTunnelToken {
+                    // direct 隧道 token 的 401 代表隧道 token 无效/已轮换，绝不调用云端 OAuth 的 onUnauthorized
+                    throw KimiError.fromHTTP(httpStatus: response.statusCode, body: response.body, endpoint: path)
+                }
                 if attempt == 0 {
                     if let onUnauthorized {
                         try await onUnauthorized()
                     }
                     continue
                 } else {
-                    var error = KimiError.fromHTTP(
+                    // 不硬覆盖 kind：fromHTTP 已对 40101 / 无 code 401 归为 .authExpired，其它 code 保留自身分类
+                    throw KimiError.fromHTTP(
                         httpStatus: response.statusCode,
                         body: response.body,
                         endpoint: path
                     )
-                    error.kind = .authExpired
-                    throw error
                 }
             }
 
@@ -274,15 +295,19 @@ public actor KimiHTTPClient {
     }
 
     private func resolveToken(forceRefresh: Bool) async throws -> String {
-        if endpoint.isDirect, let directToken = endpoint.resolvedDirectToken(), !directToken.isEmpty {
-            if !forceRefresh { return directToken }
+        if endpoint.isDirect {
+            if let directToken = endpoint.resolvedDirectToken(), !directToken.isEmpty {
+                return directToken
+            }
             if let refreshingTokenProvider {
-                return try await refreshingTokenProvider(true)
+                return try await refreshingTokenProvider(forceRefresh)
             }
             if let authTokenProvider {
                 return try await authTokenProvider()
             }
-            return directToken
+            // 安全：direct 模式无 directToken 且未显式注入 provider 时返回空串（不带 Authorization 头），
+            // 绝不回落到 KimiAuthStore.shared，避免把云端 OAuth token 发到局域网明文 http:// 地址。
+            return ""
         }
 
         if let refreshingTokenProvider {
@@ -360,7 +385,10 @@ public actor KimiHTTPClient {
             fullPath = basePrefix + "/api/v1" + (relative.isEmpty ? "" : "/" + relative)
         }
 
-        components.percentEncodedPath = fullPath.replacingOccurrences(of: " ", with: "%20")
+        // 通过 path 语义赋值让 URLComponents 统一做 percent 编码：
+        // 预编码的 a%20b 先解码成 "a b" 再编码仍为 a%20b（不会二次编码成 %2520）；
+        // 裸中文/空格/字面量 % 也能安全编码（直接写 percentEncodedPath 遇非 ASCII 会触发 fatalError）。
+        components.path = fullPath.removingPercentEncoding ?? fullPath
         let combinedQuery = inlineQuery + query
         components.queryItems = combinedQuery.isEmpty ? nil : combinedQuery
 
@@ -439,6 +467,38 @@ public actor KimiHTTPClient {
             httpStatus: status,
             kind: .invalidResponse
         )
+    }
+
+    /// 已知文件/媒体下载接口：它们返回真实文件 Content-Type（如 .json 文件就是 application/json），
+    /// 业务错误走真实 4xx HTTP 状态码，一律豁免 HTTP 200 JSON 错误信封猜测。
+    private static func isFileDownloadPath(_ pathOnly: String, method: String) -> Bool {
+        if pathOnly.contains("fs:content") || pathOnly.contains(":download")
+            || pathOnly.contains("/media/") {
+            return true
+        }
+        if method.uppercased() == "GET", pathOnly.contains("/files/") {
+            return true
+        }
+        return false
+    }
+
+    /// 严格 KAP 错误信封形状：JSON Content-Type + Int code >= 40000（排除 200/0，拒绝 String code）
+    /// + 非空 msg: String + 存在 data 或 request_id 键。
+    private static func isStrictErrorEnvelope(_ response: KimiHTTPResponse) -> Bool {
+        let contentType = response.value(forHeader: "content-type")?.lowercased() ?? ""
+        guard contentType.contains("json"),
+              let object = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any],
+              let rawCode = object["code"],
+              !(rawCode is String)
+        else { return false }
+        if let number = rawCode as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return false
+        }
+        guard let code = rawCode as? Int, code >= 40_000,
+              let msg = object["msg"] as? String, !msg.isEmpty,
+              object.keys.contains("data") || object.keys.contains("request_id")
+        else { return false }
+        return true
     }
 
     private static func extractCode(from data: Data) -> Int? {
