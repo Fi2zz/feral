@@ -23,6 +23,9 @@ struct RemoteSessionView: View {
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
     @State private var isShowingNewSession = false
+    @State private var showingProjectMenu = false
+    @State private var projectCapsuleFrame: CGRect = .zero
+    @State private var showingCreateProjectForm = false
     @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
     @State private var previewFile: String?
@@ -149,6 +152,33 @@ struct RemoteSessionView: View {
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showingCreateProjectForm) {
+            NavigationStack {
+                RemoteProjectCreateForm(store: store) { created in
+                    showingCreateProjectForm = false
+                    onSessionCreated(created)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        CloseButton { showingCreateProjectForm = false }
+                    }
+                }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .overlay {
+            if showingProjectMenu {
+                RemoteProjectMenuOverlay(
+                    store: store,
+                    anchorFrame: projectCapsuleFrame,
+                    onDismiss: { showingProjectMenu = false },
+                    onSessionCreated: { created in onSessionCreated(created) },
+                    onNewProject: { showingCreateProjectForm = true }
+                )
+                .transition(.opacity)
+            }
         }
         .sheet(item: $openedSubagent) { target in
             RemoteSubagentSheet(store: store, target: target)
@@ -523,6 +553,7 @@ struct RemoteSessionView: View {
         previewTemp.cleanup()
         isShowingModelPicker = false
         isShowingNewSession = false
+        showingProjectMenu = false
         openedSubagent = nil
         isRetrying = false
         voice.cancel()
@@ -627,6 +658,31 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                showingProjectMenu.toggle()
+            }
+        } label: {
+            Label("项目", systemImage: "folder")
+                .font(.subheadline)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.secondary.opacity(0.1), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .disabled(store.phase != .connected)
+        .accessibilityIdentifier("remote.composerProjectCapsule")
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onChange(of: geo.frame(in: .global), initial: true) { _, frame in
+                        projectCapsuleFrame = frame
+                    }
+            }
+        )
+
         if store.capabilities.subagentSessions {
             let summary = store.subagentBarSummary
             if summary.waiting > 0 || summary.active > 0 {
