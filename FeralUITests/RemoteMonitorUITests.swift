@@ -11,6 +11,10 @@ final class RemoteMonitorUITests: XCTestCase {
         more.tap()
         app.buttons["设置"].tap()
 
+        let pane = app.segmentedControls["settings.pane"]
+        XCTAssertTrue(pane.waitForExistence(timeout: 5))
+        pane.buttons["电脑"].tap()
+
         XCTAssertTrue(app.buttons["remote.addComputer"].waitForExistence(timeout: 3))
     }
 }
