@@ -54,7 +54,7 @@ struct RemoteOutboxCoordinatorTests {
         let cache = tempCache("snapshot")
         let store = await makeStore(api: api, cache: cache)
         let sending = Task { await store.send("首条", delivery: nil) }
-        for _ in 0..<200 where api.promptCalls.isEmpty {
+        for _ in 0..<500 where api.promptCalls.isEmpty || continuation == nil {
             try? await Task.sleep(for: .milliseconds(2))
         }
         #expect(!api.promptCalls.isEmpty)
