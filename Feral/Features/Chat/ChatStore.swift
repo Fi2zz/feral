@@ -5,6 +5,14 @@ import SwiftusCredentials
 import SwiftusLLM
 import Observation
 
+/// 子代理一轮运行回传给 ChatStore 的回调集合。
+struct AgentRunCallbacks {
+    let onEvent: @MainActor (AgentProgressEvent) -> Void
+    let onLive: @MainActor (SubAgentLiveEvent) -> Void
+    let onMainTextDelta: @MainActor (String) -> Void
+    let onMainStreamReset: @MainActor () -> Void
+}
+
 /// 对话状态：消息、流式草稿、发送中、错误。对话只读，模型不写任何数据。
 @MainActor
 @Observable
@@ -81,6 +89,10 @@ final class ChatStore {
     private let contextLimitProvider: (() -> Int?)?
     private let selectedModelProvider: (@MainActor () -> ChatModel)?
     private let nowProvider: () -> Date
+    /// 子代理模式一轮执行入口；生产默认 nil 走 `runtime.runAgent`，测试可注入受控实现。
+    private let agentRunner: (@MainActor (
+        String, [LlmMessage], UUID, [LlmImage], Bool, AgentRunCallbacks
+    ) async throws -> AgentRunResult)?
     private(set) var isCompacting = false
     private(set) var pendingCompactionInstruction: String?
     private(set) var hasPendingCompaction = false
@@ -128,8 +140,12 @@ final class ChatStore {
         nowProvider: (() -> Date)? = nil,
         compactionStream: (@MainActor (
             String, String, UUID, [String: JSONValue]
-        ) async throws -> AsyncThrowingStream<LlmStreamEvent, Error>)? = nil
+        ) async throws -> AsyncThrowingStream<LlmStreamEvent, Error>)? = nil,
+        agentRunner: (@MainActor (
+            String, [LlmMessage], UUID, [LlmImage], Bool, AgentRunCallbacks
+        ) async throws -> AgentRunResult)? = nil
     ) {
+        self.agentRunner = agentRunner
         self.modelContext = modelContext
         self.runtime = runtime
         self.conversationStore = conversationStore
@@ -825,7 +841,9 @@ final class ChatStore {
         }
     }
 
-    /// 子代理模式：没有逐字流式，先显示工作过程，最后一次性落最终回答。
+    /// 子代理模式：过程照常走实时卡；主回答最终段经 `StreamTextBuffer` 流式渲染，
+    /// 落库始终以 `loop.run` 返回的最终文本为准（只写一次，绝不与流式草稿重复拼接）。
+    /// 溢出时复用 C1 滚动压缩并重试（最多 `maxOverflowRetries` 次），手动停止保留已流出部分并标 `wasStopped`。
     private func receiveAgent(
         history: [LlmMessage],
         question: String,
@@ -836,29 +854,87 @@ final class ChatStore {
     ) async {
         defer { clearStreamingState(run: run) }
         guard !interruptedForBackground else { return }
-        let liveGeneration = liveSubagents.beginTurn()
-        do {
-            let result = try await runtime.runAgent(
-                question: question,
-                conversation: history,
-                sessionID: turnConversationID,
-                images: images,
-                includesSearchResults: includesSearchResults,
-                questionBroker: questionBroker,
+        var currentHistory = history
+        var currentQuestion = question
+        var overflowRetries = 0
+
+        while true {
+            if _Concurrency.Task.isCancelled || interruptedForBackground {
+                return
+            }
+            // 每次尝试开启新的子代理实时世代，重试前清掉上一次失败尝试遗留的半截正文草稿。
+            let liveGeneration = liveSubagents.beginTurn()
+            if overflowRetries > 0 {
+                resetAgentMainStream(run: run)
+            }
+            let callbacks = AgentRunCallbacks(
                 onEvent: { [weak self] event in
                     self?.ingestAgent(event)
                 },
                 onLive: { [weak self] event in
                     self?.liveSubagents.ingest(event, generation: liveGeneration)
+                },
+                onMainTextDelta: { [weak self] delta in
+                    self?.ingestAgentMainTextDelta(delta, run: run)
+                },
+                onMainStreamReset: { [weak self] in
+                    self?.resetAgentMainStream(run: run)
                 }
             )
-            guard run == runGeneration else { return }
-            if Self.looksLikeToolMarkup(result.reply) {
+            do {
+                let result: AgentRunResult
+                if let agentRunner {
+                    result = try await agentRunner(
+                        currentQuestion,
+                        currentHistory,
+                        turnConversationID,
+                        images,
+                        includesSearchResults,
+                        callbacks
+                    )
+                } else {
+                    result = try await runtime.runAgent(
+                        question: currentQuestion,
+                        conversation: currentHistory,
+                        sessionID: turnConversationID,
+                        images: images,
+                        includesSearchResults: includesSearchResults,
+                        questionBroker: questionBroker,
+                        onEvent: callbacks.onEvent,
+                        onLive: callbacks.onLive,
+                        onMainTextDelta: callbacks.onMainTextDelta,
+                        onMainStreamReset: callbacks.onMainStreamReset
+                    )
+                }
+                guard run == runGeneration else { return }
+                if _Concurrency.Task.isCancelled {
+                    if !interruptedForBackground { finishPartialAgent(in: turnConversationID) }
+                    return
+                }
+                if Self.looksLikeToolMarkup(result.reply) {
+                    setAgentEnabled(false)
+                    recordFailure(
+                        "当前模型返回了无法解析的工具调用格式，已自动关闭子代理并切回普通对话。",
+                        in: turnConversationID
+                    )
+                    beginStreaming()
+                    await receive(
+                        history: history,
+                        question: question,
+                        images: images,
+                        includesSearchResults: includesSearchResults,
+                        run: run,
+                        turnConversationID: turnConversationID
+                    )
+                    return
+                }
+                commitAgentAnswer(result, in: turnConversationID)
+                return
+            } catch let error as LlmException where Self.isToolUnsupported(error) {
+                guard run == runGeneration else { return }
                 setAgentEnabled(false)
-                recordFailure(
-                    "当前模型返回了无法解析的工具调用格式，已自动关闭子代理并切回普通对话。",
-                    in: turnConversationID
-                )
+                recordFailure("当前模型不支持子代理，已自动切回普通对话。", in: turnConversationID)
+                beginStreaming()
                 await receive(
                     history: history,
                     question: question,
@@ -868,41 +944,72 @@ final class ChatStore {
                     turnConversationID: turnConversationID
                 )
                 return
-            }
-            commitAgentAnswer(result, in: turnConversationID)
-        } catch let error as LlmException where Self.isToolUnsupported(error) {
-            guard run == runGeneration else { return }
-            setAgentEnabled(false)
-            recordFailure("当前模型不支持子代理，已自动切回普通对话。", in: turnConversationID)
-            await receive(
-                history: history,
-                question: question,
-                images: images,
-                includesSearchResults: includesSearchResults,
-                run: run,
-                turnConversationID: turnConversationID
-            )
-        } catch is CancellationError {
-            guard run == runGeneration else { return }
-            if !interruptedForBackground {
-                finishPartialAgent(in: turnConversationID)
-            }
-        } catch {
-            guard run == runGeneration else { return }
-            let interrupted = ChatInterruption.shouldKeepPartial(
-                error: error,
-                taskCancelled: _Concurrency.Task.isCancelled,
-                interruptedForBackground: interruptedForBackground
-            )
-            if interrupted {
+            } catch is CancellationError {
+                guard run == runGeneration else { return }
                 if !interruptedForBackground {
                     finishPartialAgent(in: turnConversationID)
                 }
-            } else {
+            } catch {
+                guard run == runGeneration else { return }
+                let interrupted = ChatInterruption.shouldKeepPartial(
+                    error: error,
+                    taskCancelled: _Concurrency.Task.isCancelled,
+                    interruptedForBackground: interruptedForBackground
+                )
+                if interrupted {
+                    if !interruptedForBackground {
+                        finishPartialAgent(in: turnConversationID)
+                    }
+                    return
+                }
+                if ContextCompactor.isContextOverflowError(error), overflowRetries < Self.maxOverflowRetries {
+                    overflowRetries += 1
+                    _ = await performCompaction(
+                        in: turnConversationID,
+                        customInstruction: nil,
+                        trigger: .overflow,
+                        expectedRun: run
+                    )
+                    guard run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground else {
+                        if run == runGeneration, !interruptedForBackground, !_Concurrency.Task.isCancelled {
+                            finishPartialAgent(in: turnConversationID)
+                        }
+                        return
+                    }
+                    let multiplier: Double = overflowRetries == 1 ? 0.5 : 0.25
+                    currentHistory = assembleHistoryForCurrentTurn(
+                        turnConversationID: turnConversationID,
+                        droppingTrailingUser: true,
+                        budgetMultiplier: multiplier
+                    )
+                    let questionCap = max(256, Int(Double(currentContextLimit()) * (overflowRetries == 1 ? 0.35 : 0.2)))
+                    if ContextBudget.estimateTokens(currentQuestion) > questionCap {
+                        currentQuestion = ContextCompactor.truncateToTokenBudget(currentQuestion, maxTokens: questionCap)
+                    }
+                    continue
+                }
                 pendingTurn = nil
                 recordFailure(ErrorText.reason(error), in: turnConversationID)
+                return
             }
         }
+    }
+
+    /// 子代理主回答正文增量：只进 `streamBuffer` 更新临时 UI 显示，不直接写库。
+    private func ingestAgentMainTextDelta(_ delta: String, run: Int) {
+        guard run == runGeneration, isSending, !delta.isEmpty else { return }
+        if firstTextAt == nil { firstTextAt = Date() }
+        streamBuffer.append(text: delta)
+        publishStreamingIfDue()
+    }
+
+    /// 清掉当前主回答流式草稿（中间工具步前文本或失败重试草稿），不影响子代理卡片与进度事件。
+    private func resetAgentMainStream(run: Int) {
+        guard run == runGeneration else { return }
+        flushTask?.cancel()
+        flushTask = nil
+        streamBuffer.reset()
+        streamingText = ""
     }
 
     private func ingestAgent(_ event: AgentProgressEvent) {
@@ -924,17 +1031,54 @@ final class ChatStore {
                 trace: liveSubagents.states[index]?.snapshot()
             )
         }
+        let answer = result.reply.trimmingCharacters(in: .whitespacesAndNewlines)
         record(
             role: .assistant,
-            content: result.reply.isEmpty ? "（模型没返回内容）" : result.reply,
+            content: answer.isEmpty ? "（模型没返回内容）" : answer,
             subagentSnapshot: SubAgentSnapshotCodec.encode(runs),
             in: turnConversationID
         )
     }
 
+    /// 用户手动停止子代理模式：已流出的部分正文保留并标 `wasStopped`（不拼「（已停止）」）；
+    /// 还没流出任何正文时沿用原「已停止生成。」提示，且绝不设置 pendingTurn 触发自动重发。
     private func finishPartialAgent(in turnConversationID: UUID) {
         pendingTurn = nil
-        recordFailure("已停止生成。", in: turnConversationID)
+        flushStreaming()
+        let partial = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !partial.isEmpty else {
+            recordFailure("已停止生成。", in: turnConversationID)
+            return
+        }
+        let states = liveSubagents.states
+        let runs: [SubAgentRun] = states.keys.sorted().compactMap { key in
+            guard let state = states[key] else { return nil }
+            let status: String
+            switch state.phase {
+            case .success: status = "success"
+            case .stopped, .running: status = "stopped"
+            case .failed: status = "failed"
+            }
+            return SubAgentRun(
+                task: state.task,
+                status: status,
+                output: state.output,
+                rounds: state.rounds,
+                tools: state.tools,
+                name: state.name,
+                avatar: state.avatar,
+                trace: state.snapshot()
+            )
+        }
+        record(
+            role: .assistant,
+            content: partial,
+            reasoning: streamingReasoning,
+            reasoningSeconds: measuredReasoningSeconds(),
+            subagentSnapshot: SubAgentSnapshotCodec.encode(runs),
+            wasStopped: true,
+            in: turnConversationID
+        )
     }
 
     /// 边收边填。被取消时抛出去，交给上面按「已停止」收尾。

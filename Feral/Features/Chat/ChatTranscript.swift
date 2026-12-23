@@ -200,17 +200,24 @@ struct ChatTranscript: View {
             }
             if isAgentWorking {
                 if agentActivities.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("主代理正在工作，完成后显示回答")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if streamingText.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("主代理正在工作，完成后显示回答")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } else {
                     AgentRecruitCard(summaries: agentActivities.map(SubAgentSummary.live)) { summary, group in
                         subagentSelection = SubAgentSelection(selected: summary, group: group)
                     }
+                }
+                // 子代理卡片保留在上方；主回答最终段一旦开始流式就逐字渲染，不再等全部跑完一次性砸全文。
+                if !streamingText.isEmpty {
+                    Markdown(streamingMarkdown)
+                        .markdownTheme(FeralMarkdownTheme.streamingTheme)
                 }
             } else if TranscriptPresentation.showsLoadingIndicator(
                 isSending: isSending,

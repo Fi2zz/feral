@@ -119,7 +119,7 @@ final class RuntimeStore {
         )
     }
 
-    /// 子代理模式：主代理拆任务，子代理只读搜索，最后汇总。
+    /// 子代理模式：主代理拆任务，子代理只读搜索，最后汇总；主回答最终段支持流式增量。
     func runAgent(
         question: String,
         conversation: [LlmMessage],
@@ -128,7 +128,9 @@ final class RuntimeStore {
         includesSearchResults: Bool = false,
         questionBroker: AgentQuestionBroker,
         onEvent: @escaping @MainActor (AgentProgressEvent) -> Void,
-        onLive: @escaping @MainActor (SubAgentLiveEvent) -> Void
+        onLive: @escaping @MainActor (SubAgentLiveEvent) -> Void,
+        onMainTextDelta: (@MainActor (String) -> Void)? = nil,
+        onMainStreamReset: (@MainActor () -> Void)? = nil
     ) async throws -> AgentRunResult {
         guard let runtime else {
             throw RuntimeError.notBootstrapped
@@ -146,6 +148,26 @@ final class RuntimeStore {
         let live: @Sendable (SubAgentLiveEvent) -> Void = { event in
             _Concurrency.Task { @MainActor in
                 onLive(event)
+            }
+        }
+        // FeralRuntime.runAgent 内部自建 AgentRunner 不透传闭包，这里按 sessionID 注册主回答流式 relay，
+        // 本轮结束（含抛错/取消）后精准注销，绝不跨轮串流。
+        var relayToken: UUID?
+        if onMainTextDelta != nil || onMainStreamReset != nil {
+            let token = MainAgentStreamRelay.shared.register(
+                sessionID: sessionID,
+                onDelta: { delta in
+                    _Concurrency.Task { @MainActor in onMainTextDelta?(delta) }
+                },
+                onReset: {
+                    _Concurrency.Task { @MainActor in onMainStreamReset?() }
+                }
+            )
+            relayToken = token
+        }
+        defer {
+            if let relayToken {
+                MainAgentStreamRelay.shared.unregister(sessionID: sessionID, token: relayToken)
             }
         }
         do {
