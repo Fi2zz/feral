@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 会话操作菜单：置顶 / 重命名 / 删除 / 语音播报。
+/// 会话操作菜单：置顶 / 重命名 / 整理上下文 / 删除 / 语音播报。
 ///
 /// 做成一个带 label 的组件，工具栏和侧边历史列表都能直接用；
 /// 菜单内容交给系统 `Menu` 渲染，样式（Liquid Glass、红色删除）跟系统保持一致。
@@ -12,7 +12,12 @@ struct ConversationActionMenu<MenuLabel: View>: View {
     let onRename: () -> Void
     let onDelete: () -> Void
     let onToggleSpeech: () -> Void
+    /// 整理上下文入口；为 nil 时不显示该项（默认 nil 保证未传该闭包的旧调用点完全不受影响）。
+    let onCompactContext: ((String?) -> Void)?
     @ViewBuilder let label: () -> MenuLabel
+
+    @State private var isShowingCompactAlert = false
+    @State private var compactInstruction = ""
 
     init(
         isPinned: Bool,
@@ -22,6 +27,7 @@ struct ConversationActionMenu<MenuLabel: View>: View {
         onRename: @escaping () -> Void,
         onDelete: @escaping () -> Void,
         onToggleSpeech: @escaping () -> Void,
+        onCompactContext: ((String?) -> Void)? = nil,
         @ViewBuilder label: @escaping () -> MenuLabel
     ) {
         self.isPinned = isPinned
@@ -31,6 +37,7 @@ struct ConversationActionMenu<MenuLabel: View>: View {
         self.onRename = onRename
         self.onDelete = onDelete
         self.onToggleSpeech = onToggleSpeech
+        self.onCompactContext = onCompactContext
         self.label = label
     }
 
@@ -44,6 +51,14 @@ struct ConversationActionMenu<MenuLabel: View>: View {
             }
             Button(action: onRename) {
                 Label("重命名", systemImage: "pencil")
+            }
+            if onCompactContext != nil {
+                Button {
+                    compactInstruction = ""
+                    isShowingCompactAlert = true
+                } label: {
+                    Label("整理上下文…", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
             }
             Button(role: .destructive, action: onDelete) {
                 Label("删除", systemImage: "trash")
@@ -60,6 +75,16 @@ struct ConversationActionMenu<MenuLabel: View>: View {
             }
         } label: {
             label()
+        }
+        .alert("整理上下文", isPresented: $isShowingCompactAlert) {
+            TextField("侧重（可选，如：重点保留结论与数字）", text: $compactInstruction)
+            Button("取消", role: .cancel) {}
+            Button("整理") {
+                let trimmed = compactInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+                onCompactContext?(trimmed.isEmpty ? nil : trimmed)
+            }
+        } message: {
+            Text("可填写希望摘要侧重的内容，留空则按默认重点整理。早期原文仍保留在本机，不会删除。")
         }
     }
 }

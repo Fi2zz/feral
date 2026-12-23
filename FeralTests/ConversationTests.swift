@@ -62,7 +62,7 @@ struct ConversationTests {
         #expect(store.conversations.count == 2, "两段都在历史列表里")
     }
 
-    @Test("历史最多带最近 6 条")
+    @Test("预算充足时短历史不再硬切 6 条（超长截断由 token 预算测试覆盖）")
     func historyIsCapped() throws {
         let store = try makeStore()
         for index in 1...8 {
@@ -71,8 +71,8 @@ struct ConversationTests {
         store.reload()
 
         let history = store.recentTurns()
-        #expect(history.count == 6)
-        #expect(history.first?.content == "第 3 句")
+        #expect(history.count == 8)
+        #expect(history.first?.content == "第 1 句")
         #expect(history.last?.content == "第 8 句")
     }
 

@@ -86,6 +86,7 @@ enum ChatModelsDevMapper {
             let efforts = reasoningEfforts(from: raw.reasoningOptions)
             let note = curatedNotes[id]
                 ?? derivedNote(acceptsImages: acceptsImages, context: raw.limit?.context)
+            let contextLimit = raw.limit?.context.flatMap { $0 > 0 ? $0 : nil }
 
             return ChatModel(
                 id: id,
@@ -93,7 +94,9 @@ enum ChatModelsDevMapper {
                 note: note,
                 apiStyle: apiStyle,
                 reasoningEfforts: efforts,
-                acceptsImages: acceptsImages
+                acceptsImages: acceptsImages,
+                contextLimit: contextLimit ?? ChatProviderProfile.openCodeGo.models
+                    .first(where: { $0.id == id })?.contextLimit
             )
         }
 

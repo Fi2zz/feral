@@ -107,7 +107,8 @@ struct ChatStopTests {
         let reply = try #require(store.messages.last)
         #expect(reply.role == .assistant)
         #expect(reply.content.contains("半截"))
-        #expect(reply.content.hasSuffix("（已停止）"))
+        #expect(reply.wasStopped)
+        #expect(!reply.content.hasSuffix("（已停止）"))
         #expect(!store.isSending)
         #expect(!store.isSearching)
     }

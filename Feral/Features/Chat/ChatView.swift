@@ -44,7 +44,8 @@ struct ChatView: View {
                     onDismissFailure: { id in store.deleteFailure(id) },
                     onStopSubagent: { id in store.stopSubagent(id) },
                     bubbleMaxWidth: width * 0.8,
-                    pinnedID: scroll.pinnedID
+                    pinnedID: scroll.pinnedID,
+                    contextSummary: store.contextSummary
                 )
             }
             .overlay {
@@ -166,6 +167,22 @@ struct ChatView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        if let status = store.compactionStatusText {
+            HStack(spacing: 6) {
+                if status != "已预约整理上下文" {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.secondary.opacity(0.1), in: .capsule)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityIdentifier("chat.compactionStatus")
+        }
         if store.isSending,
            store.isAgentEnabled,
            !agentActivityModel.subagents.isEmpty {
@@ -194,6 +211,9 @@ struct ChatView: View {
                 } else {
                     speechEnabled.toggle()
                 }
+            },
+            onCompactContext: { instruction in
+                _Concurrency.Task { await store.compactContext(instruction: instruction) }
             }
         ) {
             Image(systemName: "ellipsis")

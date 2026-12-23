@@ -37,6 +37,10 @@ final class KimiChatMessage {
     /// 必须是可选：给已有库新增非可选枚举字段时，SwiftData 的轻量迁移会留下
     /// `Optional<Any>`，首次读取直接崩溃。
     var scope: ChatScope?
+    /// 助手这条回答是否被用户中途停止。停止标记只作状态，不再拼进 `content` 喂回模型。
+    var wasStopped: Bool = false
+    /// 预留：用户消息使用的技能胶囊标识（C3 技能胶囊写入，旧消息为 nil）。
+    var skillBadge: String? = nil
 
     /// 这条消息携带的附件；删消息时一起删。
     @Relationship(deleteRule: .cascade, inverse: \ChatAttachment.message)
@@ -62,7 +66,9 @@ final class KimiChatMessage {
         subagentSnapshot: String = "",
         createdAt: Date = Date(),
         conversationID: UUID = KimiChatMessage.legacyConversation,
-        scope: ChatScope = .chat
+        scope: ChatScope = .chat,
+        wasStopped: Bool = false,
+        skillBadge: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -74,5 +80,7 @@ final class KimiChatMessage {
         self.createdAt = createdAt
         self.conversationID = conversationID
         self.scope = scope
+        self.wasStopped = wasStopped
+        self.skillBadge = skillBadge
     }
 }

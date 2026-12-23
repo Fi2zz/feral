@@ -156,7 +156,8 @@ extension ChatProviderProfile {
                 title: "Kimi K3",
                 note: "Kimi 旗舰，1M 上下文，仅 max 推理",
                 reasoningEfforts: [.max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "kimi-k3.1-pro",
@@ -222,6 +223,8 @@ struct ChatModel: Hashable, Identifiable, Sendable {
     var acceptsThinkingToggle = false
     /// 能不能收图片（多模态）。不确定的模型一律 false，避免把图片发给纯文本端点。
     var acceptsImages = false
+    /// 模型上下文窗口 token 上限（来自 models.dev `limit.context`）。未知时 nil，走保守默认预算。
+    var contextLimit: Int? = nil
 
     var acceptsReasoningEffort: Bool { !reasoningEfforts.isEmpty }
 
@@ -243,7 +246,7 @@ struct ChatModel: Hashable, Identifiable, Sendable {
 
 extension ChatModel: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, title, note, apiStyle, reasoningEfforts, acceptsThinkingToggle, acceptsImages
+        case id, title, note, apiStyle, reasoningEfforts, acceptsThinkingToggle, acceptsImages, contextLimit
     }
 
     init(from decoder: any Decoder) throws {
@@ -256,6 +259,7 @@ extension ChatModel: Codable {
         reasoningEfforts = try container.decodeIfPresent([ReasoningEffort].self, forKey: .reasoningEfforts) ?? []
         acceptsThinkingToggle = try container.decodeIfPresent(Bool.self, forKey: .acceptsThinkingToggle) ?? false
         acceptsImages = try container.decodeIfPresent(Bool.self, forKey: .acceptsImages) ?? false
+        contextLimit = try container.decodeIfPresent(Int.self, forKey: .contextLimit)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -267,6 +271,7 @@ extension ChatModel: Codable {
         try container.encode(reasoningEfforts, forKey: .reasoningEfforts)
         try container.encode(acceptsThinkingToggle, forKey: .acceptsThinkingToggle)
         try container.encode(acceptsImages, forKey: .acceptsImages)
+        try container.encodeIfPresent(contextLimit, forKey: .contextLimit)
     }
 }
 

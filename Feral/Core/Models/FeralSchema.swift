@@ -6,6 +6,7 @@ enum FeralSchema {
     static let models: [any PersistentModel.Type] = [
         KimiChatMessage.self,
         ChatAttachment.self,
+        ChatContextSummary.self,
     ]
 
     static func makeContainer(inMemory: Bool = false) throws -> ModelContainer {
