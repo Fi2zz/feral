@@ -19,6 +19,8 @@ struct ChatComposerHost: View {
     /// 按住说话前停播；列表根页没有播报状态，保持默认空实现。
     var onWillStartRecording: () -> Void = {}
     var sessionKey: VoiceSessionKey? = nil
+    /// 外部草稿注入（如追问建议 chip 点击）：token 变化时若草稿为空则填入，非空则换行追加（绝不覆盖已有输入）。
+    var draftInjection: (text: String, token: Int)? = nil
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -63,6 +65,10 @@ struct ChatComposerHost: View {
         .onChange(of: resetToken) { _, _ in
             draft = ""
             attachments = []
+        }
+        .onChange(of: draftInjection?.token) { _, _ in
+            guard let draftInjection else { return }
+            draft = Self.mergedDraft(current: draft, injected: draftInjection.text)
         }
         .onChange(of: scenePhase) { _, phase in
             ScreenAwakeController.shared.setForegroundActive(phase == .active)
@@ -120,6 +126,15 @@ struct ChatComposerHost: View {
 
     private var imagesAllowed: Bool {
         allowsAttachments && allowsImages
+    }
+
+    /// 外部文本填入草稿规则：空草稿直接填入；非空草稿按 `typeBelow` 换行追加，绝不覆盖已有输入。
+    static func mergedDraft(current: String, injected: String) -> String {
+        guard !injected.isEmpty else { return current }
+        if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return injected
+        }
+        return current + "\n" + injected
     }
 
     private func configureVoice() {

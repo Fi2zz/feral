@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Chat 根页：本地会话列表，底部是本轮新会话的输入框。顶栏由 HomeView 统一绘制。
 struct ConversationListView: View {
@@ -15,6 +16,7 @@ struct ConversationListView: View {
     @State private var keyboardVisible = false
     @State private var toast = ChatToastModel()
     @State private var voiceDraftID = UUID()
+    @State private var sharePayload: RemoteSharePayload?
 
     var body: some View {
         List {
@@ -62,6 +64,13 @@ struct ConversationListView: View {
         .toolbar(.hidden, for: .navigationBar)
         .observesKeyboardVisibility($keyboardVisible)
         .chatToast(toast)
+        .sheet(item: $sharePayload) { payload in
+            if let url = payload.fileURL {
+                RemoteShareSheet(items: [url])
+            } else if let text = payload.text {
+                RemoteShareSheet(items: [text])
+            }
+        }
     }
 
     private var conversations: [ConversationSummary] {
@@ -126,6 +135,23 @@ struct ConversationListView: View {
             } label: {
                 Label("重命名", systemImage: "pencil")
             }
+            if store != nil {
+                Button {
+                    _Concurrency.Task { await store?.regenerateTitle(for: conversation.id) }
+                } label: {
+                    Label("重新生成标题", systemImage: "arrow.triangle.2.circlepath")
+                }
+                Button {
+                    exportMarkdown(conversation)
+                } label: {
+                    Label("导出 Markdown", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    copyMarkdown(conversation)
+                } label: {
+                    Label("复制为 Markdown", systemImage: "doc.on.doc")
+                }
+            }
             Button(role: .destructive) {
                 onDelete(conversation.id)
             } label: {
@@ -137,5 +163,25 @@ struct ConversationListView: View {
     private func isWorking(_ conversation: ConversationSummary) -> Bool {
         guard let store else { return false }
         return store.isSending && conversation.id == store.conversationID
+    }
+
+    private func exportMarkdown(_ conversation: ConversationSummary) {
+        guard let store else { return }
+        do {
+            let markdown = store.markdownForConversation(conversation.id, includeReasoning: true)
+            let url = try ChatMarkdownExporter.writeTemporaryMarkdownFile(
+                title: conversation.title,
+                markdown: markdown
+            )
+            sharePayload = RemoteSharePayload(fileURL: url)
+        } catch {
+            toast.show("导出 Markdown 失败，请重试")
+        }
+    }
+
+    private func copyMarkdown(_ conversation: ConversationSummary) {
+        guard let store else { return }
+        UIPasteboard.general.string = store.markdownForConversation(conversation.id, includeReasoning: true)
+        toast.show("已复制 Markdown")
     }
 }

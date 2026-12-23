@@ -46,6 +46,8 @@ final class ChatStore {
     private(set) var linkFetchSummary: String?
     /// 当前选中的技能胶囊（UI 点选设置；单次发送用一次后清空）。
     var activeSkill: ChatSkill?
+    /// 输入框上方的追问建议 chips；开始发送、停止、切会话或手动清空时立即清空。
+    private(set) var followUpSuggestions: [String] = []
     /// 当前会话里还没说过话。
     var conversationIsEmpty: Bool { messages.isEmpty }
 
@@ -68,6 +70,8 @@ final class ChatStore {
     /// 用户改过的会话元数据；和消息分开存，列表排序与标题要用。
     private var pinnedIDs: Set<UUID> = []
     private var customTitles: [UUID: String] = [:]
+    /// 模型生成的自动标题缓存（独立存储，与 customTitles 分开）。
+    private var generatedTitles: [UUID: String] = [:]
     private var inFlight: _Concurrency.Task<Void, Never>?
     /// 每次用户离开当前轮（新会话 / 切会话 / 删当前会话）就 +1。
     /// 旧任务迟到的收尾对不上号就直接作废，不落库、不改界面。
@@ -93,6 +97,14 @@ final class ChatStore {
     private let agentRunner: (@MainActor (
         String, [LlmMessage], UUID, [LlmImage], Bool, AgentRunCallbacks
     ) async throws -> AgentRunResult)?
+    /// 自动/重新生成标题的非流式轻量请求（system, prompt, sessionID）-> 原始标题；测试可注入假闭包。
+    private let titleGenerationRunner: @MainActor (String, String, UUID) async throws -> String
+    /// 追问建议的非流式轻量请求（system, prompt, sessionID）-> 原始 JSON 数组字符串；测试可注入假闭包。
+    private let followUpRunner: @MainActor (String, String, UUID) async throws -> String
+    private var autoTitleTasks: [UUID: _Concurrency.Task<Void, Never>] = [:]
+    private var autoTitleTokens: [UUID: UUID] = [:]
+    private var followUpTask: _Concurrency.Task<Void, Never>?
+    private var activeFollowUpToken: UUID?
     private(set) var isCompacting = false
     private(set) var pendingCompactionInstruction: String?
     private(set) var hasPendingCompaction = false
@@ -143,9 +155,13 @@ final class ChatStore {
         ) async throws -> AsyncThrowingStream<LlmStreamEvent, Error>)? = nil,
         agentRunner: (@MainActor (
             String, [LlmMessage], UUID, [LlmImage], Bool, AgentRunCallbacks
-        ) async throws -> AgentRunResult)? = nil
+        ) async throws -> AgentRunResult)? = nil,
+        titleGenerationRunner: (@MainActor (String, String, UUID) async throws -> String)? = nil,
+        followUpRunner: (@MainActor (String, String, UUID) async throws -> String)? = nil
     ) {
         self.agentRunner = agentRunner
+        self.titleGenerationRunner = titleGenerationRunner ?? ChatLightRequest.defaultRunner(runtime: runtime)
+        self.followUpRunner = followUpRunner ?? ChatLightRequest.defaultRunner(runtime: runtime)
         self.modelContext = modelContext
         self.runtime = runtime
         self.conversationStore = conversationStore
@@ -232,7 +248,12 @@ final class ChatStore {
 
     /// 跨会话搜消息正文；给搜索页用。
     func searchMessages(_ query: String) -> [ConversationSearchResult] {
-        ConversationSearch.results(for: query, in: allMessages, titles: customTitles)
+        ConversationSearch.results(
+            for: query,
+            in: allMessages,
+            titles: customTitles,
+            generatedTitles: generatedTitles
+        )
     }
 
     /// 开新会话：干净的一屏，模型的上下文从零开始。旧会话进历史列表，一条不丢。
@@ -258,6 +279,10 @@ final class ChatStore {
 
     /// 删掉整段会话。删的是当前那段就顺手开一段新的，不留空白状态。
     func deleteConversation(_ id: UUID) {
+        autoTitleTasks[id]?.cancel()
+        autoTitleTasks[id] = nil
+        autoTitleTokens[id] = nil
+        if id == conversationID { clearFollowUpSuggestions() }
         ConversationMetadataStore.remove(id, in: defaults)
         ContextCompactor.deleteSummaries(for: id, in: modelContext)
         let doomed = allMessages.filter { $0.conversationID == id }
@@ -288,7 +313,8 @@ final class ChatStore {
             from: allMessages,
             limit: .max,
             pinned: pinnedIDs,
-            titles: customTitles
+            titles: customTitles,
+            generatedTitles: generatedTitles
         ).map { summary in
             ConversationStorage(
                 id: summary.id,
@@ -333,15 +359,176 @@ final class ChatStore {
         customTitles[id]
     }
 
+    // MARK: - 语义标题、Markdown 导出与追问建议
+
+    /// 手动「重新生成标题」：即使已有 generatedTitles 也重生成；只写 `generatedTitles`，绝不覆盖手动 `titles`。
+    /// 会取消同一会话正在进行中的自动生成标题任务，并用 token 保证迟到的旧任务不写回。
+    func regenerateTitle(for id: UUID? = nil) async {
+        let targetID = id ?? conversationID
+        autoTitleTasks[targetID]?.cancel()
+        autoTitleTasks[targetID] = nil
+        let token = UUID()
+        autoTitleTokens[targetID] = token
+        let runner = titleGenerationRunner
+        let snapshot = storedMessages(in: targetID)
+        _ = await ChatTitleGenerator.generateAndStore(
+            for: targetID,
+            messages: snapshot,
+            force: true,
+            defaults: defaults,
+            runner: runner,
+            shouldContinue: { [weak self] in
+                guard let self else { return false }
+                return self.autoTitleTokens[targetID] == token
+                    && self.allMessages.contains { $0.conversationID == targetID }
+            }
+        )
+        if autoTitleTokens[targetID] == token {
+            autoTitleTokens[targetID] = nil
+            autoTitleTasks[targetID] = nil
+            reload()
+        }
+    }
+
+    /// 立即清空追问建议并取消进行中的生成任务（迟到的结果因 token 失效被丢弃）。
+    func clearFollowUpSuggestions() {
+        activeFollowUpToken = nil
+        followUpTask?.cancel()
+        followUpTask = nil
+        followUpSuggestions = []
+    }
+
+    /// 导出指定会话的 Markdown（标题与列表一致，过滤 failure 行）。
+    func markdownForConversation(_ id: UUID, includeReasoning: Bool = true) -> String {
+        let title = conversations.first(where: { $0.id == id })?.title
+            ?? ConversationLog.displayTitle(
+                for: id,
+                in: allMessages,
+                titles: customTitles,
+                generatedTitles: generatedTitles
+            )
+        let items = ConversationLog.messages(allMessages, in: id)
+        return ChatMarkdownExporter.markdown(title: title, messages: items, includeReasoning: includeReasoning)
+    }
+
+    /// 一轮 assistant 正常完成（非手动停止、非 failure）落库且发送状态已收尾（`isSending == false`）后的统一收尾钩子。
+    /// 普通对话 `receive` 与 agent 模式 `receiveAgent` 都汇聚到这里；钩子本身立即返回，不阻塞发送与流式收尾。
+    private func handleTurnCompleted(_ completed: KimiChatMessage, in targetConversationID: UUID, run: Int) {
+        guard run == runGeneration,
+              conversationID == targetConversationID,
+              !isSending,
+              !interruptedForBackground
+        else { return }
+
+        scheduleAutoTitleIfNeeded(in: targetConversationID)
+        scheduleFollowUpSuggestions(after: completed, in: targetConversationID, run: run)
+    }
+
+    private func scheduleAutoTitleIfNeeded(in targetConversationID: UUID) {
+        guard ChatTitleGenerator.isEnabled(in: defaults) else { return }
+        guard ConversationMetadataStore.manualTitle(for: targetConversationID, in: defaults) == nil,
+              ConversationMetadataStore.generatedTitle(for: targetConversationID, in: defaults) == nil
+        else { return }
+
+        autoTitleTasks[targetConversationID]?.cancel()
+        let token = UUID()
+        autoTitleTokens[targetConversationID] = token
+        let runner = titleGenerationRunner
+        let taskDefaults = defaults
+        let snapshot = storedMessages(in: targetConversationID)
+        autoTitleTasks[targetConversationID] = _Concurrency.Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await ChatTitleGenerator.generateAndStore(
+                for: targetConversationID,
+                messages: snapshot,
+                force: false,
+                defaults: taskDefaults,
+                runner: runner,
+                shouldContinue: { [weak self] in
+                    guard let self else { return false }
+                    return self.autoTitleTokens[targetConversationID] == token
+                        && self.allMessages.contains { $0.conversationID == targetConversationID }
+                }
+            )
+            guard self.autoTitleTokens[targetConversationID] == token else { return }
+            self.autoTitleTokens[targetConversationID] = nil
+            self.autoTitleTasks[targetConversationID] = nil
+            self.reload()
+        }
+    }
+
+    private func scheduleFollowUpSuggestions(after message: KimiChatMessage, in targetConversationID: UUID, run: Int) {
+        guard FollowUpSuggester.isEnabled(in: defaults),
+              message.role == .assistant,
+              !message.wasStopped,
+              !isSending
+        else { return }
+
+        followUpTask?.cancel()
+        followUpSuggestions = []
+        let token = UUID()
+        activeFollowUpToken = token
+        let runner = followUpRunner
+        let prompt = FollowUpSuggester.userPrompt(messages: storedMessages(in: targetConversationID))
+        guard !prompt.isEmpty else {
+            activeFollowUpToken = nil
+            return
+        }
+        let systemPrompt = FollowUpSuggester.systemPrompt
+        let expectedRun = run
+        let expectedLastMessageID = message.id
+
+        followUpTask = _Concurrency.Task { @MainActor [weak self] in
+            guard let self else { return }
+            let raw: String
+            do {
+                raw = try await ChatLightRequest.runWithTimeout(seconds: 9) {
+                    try await runner(systemPrompt, prompt, targetConversationID)
+                }
+            } catch {
+                if self.activeFollowUpToken == token {
+                    self.activeFollowUpToken = nil
+                    self.followUpTask = nil
+                }
+                return
+            }
+
+            let lastNonFailureID = self.messages.last(where: { $0.role != .failure })?.id
+            let stillValid = !_Concurrency.Task.isCancelled
+                && self.activeFollowUpToken == token
+                && self.runGeneration == expectedRun
+                && self.conversationID == targetConversationID
+                && !self.isSending
+                && !self.interruptedForBackground
+                && lastNonFailureID == expectedLastMessageID
+
+            guard stillValid else {
+                // 只清理仍属于自己的状态：绝不误清新一轮已生成/正在生成的新建议。
+                if self.activeFollowUpToken == token {
+                    self.followUpSuggestions = []
+                    self.activeFollowUpToken = nil
+                    self.followUpTask = nil
+                }
+                return
+            }
+
+            self.followUpSuggestions = FollowUpSuggester.parse(raw)
+            self.activeFollowUpToken = nil
+            self.followUpTask = nil
+        }
+    }
+
     private func apply(all: [KimiChatMessage]) {
         allMessages = all
         pinnedIDs = ConversationMetadataStore.pinnedIDs(in: defaults)
         customTitles = ConversationMetadataStore.titles(in: defaults)
+        generatedTitles = ConversationMetadataStore.generatedTitles(in: defaults)
         messages = ConversationLog.messages(all, in: conversationID)
         conversations = ConversationLog.summaries(
             from: all,
             pinned: pinnedIDs,
-            titles: customTitles
+            titles: customTitles,
+            generatedTitles: generatedTitles
         )
     }
 
@@ -373,6 +560,7 @@ final class ChatStore {
         recordUserMessage: Bool = true,
         skill: ChatSkill? = nil
     ) async {
+        clearFollowUpSuggestions()
         let selectedSkill = skill ?? (recordUserMessage ? activeSkill : nil)
         let run = runGeneration
         await startSend(
@@ -413,6 +601,7 @@ final class ChatStore {
         let skillBadge = skillBadgeOverride ?? skill.map { $0.title.isEmpty ? $0.name : $0.title }
 
         guard !text.isEmpty || !attachments.isEmpty || skillBlock != nil, !isSending else { return }
+        clearFollowUpSuggestions()
         isSending = true
         linkFetchSummary = nil
         interruptedForBackground = false
@@ -640,8 +829,9 @@ final class ChatStore {
         let images = attachments.compactMap(\.llmImage)
         beginStreaming()
 
+        let completedMessage: KimiChatMessage?
         if isAgentEnabled {
-            await receiveAgent(
+            completedMessage = await receiveAgent(
                 history: history,
                 question: requestQuestion,
                 images: images,
@@ -650,7 +840,7 @@ final class ChatStore {
                 turnConversationID: turnConversationID
             )
         } else {
-            await receive(
+            completedMessage = await receive(
                 history: history,
                 question: requestQuestion,
                 images: images,
@@ -659,6 +849,8 @@ final class ChatStore {
                 turnConversationID: turnConversationID
             )
         }
+        guard run == runGeneration, let completedMessage else { return }
+        handleTurnCompleted(completedMessage, in: turnConversationID, run: run)
     }
 
     /// DeepSeek 等模型的原生工具格式；正常回答里不会出现 DSML。
@@ -686,6 +878,7 @@ final class ChatStore {
 
     /// 停止生成。已经收到的部分照实留下，标一下是被停的。
     func stop() {
+        clearFollowUpSuggestions()
         pendingTurn = nil
         isSearching = false
         linkFetchSummary = nil
@@ -697,6 +890,7 @@ final class ChatStore {
     /// 离开当前轮：取消整轮发送，旧任务迟到的收尾因世代过期而作废。
     private func abortTurn() {
         runGeneration += 1
+        clearFollowUpSuggestions()
         pendingTurn = nil
         queuedCompactionTask?.cancel()
         queuedCompactionTask = nil
@@ -756,6 +950,7 @@ final class ChatStore {
 
     /// 收流：正文增量拼成答案，思考增量单独走，收完写一条助手消息。
     /// 若遇上下文窗口溢出，强制压缩一次并重发本轮，最多重试 2 次，仍失败走原错误展示。
+    /// 返回正常完成（非手动停止、非失败）落库的助手消息；其余路径返回 nil。
     private func receive(
         history: [LlmMessage],
         question: String,
@@ -763,9 +958,9 @@ final class ChatStore {
         includesSearchResults: Bool,
         run: Int,
         turnConversationID: UUID
-    ) async {
+    ) async -> KimiChatMessage? {
         defer { clearStreamingState(run: run) }
-        guard !interruptedForBackground else { return }
+        guard !interruptedForBackground else { return nil }
         var currentHistory = history
         var currentQuestion = question
         var overflowRetries = 0
@@ -779,7 +974,7 @@ final class ChatStore {
                 pendingTurn = nil
                 let fallback = LlmException("chat", "context length exceeded", statusCode: 413)
                 recordFailure(ErrorText.reason(lastOverflowError ?? fallback), in: turnConversationID)
-                return
+                return nil
             }
             lastSentSignature = signature
             if overflowRetries > 0 {
@@ -795,11 +990,10 @@ final class ChatStore {
                     includesSearchResults
                 )
                 try await consume(events)
-                guard run == runGeneration else { return }
-                commitAnswer(in: turnConversationID)
-                return
+                guard run == runGeneration else { return nil }
+                return commitAnswer(in: turnConversationID)
             } catch {
-                guard run == runGeneration else { return }
+                guard run == runGeneration else { return nil }
                 let interrupted = ChatInterruption.shouldKeepPartial(
                     error: error,
                     taskCancelled: _Concurrency.Task.isCancelled,
@@ -808,7 +1002,7 @@ final class ChatStore {
                 if interrupted {
                     // 后台中断不留半截，回前台自动重发；用户主动停止才留。
                     if !interruptedForBackground { finishPartial(in: turnConversationID) }
-                    return
+                    return nil
                 }
                 if ContextCompactor.isContextOverflowError(error), overflowRetries < Self.maxOverflowRetries {
                     overflowRetries += 1
@@ -820,7 +1014,7 @@ final class ChatStore {
                         trigger: .overflow,
                         expectedRun: run
                     )
-                    guard run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground else { return }
+                    guard run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground else { return nil }
                     let multiplier: Double = overflowRetries == 1 ? 0.5 : 0.25
                     currentHistory = assembleHistoryForCurrentTurn(
                         turnConversationID: turnConversationID,
@@ -836,7 +1030,7 @@ final class ChatStore {
                 }
                 pendingTurn = nil
                 recordFailure(ErrorText.reason(error), in: turnConversationID)
-                return
+                return nil
             }
         }
     }
@@ -844,6 +1038,7 @@ final class ChatStore {
     /// 子代理模式：过程照常走实时卡；主回答最终段经 `StreamTextBuffer` 流式渲染，
     /// 落库始终以 `loop.run` 返回的最终文本为准（只写一次，绝不与流式草稿重复拼接）。
     /// 溢出时复用 C1 滚动压缩并重试（最多 `maxOverflowRetries` 次），手动停止保留已流出部分并标 `wasStopped`。
+    /// 返回正常完成落库的助手消息；手动停止、失败、取消或世代过期返回 nil。
     private func receiveAgent(
         history: [LlmMessage],
         question: String,
@@ -851,16 +1046,16 @@ final class ChatStore {
         includesSearchResults: Bool,
         run: Int,
         turnConversationID: UUID
-    ) async {
+    ) async -> KimiChatMessage? {
         defer { clearStreamingState(run: run) }
-        guard !interruptedForBackground else { return }
+        guard !interruptedForBackground else { return nil }
         var currentHistory = history
         var currentQuestion = question
         var overflowRetries = 0
 
         while true {
             if _Concurrency.Task.isCancelled || interruptedForBackground {
-                return
+                return nil
             }
             // 每次尝试开启新的子代理实时世代，重试前清掉上一次失败尝试遗留的半截正文草稿。
             let liveGeneration = liveSubagents.beginTurn()
@@ -906,10 +1101,10 @@ final class ChatStore {
                         onMainStreamReset: callbacks.onMainStreamReset
                     )
                 }
-                guard run == runGeneration else { return }
+                guard run == runGeneration else { return nil }
                 if _Concurrency.Task.isCancelled {
                     if !interruptedForBackground { finishPartialAgent(in: turnConversationID) }
-                    return
+                    return nil
                 }
                 if Self.looksLikeToolMarkup(result.reply) {
                     setAgentEnabled(false)
@@ -918,7 +1113,7 @@ final class ChatStore {
                         in: turnConversationID
                     )
                     beginStreaming()
-                    await receive(
+                    return await receive(
                         history: history,
                         question: question,
                         images: images,
@@ -926,16 +1121,14 @@ final class ChatStore {
                         run: run,
                         turnConversationID: turnConversationID
                     )
-                    return
                 }
-                commitAgentAnswer(result, in: turnConversationID)
-                return
+                return commitAgentAnswer(result, in: turnConversationID)
             } catch let error as LlmException where Self.isToolUnsupported(error) {
-                guard run == runGeneration else { return }
+                guard run == runGeneration else { return nil }
                 setAgentEnabled(false)
                 recordFailure("当前模型不支持子代理，已自动切回普通对话。", in: turnConversationID)
                 beginStreaming()
-                await receive(
+                return await receive(
                     history: history,
                     question: question,
                     images: images,
@@ -943,14 +1136,13 @@ final class ChatStore {
                     run: run,
                     turnConversationID: turnConversationID
                 )
-                return
             } catch is CancellationError {
-                guard run == runGeneration else { return }
+                guard run == runGeneration else { return nil }
                 if !interruptedForBackground {
                     finishPartialAgent(in: turnConversationID)
                 }
             } catch {
-                guard run == runGeneration else { return }
+                guard run == runGeneration else { return nil }
                 let interrupted = ChatInterruption.shouldKeepPartial(
                     error: error,
                     taskCancelled: _Concurrency.Task.isCancelled,
@@ -960,7 +1152,7 @@ final class ChatStore {
                     if !interruptedForBackground {
                         finishPartialAgent(in: turnConversationID)
                     }
-                    return
+                    return nil
                 }
                 if ContextCompactor.isContextOverflowError(error), overflowRetries < Self.maxOverflowRetries {
                     overflowRetries += 1
@@ -974,7 +1166,7 @@ final class ChatStore {
                         if run == runGeneration, !interruptedForBackground, !_Concurrency.Task.isCancelled {
                             finishPartialAgent(in: turnConversationID)
                         }
-                        return
+                        return nil
                     }
                     let multiplier: Double = overflowRetries == 1 ? 0.5 : 0.25
                     currentHistory = assembleHistoryForCurrentTurn(
@@ -990,7 +1182,7 @@ final class ChatStore {
                 }
                 pendingTurn = nil
                 recordFailure(ErrorText.reason(error), in: turnConversationID)
-                return
+                return nil
             }
         }
     }
@@ -1016,7 +1208,8 @@ final class ChatStore {
         agentProgress.append(event)
     }
 
-    private func commitAgentAnswer(_ result: AgentRunResult, in turnConversationID: UUID) {
+    @discardableResult
+    private func commitAgentAnswer(_ result: AgentRunResult, in turnConversationID: UUID) -> KimiChatMessage {
         pendingTurn = nil
         let runs = result.subagents.enumerated().map { index, run in
             SubAgentRun(
@@ -1032,7 +1225,7 @@ final class ChatStore {
             )
         }
         let answer = result.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        record(
+        return record(
             role: .assistant,
             content: answer.isEmpty ? "（模型没返回内容）" : answer,
             subagentSnapshot: SubAgentSnapshotCodec.encode(runs),
@@ -1184,11 +1377,12 @@ final class ChatStore {
     }
 
     /// 流正常收完：落一条助手消息。空回复也如实说，不留一条看不出所以然的气泡。
-    private func commitAnswer(in turnConversationID: UUID) {
+    @discardableResult
+    private func commitAnswer(in turnConversationID: UUID) -> KimiChatMessage {
         pendingTurn = nil
         flushStreaming()
         let answer = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        record(
+        return record(
             role: .assistant,
             content: answer.isEmpty ? "（模型没返回内容）" : answer,
             reasoning: streamingReasoning,
@@ -1532,7 +1726,8 @@ final class ChatStore {
         conversations = ConversationLog.summaries(
             from: allMessages,
             pinned: pinnedIDs,
-            titles: customTitles
+            titles: customTitles,
+            generatedTitles: generatedTitles
         )
         return message
     }

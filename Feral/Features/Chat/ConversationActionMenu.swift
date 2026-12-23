@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 会话操作菜单：置顶 / 重命名 / 整理上下文 / 删除 / 语音播报。
+/// 会话操作菜单：置顶 / 重命名 / 整理上下文 / 语义标题与导出 / 删除 / 语音播报。
 ///
 /// 做成一个带 label 的组件，工具栏和侧边历史列表都能直接用；
 /// 菜单内容交给系统 `Menu` 渲染，样式（Liquid Glass、红色删除）跟系统保持一致。
@@ -14,6 +14,12 @@ struct ConversationActionMenu<MenuLabel: View>: View {
     let onToggleSpeech: () -> Void
     /// 整理上下文入口；为 nil 时不显示该项（默认 nil 保证未传该闭包的旧调用点完全不受影响）。
     let onCompactContext: ((String?) -> Void)?
+    /// 重新生成标题；为 nil 时不显示该项。
+    let onRegenerateTitle: (() -> Void)?
+    /// 导出 Markdown 文件；为 nil 时不显示该项。
+    let onExportMarkdown: (() -> Void)?
+    /// 复制为 Markdown 到剪贴板；为 nil 时不显示该项。
+    let onCopyMarkdown: (() -> Void)?
     @ViewBuilder let label: () -> MenuLabel
 
     @State private var isShowingCompactAlert = false
@@ -28,6 +34,9 @@ struct ConversationActionMenu<MenuLabel: View>: View {
         onDelete: @escaping () -> Void,
         onToggleSpeech: @escaping () -> Void,
         onCompactContext: ((String?) -> Void)? = nil,
+        onRegenerateTitle: (() -> Void)? = nil,
+        onExportMarkdown: (() -> Void)? = nil,
+        onCopyMarkdown: (() -> Void)? = nil,
         @ViewBuilder label: @escaping () -> MenuLabel
     ) {
         self.isPinned = isPinned
@@ -38,6 +47,9 @@ struct ConversationActionMenu<MenuLabel: View>: View {
         self.onDelete = onDelete
         self.onToggleSpeech = onToggleSpeech
         self.onCompactContext = onCompactContext
+        self.onRegenerateTitle = onRegenerateTitle
+        self.onExportMarkdown = onExportMarkdown
+        self.onCopyMarkdown = onCopyMarkdown
         self.label = label
     }
 
@@ -58,6 +70,21 @@ struct ConversationActionMenu<MenuLabel: View>: View {
                     isShowingCompactAlert = true
                 } label: {
                     Label("整理上下文…", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+            }
+            if onRegenerateTitle != nil {
+                Button(action: { onRegenerateTitle?() }) {
+                    Label("重新生成标题", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            if onExportMarkdown != nil {
+                Button(action: { onExportMarkdown?() }) {
+                    Label("导出 Markdown", systemImage: "square.and.arrow.up")
+                }
+            }
+            if onCopyMarkdown != nil {
+                Button(action: { onCopyMarkdown?() }) {
+                    Label("复制为 Markdown", systemImage: "doc.on.doc")
                 }
             }
             Button(role: .destructive, action: onDelete) {
