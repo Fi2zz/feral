@@ -460,3 +460,16 @@ Packages/KimiKit/
 - **上下文构成透视与轮次 token**：
   - 上下文胶囊放到状态 chip 条上（显示 `上下文 xx%` 或 `xxk`），点击打开 Sheet 拉 `/context/summary` + `/context/items?limit=50`：`groups.role` 映射中文（`system` 系统提示、`definition` 工具定义、`user` 用户消息、`skill` 技能指令、`reminder` 系统提醒、`compaction` 压缩摘要、`tool` 工具输出、`assistant` 助手回复）画堆叠条 + 图例百分比；明细列表**按 `id` 去重**（`context/items` 在传 `role` 时 `items` 会含工具且顶层 `tools` 也含工具，必须去重防重复展示/重复算 token）；点某块拉 `/context/items/{item_id}` 看 `parts` 文本（限高内滚可复制）。
   - `KimiTurnDTO` 补 `usage`（`{input_other, output, input_cache_read, input_cache_creation}` 用 **Double** 解码兼容 Int）→ 轮次底部小字 `↑ 入 12.3k（缓存 85%） · ↓ 出 1.4k`（点开看四项精确值），不伪造美元成本（KAP `totalCostUsd` 恒 0）。
+
+---
+
+## 10. 源码核准勘误与落地补充（K1–K3 实现与测试核对结论）
+
+1. **`question` answers 的 `multi_with_other` 字段是 `other_text`**（`question.ts`），不是前文写的 `text`；`other` 类型的文本字段才是 `text`。`multi` 的 `option_ids` 至少 1 个。interaction 回复 `question` body 要求 `kind: "question"` 且 `answers` 与 `dismissed: true` **严格二选一**（不要同时传 `answers` 和 `dismissed`）。以上已在 `KimiKit.KimiQuestionLogic` 实现并单测——下游 K4/K8 构造 question body 一律调用 `KimiQuestionLogic`（用其公开返回的 body 对象），不要手拼字典！
+2. **`imageSourceSchema` 支持 `base64/file/session_media/path/url`**（image 与 video 共用 source）；普通 `type:"file"` 块 `file_id` 与 `path` 严格二选一，带 `file_id` 时 `name`、`media_type`、`size` 三个必填（缺 size 宁可报错不瞎填 0）。图片的 `file_id`/`path` 一律编成 `type:"image"` + `source`（K3 `KimiPromptBuilder` 已做）。
+3. **Goal 字段大小写两套**：WS `goal` 帧与 `goal` 状态字段是 snake_case（`completion_criterion`、`turns_used`），但 **`CreateGoal`/`GetGoal` 工具 output 文本 JSON 是 camelCase**（`completionCriterion`、`turnsUsed`）；`goal_start` 审批 `tool_input_display` 的 `completionCriterion` 也是 camelCase。读取工具输出用 `KimiGoalLogic.parseGoalFromToolOutput`（已双兼容）。
+4. **枚举关联值调用**：`KimiApprovalAction.approveOnce(feedback:)` / `.approveSession(feedback:)` / `.reject(feedback:)` 带默认关联值，调用时必须带括号如 `.approveOnce(feedback: msg)` 或 `.approveOnce()`，裸写 `.approveOnce` 在 Swift 是函数引用无法转类型。`KimiApprovalAction`/`KimiPlanAction` 把字典转成 body 的方法名以 `task-K3-report.md` 签名清单为准（如 `bodyObject()`）。
+5. `KimiSubagentKey.parse` 只返回非 main 的 scope（`parse("s::main") == nil`）；需要无条件拿 `(纯sessionID, agentID)` 用 `KimiSubagentKey.resolveScope`（普通 `"s"` → `("s", "main")`）。`KimiSubagentSupport` 中 item 上的 `agent_id`（`item.agentId`）是该消息所属 agent（owner），不是子代理子 id；子代理 id 在 `agent_refs` / `child_agent_id`。
+6. `KimiError` 与 `KimiHTTPClient.raw`（K2-fix 后）：
+   - `KimiHTTPClient.raw` 新增默认参数 `expectErrorEnvelopeOn200: Bool = false`——**只有 `:export` 这类 HTTP 200 也可能返回 JSON 错误信封的接口才传 true**（或先用 raw 拿 response 检查 `content-type` 与 `PK\x03\x04`）；`/fs:content`、`:download`、`/files/`、`/media/` 等文件下载必须保持默认 false（用户 `.json` 文件本身含 `"code":500` 不能被误判抛错！）。
+   - direct 模式 `KimiHTTPClient` 无 `directToken` 且无 `authTokenProvider` 时不带 Authorization header（不会把云端 refresh token 发到 `http://` 直连地址）。
