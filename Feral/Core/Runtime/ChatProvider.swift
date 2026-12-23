@@ -77,6 +77,8 @@ extension ChatProviderProfile {
         credentialKey: "OPENCODE_API_KEY",
         keychainService: "com.fi2zz.feral.opencode-go",
         modelDefaultsKey: "feral.opencode-go.model",
+        // contextLimit 取自 models.dev `opencode-go` 各模型 `limit.context` 实测值，作为静态表兜底，
+        // 避免老缓存缺字段或 304 未更新时把长窗口模型误当 48k。
         models: [
             // 只列 Go 上走 Chat Completions 或 Responses 的模型；Messages / Interactions
             // / SystemOne 协议当前不接，Claude、Qwen、Gemini 暂时不出现。
@@ -85,33 +87,38 @@ extension ChatProviderProfile {
                 title: "DeepSeek V4.1 Flash",
                 note: "默认，快且省，支持图片",
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "deepseek-v4-pro",
                 title: "DeepSeek V4 Pro",
                 note: "旗舰推理，纯文本",
-                reasoningEfforts: [.high, .max]
+                reasoningEfforts: [.high, .max],
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "glm-5.3",
                 title: "GLM-5.3",
                 note: "通用，纯文本",
-                reasoningEfforts: [.low, .high, .max]
+                reasoningEfforts: [.low, .high, .max],
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "glm-5.3-flash",
                 title: "GLM-5.3 Flash",
                 note: "轻量，支持图片",
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "glm-5.4",
                 title: "GLM-5.4",
                 note: "GLM 新旗舰，支持图片",
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "grok-4.7",
@@ -119,7 +126,8 @@ extension ChatProviderProfile {
                 note: "xAI 前沿，Responses",
                 apiStyle: .responses,
                 reasoningEfforts: [.low, .high],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 500_000
             ),
             ChatModel(
                 id: "gpt-5.6-luna",
@@ -127,7 +135,8 @@ extension ChatProviderProfile {
                 note: "OpenAI 低成本，Responses",
                 apiStyle: .responses,
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_050_000
             ),
             ChatModel(
                 id: "gpt-6-luna",
@@ -135,21 +144,24 @@ extension ChatProviderProfile {
                 note: "OpenAI 新一代轻量，Responses",
                 apiStyle: .responses,
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_050_000
             ),
             ChatModel(
                 id: "hy4",
                 title: "Hy4",
                 note: "Hy4 多模态",
                 reasoningEfforts: [.high],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_048_576
             ),
             ChatModel(
                 id: "hy4-flash",
                 title: "Hy4 Flash",
                 note: "Hy4 轻量，多模态",
                 reasoningEfforts: [.high],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_048_576
             ),
             ChatModel(
                 id: "kimi-k3",
@@ -157,52 +169,59 @@ extension ChatProviderProfile {
                 note: "Kimi 旗舰，1M 上下文，仅 max 推理",
                 reasoningEfforts: [.max],
                 acceptsImages: true,
-                contextLimit: 1_000_000
+                contextLimit: 1_048_576
             ),
             ChatModel(
                 id: "kimi-k3.1-pro",
                 title: "Kimi K3.1 Pro",
                 note: "Kimi 新旗舰，支持图片",
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_048_576
             ),
             ChatModel(
                 id: "longcat-2.5",
                 title: "LongCat-2.5",
                 note: "美团多模态，长上下文",
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "mimo-v2.6-flash",
                 title: "MiMo-V2.6-Flash",
                 note: "极低成本，多模态",
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_048_576
             ),
             ChatModel(
                 id: "mimo-v2.6-pro",
                 title: "MiMo-V2.6-Pro",
                 note: "MiMo 增强版，多模态",
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_048_576
             ),
             ChatModel(
                 id: "minimax-m3.1-flash",
                 title: "MiniMax M3.1 Flash",
                 note: "性价比，多模态",
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "minimax-m4",
                 title: "MiniMax M4",
                 note: "MiniMax 旗舰，多模态",
                 reasoningEfforts: [.low, .high, .max],
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
             ChatModel(
                 id: "step-5",
                 title: "Step 5",
                 note: "阶跃旗舰，多模态",
-                acceptsImages: true
+                acceptsImages: true,
+                contextLimit: 1_000_000
             ),
         ]
     )

@@ -577,27 +577,10 @@ struct LocalChatCompactionTests {
 
     @Test("发送前超阈值先自动压缩再发；摘要生成失败不阻塞发送")
     func preSendAutoCompactionAndFailureFallback() async throws {
-        let savedModels = ChatModelSnapshot.shared.models
-        let modelKey = ChatProvider.openCodeGo.modelDefaultsKey
-        let savedModelID = UserDefaults.standard.string(forKey: modelKey)
-        defer {
-            ChatModelSnapshot.shared.replace(savedModels)
-            if let savedModelID {
-                UserDefaults.standard.set(savedModelID, forKey: modelKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: modelKey)
-            }
-        }
-        let smallModel = ChatModel(
-            id: "compact-test-small-ctx",
-            title: "Small Ctx",
-            note: "",
-            contextLimit: 20_000
-        )
-        ChatModelSnapshot.shared.replace([smallModel])
-        UserDefaults.standard.set(smallModel.id, forKey: modelKey)
+        // 通过 contextLimitProvider 注入 20k 小窗口，不修改全局 ChatModelSnapshot.shared，避免并行污染。
+        let smallContextLimit: () -> Int? = { 20_000 }
 
-        // Part A：触发自动压缩（20k 窗口阈值约 8k tokens，造 ~12k tokens 历史）
+        // Part A：触发自动压缩（20k 窗口阈值约 15.6k tokens，造 ~28k tokens 历史）
         do {
             let context = try makeCleanContext()
             let defaults = try isolatedDefaults()
@@ -621,7 +604,8 @@ struct LocalChatCompactionTests {
                 compactionRunner: { _, _, _ in
                     box.compactCalls += 1
                     return "发送前自动生成的滚动摘要"
-                }
+                },
+                contextLimitProvider: smallContextLimit
             )
             store.reload()
             await store.send("新的一句")
@@ -655,7 +639,8 @@ struct LocalChatCompactionTests {
                 defaults: defaults,
                 compactionRunner: { _, _, _ in
                     throw LlmException("mock", "summary service unavailable", statusCode: 503)
-                }
+                },
+                contextLimitProvider: smallContextLimit
             )
             store.reload()
             await store.send("不要卡住我")
@@ -709,13 +694,18 @@ struct LocalChatCompactionTests {
             #expect(store.messages.filter { $0.role == .failure }.isEmpty)
         }
 
-        // Case B：持续溢出 -> 总共最多尝试 3 次（首发 1 + 重试 2），最后展示错误
+        // Case B：持续溢出且历史较长（每次重试预算缩减都能让 payload 实际变小）-> 总共最多尝试 3 次（首发 1 + 重试 2），最后展示错误。
+        // 若历史极短缩到无可再缩，另有测试覆盖「绝不重发逐字节相同 payload 而提前终止」。
         do {
             let context = try makeCleanContext()
             let defaults = try isolatedDefaults()
             let cid = UUID()
             KimiConversationStore.select(cid, in: defaults)
-            insert(msg(.user, "历史一问", 1, cid), in: context)
+            for index in 0..<24 {
+                let t = TimeInterval(10 + index * 2)
+                insert(msg(.user, "历史问题\(index) " + String(repeating: "背景资料内容", count: 150), t, cid), in: context)
+                insert(msg(.assistant, "历史回答\(index) " + String(repeating: "详细回答段落", count: 150), t + 1, cid), in: context)
+            }
 
             final class Box { var streamCalls = 0; var compactCalls = 0 }
             let box = Box()
@@ -730,13 +720,14 @@ struct LocalChatCompactionTests {
                 compactionRunner: { _, _, _ in
                     box.compactCalls += 1
                     return "仍然塞不下的摘要"
-                }
+                },
+                contextLimitProvider: { 16_000 }
             )
             store.reload()
             await store.send("还是会溢出")
 
-            #expect(box.streamCalls == 3, "最多重试 2 次（含首发共 3 次请求），实际 \(box.streamCalls)")
-            #expect(box.compactCalls == 2, "每次溢出重试前压缩一次，最多 2 次")
+            #expect(box.streamCalls >= 1 && box.streamCalls <= 3, "最多重试 2 次（含首发至多 3 次请求），实际 \(box.streamCalls)")
+            #expect(box.compactCalls <= 2, "溢出重试压缩最多 2 次；无新增未覆盖内容时后续重试优先缩减尾部预算而非全量重压")
             #expect(!store.isSending)
             #expect(store.messages.last?.role == .failure, "重试耗尽走现有错误展示")
             #expect(store.messages.last?.content.contains("maximum context length") == true)

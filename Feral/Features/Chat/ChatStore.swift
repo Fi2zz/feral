@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import SwiftusCore
 import SwiftusCredentials
 import SwiftusLLM
 import Observation
@@ -74,10 +75,28 @@ final class ChatStore {
     private static let agentDefaultsKey = "feral.chat.subagent"
     /// 非流式摘要生成入口（system, prompt, sessionID）-> 摘要正文；测试可注入假实现。
     private let compactionRunner: @MainActor (String, String, UUID) async throws -> String
-    private var isCompacting = false
-    private var pendingCompactionInstruction: String?
-    private var hasPendingCompaction = false
+    /// 上下文窗口上限注入闭包（测试覆盖小窗口而无需改全局 ChatModelSnapshot）。
+    private let contextLimitProvider: (() -> Int?)?
+    private let selectedModelProvider: (@MainActor () -> ChatModel)?
+    private let nowProvider: () -> Date
+    private(set) var isCompacting = false
+    private(set) var pendingCompactionInstruction: String?
+    private(set) var hasPendingCompaction = false
+    private var pendingCompactionConversationID: UUID?
+    /// 当前持有压缩状态位与文案归属的 token；abortTurn 作废后迟到的收尾不能碰新状态。
+    private var activeCompactionToken: UUID?
+    private var queuedCompactionTask: _Concurrency.Task<Void, Never>?
+    private var manualCompactionTask: _Concurrency.Task<Bool, Never>?
+    private var autoCompactionFailureCount = 0
+    private var nextAutoCompactionRetryAt: Date?
     private static let maxOverflowRetries = 2
+
+    private enum CompactionTrigger {
+        case automaticPreSend
+        case overflow
+        case manual
+    }
+
     /// 链接正文读取器；生产默认 WebPageReader，测试注入 fake reader 避免真实网络。
     private let webPageReader: any WebPageFetching
 
@@ -98,11 +117,20 @@ final class ChatStore {
         defaults: UserDefaults = .standard,
         conversationStore: ConversationIDStore = .chat,
         compactionRunner: (@MainActor (String, String, UUID) async throws -> String)? = nil,
-        webPageReader: (any WebPageFetching)? = nil
+        webPageReader: (any WebPageFetching)? = nil,
+        contextLimitProvider: (() -> Int?)? = nil,
+        selectedModelProvider: (@MainActor () -> ChatModel)? = nil,
+        nowProvider: (() -> Date)? = nil,
+        compactionStream: (@MainActor (
+            String, String, UUID, [String: JSONValue]
+        ) async throws -> AsyncThrowingStream<LlmStreamEvent, Error>)? = nil
     ) {
         self.modelContext = modelContext
         self.runtime = runtime
         self.conversationStore = conversationStore
+        self.contextLimitProvider = contextLimitProvider
+        self.selectedModelProvider = selectedModelProvider
+        self.nowProvider = nowProvider ?? Date.init
         self.webPageReader = webPageReader ?? WebPageReader()
         self.search = search ?? { query, sessionID in
             try await runtime.search(query, sessionID: sessionID)
@@ -119,22 +147,30 @@ final class ChatStore {
                 includesSearchResults: includesSearchResults
             )
         }
-        self.compactionRunner = compactionRunner ?? { system, prompt, sessionID in
-            // 轻量非流式请求：走 askStream 但只聚合 textDelta 一次性返回，使用 lightRequestOptions 且不带 tools。
-            let stream = try await runtime.askStream(
-                question: prompt,
-                conversation: [],
-                sessionID: sessionID,
-                images: [],
-                includesSearchResults: false,
-                system: system,
-                options: ChatLlmConfig.lightRequestOptions
-            )
-            var text = ""
-            for try await event in stream {
-                if case .textDelta(let delta) = event { text += delta }
+        if let compactionRunner {
+            self.compactionRunner = compactionRunner
+        } else {
+            self.compactionRunner = { system, prompt, sessionID in
+                // 摘要轻量非流式请求：显式非 nil options（不支持 .low 时给 [:] 阻断回落用户 max 档），不带 tools；
+                // 聚合时检查 finishReason，截断摘要抛错由上层保留旧摘要与旧水位。
+                let model = selectedModelProvider?() ?? ChatLlmConfig.selectedModel
+                let options = ContextCompactor.compactionOptions(for: model)
+                let stream: AsyncThrowingStream<LlmStreamEvent, Error>
+                if let compactionStream {
+                    stream = try await compactionStream(system, prompt, sessionID, options)
+                } else {
+                    stream = try await runtime.askStream(
+                        question: prompt,
+                        conversation: [],
+                        sessionID: sessionID,
+                        images: [],
+                        includesSearchResults: false,
+                        system: system,
+                        options: options
+                    )
+                }
+                return try await ContextCompactor.collectSummaryText(from: stream)
             }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         self.defaults = defaults
         self.isAgentEnabled = defaults.bool(forKey: Self.agentDefaultsKey)
@@ -337,25 +373,8 @@ final class ChatStore {
         run: Int,
         turnConversationID: UUID
     ) async {
-        // 发送前若达到上下文阈值，先尝试滚动摘要（失败不阻塞发送，降级用预算内历史继续发）。
-        let contextLimit = ContextBudget.limit(for: ChatLlmConfig.selectedModel)
-        let preTurns = storedMessages(in: turnConversationID).filter { $0.role != .failure }
-        let priorSummary = ContextCompactor.latestSummary(for: turnConversationID, in: modelContext)
-        if ContextCompactor.shouldCompact(messages: preTurns, summary: priorSummary, contextLimit: contextLimit) {
-            await performCompaction(in: turnConversationID, customInstruction: nil)
-            guard run == runGeneration else { return }
-            if _Concurrency.Task.isCancelled || interruptedForBackground {
-                clearStreamingState(run: run)
-                return
-            }
-        }
-
-        // 先把用户这句落在界面上：联网搜索可能要等一两秒，不能让它先显示「正在生成…」。
-        // 摘要在上面已更新完，这里再重新组装预算内历史。
-        let history = assembleHistoryForCurrentTurn(
-            turnConversationID: turnConversationID,
-            droppingTrailingUser: !recordUserMessage
-        )
+        // 先把用户这句落库并记录 pendingTurn（先上屏）：预压缩可能耗时数十秒，
+        // 期间锁屏退后台或手动停止都能按中断/恢复语义找回这句，绝不静默丢消息。
         let userMessage: KimiChatMessage
         if recordUserMessage {
             userMessage = record(
@@ -364,19 +383,55 @@ final class ChatStore {
                 attachments: attachments,
                 in: turnConversationID
             )
-        } else if let existing = messages.last(where: { $0.role == .user }) {
-            // 自动重发不重复落用户消息，接着原来那条继续。
+        } else if let existing = storedMessages(in: turnConversationID).last(where: { $0.role == .user }) {
+            // 后台恢复重发不重复落用户消息，接着原来那条继续。
             userMessage = existing
         } else {
-            if run == runGeneration { isSending = false }
+            clearStreamingState(run: run)
             return
         }
-        guard run == runGeneration else { return }
-
         pendingTurn = PendingTurn(
             text: text,
             attachments: attachments,
             searchEnabled: searchEnabled
+        )
+        guard run == runGeneration else { return }
+        if _Concurrency.Task.isCancelled || interruptedForBackground {
+            clearStreamingState(run: run)
+            return
+        }
+
+        // 发送前若达到上下文阈值，先尝试滚动摘要（失败不阻塞发送，降级用预算内历史继续发）。
+        // 候选排除本轮刚落的 user：本轮问题只走末尾 question，不同时进摘要与 history。
+        let contextLimit = currentContextLimit()
+        let preTurns = storedMessages(in: turnConversationID).filter { $0.role != .failure && $0.id != userMessage.id }
+        let priorSummary = ContextCompactor.latestSummary(for: turnConversationID, in: modelContext)
+        let inCooldown = nextAutoCompactionRetryAt.map { nowProvider() < $0 } ?? false
+        // 若已有手动压缩在跑，预压缩合并跳过（不并发跑第二个压缩，也不阻塞 stop）。
+        if !isCompacting,
+           !inCooldown,
+           ContextCompactor.shouldCompact(messages: preTurns, summary: priorSummary, contextLimit: contextLimit) {
+            let compacted = await performCompaction(
+                in: turnConversationID,
+                customInstruction: nil,
+                trigger: .automaticPreSend,
+                expectedRun: run,
+                excludingMessageID: userMessage.id
+            )
+            if run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground {
+                recordAutoCompactionOutcome(success: compacted)
+            }
+            guard run == runGeneration else { return }
+            if _Concurrency.Task.isCancelled || interruptedForBackground {
+                clearStreamingState(run: run)
+                return
+            }
+        }
+
+        // 摘要在上面已更新完；本轮 user 已落库且作为末尾 question 发送，history 去掉尾部当前 user 防重复。
+        let history = assembleHistoryForCurrentTurn(
+            turnConversationID: turnConversationID,
+            droppingTrailingUser: true
         )
 
         // 链接自动预读：最多 2 个去重后的 http(s) 非图片直链 URL，与搜索意图判断并行启动；
@@ -540,8 +595,15 @@ final class ChatStore {
     private func abortTurn() {
         runGeneration += 1
         pendingTurn = nil
+        queuedCompactionTask?.cancel()
+        queuedCompactionTask = nil
+        manualCompactionTask?.cancel()
+        manualCompactionTask = nil
+        activeCompactionToken = nil
+        isCompacting = false
         hasPendingCompaction = false
         pendingCompactionInstruction = nil
+        pendingCompactionConversationID = nil
         compactionStatusText = nil
         linkFetchSummary = nil
         isSending = false
@@ -599,16 +661,28 @@ final class ChatStore {
         defer { clearStreamingState(run: run) }
         guard !interruptedForBackground else { return }
         var currentHistory = history
+        var currentQuestion = question
         var overflowRetries = 0
+        var lastSentSignature: String?
+        var lastOverflowError: Error?
 
         while true {
+            let signature = Self.payloadSignature(question: currentQuestion, history: currentHistory)
+            if overflowRetries > 0, signature == lastSentSignature {
+                // 极短 payload 缩减后仍逐字节相同：不原样重发，提前终止走错误展示。
+                pendingTurn = nil
+                let fallback = LlmException("chat", "context length exceeded", statusCode: 413)
+                recordFailure(ErrorText.reason(lastOverflowError ?? fallback), in: turnConversationID)
+                return
+            }
+            lastSentSignature = signature
             if overflowRetries > 0 {
                 // 重试前清掉上一次失败尝试可能留下的半截草稿，避免混进新回答。
                 beginStreaming()
             }
             do {
                 let events = try await stream(
-                    question,
+                    currentQuestion,
                     currentHistory,
                     turnConversationID,
                     images,
@@ -632,12 +706,26 @@ final class ChatStore {
                 }
                 if ContextCompactor.isContextOverflowError(error), overflowRetries < Self.maxOverflowRetries {
                     overflowRetries += 1
-                    await performCompaction(in: turnConversationID, customInstruction: nil)
-                    guard run == runGeneration, !_Concurrency.Task.isCancelled else { return }
+                    lastOverflowError = error
+                    // 仅在还有未覆盖增量或尚无摘要时压缩；压缩失败或跳过都要继续缩减尾部预算。
+                    _ = await performCompaction(
+                        in: turnConversationID,
+                        customInstruction: nil,
+                        trigger: .overflow,
+                        expectedRun: run
+                    )
+                    guard run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground else { return }
+                    let multiplier: Double = overflowRetries == 1 ? 0.5 : 0.25
                     currentHistory = assembleHistoryForCurrentTurn(
                         turnConversationID: turnConversationID,
-                        droppingTrailingUser: true
+                        droppingTrailingUser: true,
+                        budgetMultiplier: multiplier
                     )
+                    // question 超大时也按模型窗口比例截断，保证每轮重试请求体积实际下降。
+                    let questionCap = max(256, Int(Double(currentContextLimit()) * (overflowRetries == 1 ? 0.35 : 0.2)))
+                    if ContextBudget.estimateTokens(currentQuestion) > questionCap {
+                        currentQuestion = ContextCompactor.truncateToTokenBudget(currentQuestion, maxTokens: questionCap)
+                    }
                     continue
                 }
                 pendingTurn = nil
@@ -845,12 +933,16 @@ final class ChatStore {
         isSending = false
         isSearching = false
         linkFetchSummary = nil
+        if !isCompacting, !hasPendingCompaction {
+            compactionStatusText = nil
+        }
         beginStreaming()
         // 后台中断时请求刚结束、前台可能已经恢复；让出一次 runloop 再决定是否重发。
         if pendingTurn != nil {
             _Concurrency.Task { [weak self] in
                 await _Concurrency.Task.yield()
-                self?.resumeIfNeeded()
+                guard let self, run == self.runGeneration else { return }
+                self.resumeIfNeeded()
             }
         } else {
             runQueuedCompactionIfNeeded()
@@ -889,91 +981,200 @@ final class ChatStore {
 
     /// 当前会话交给模型的历史：按 token 预算组装（有摘要走首条钉住 + 摘要接棒 + 未覆盖尾部），不再硬切 6 条。
     func recentTurns(droppingTrailingUser: Bool = false) -> [LlmMessage] {
-        var turns = messages.filter {
-            $0.conversationID == conversationID && $0.role != .failure
-        }
+        var turns = storedMessages(in: conversationID).filter { $0.role != .failure }
         if droppingTrailingUser, turns.last?.role == .user { turns.removeLast() }
         let summary = ContextCompactor.latestSummary(for: conversationID, in: modelContext) ?? contextSummary
         return ContextCompactor.assembleHistory(
             messages: turns,
             summary: summary,
-            contextLimit: ContextBudget.limit(for: ChatLlmConfig.selectedModel)
+            contextLimit: currentContextLimit()
         )
     }
 
     // MARK: - 滚动上下文整理
 
-    /// 手动触发「整理上下文」；若正在生成或已在整理，则预约到本轮结束/停止后自动执行。
+    /// 手动触发「整理上下文」；若正在生成或已在整理，则预约到本轮结束/停止/当前整理后自动执行。
     func compactContext(instruction: String? = nil) async {
+        let targetID = conversationID
         if isSending || isCompacting {
-            pendingCompactionInstruction = instruction
             hasPendingCompaction = true
+            pendingCompactionConversationID = targetID
+            // 后续空指令不覆盖已记录的侧重（Minor 4）。
+            if let instruction { pendingCompactionInstruction = instruction }
             compactionStatusText = "已预约整理上下文"
             return
         }
         hasPendingCompaction = false
         pendingCompactionInstruction = nil
-        await performCompaction(in: conversationID, customInstruction: instruction)
+        pendingCompactionConversationID = nil
+        let expectedRun = runGeneration
+        let task = _Concurrency.Task { [weak self] () -> Bool in
+            guard let self else { return false }
+            return await self.performCompaction(
+                in: targetID,
+                customInstruction: instruction,
+                trigger: .manual,
+                expectedRun: expectedRun
+            )
+        }
+        manualCompactionTask = task
+        _ = await task.value
+        if runGeneration == expectedRun { manualCompactionTask = nil }
     }
 
     private func runQueuedCompactionIfNeeded() {
         guard hasPendingCompaction, !isSending, !isCompacting else { return }
+        // 仅执行属于当前会话的预约；会话不匹配直接清理，绝不在别的会话上压缩或重新种入预约。
+        guard let targetID = pendingCompactionConversationID, targetID == conversationID else {
+            hasPendingCompaction = false
+            pendingCompactionInstruction = nil
+            pendingCompactionConversationID = nil
+            compactionStatusText = nil
+            return
+        }
         let instruction = pendingCompactionInstruction
+        let expectedRun = runGeneration
         hasPendingCompaction = false
         pendingCompactionInstruction = nil
-        _Concurrency.Task { [weak self] in
+        pendingCompactionConversationID = nil
+
+        queuedCompactionTask?.cancel()
+        queuedCompactionTask = _Concurrency.Task { [weak self] in
             guard let self else { return }
-            await self.compactContext(instruction: instruction)
+            guard targetID == self.conversationID, expectedRun == self.runGeneration else { return }
+            _ = await self.performCompaction(
+                in: targetID,
+                customInstruction: instruction,
+                trigger: .manual,
+                expectedRun: expectedRun
+            )
         }
     }
 
-    /// 实际生成并落库一份滚动摘要。只更新 `ChatContextSummary`，绝不删除 `KimiChatMessage`；失败静默保留原状。
-    private func performCompaction(in targetConversationID: UUID, customInstruction: String?) async {
+    private func currentContextLimit() -> Int {
+        if let provided = contextLimitProvider?(), provided > 0 { return provided }
+        return ContextBudget.limit(for: selectedModelProvider?() ?? ChatLlmConfig.selectedModel)
+    }
+
+    private func recordAutoCompactionOutcome(success: Bool) {
+        if success {
+            autoCompactionFailureCount = 0
+            nextAutoCompactionRetryAt = nil
+        } else {
+            // 连续失败指数退避：2 分钟、4 分钟，封顶 5 分钟；手动压缩与溢出恢复不受冷却限制。
+            autoCompactionFailureCount += 1
+            let seconds = min(300, 120 * (1 << min(autoCompactionFailureCount - 1, 3)))
+            nextAutoCompactionRetryAt = nowProvider().addingTimeInterval(TimeInterval(seconds))
+        }
+    }
+
+    /// 生成并落库一份滚动摘要（返回是否成功生成并保存了新摘要）。只更新 `ChatContextSummary`，绝不删除 `KimiChatMessage`。
+    /// 同一时间只跑一个压缩（MainActor 上原子 check-and-set `isCompacting`）；归属用 token 标识，切会话后迟到结果不写状态。
+    private func performCompaction(
+        in targetConversationID: UUID,
+        customInstruction: String?,
+        trigger: CompactionTrigger,
+        expectedRun: Int,
+        excludingMessageID: UUID? = nil
+    ) async -> Bool {
+        guard !isCompacting, expectedRun == runGeneration, !_Concurrency.Task.isCancelled else { return false }
+        let myToken = UUID()
+        activeCompactionToken = myToken
         isCompacting = true
-        compactionStatusText = "整理上下文…"
+        if conversationID == targetConversationID {
+            compactionStatusText = "整理上下文…"
+        }
         defer {
-            isCompacting = false
-            if !hasPendingCompaction {
-                compactionStatusText = nil
-            } else if isSending {
-                compactionStatusText = "已预约整理上下文"
-            } else {
-                runQueuedCompactionIfNeeded()
+            // 只有持有同一 token 的收尾才允许改 isCompacting/状态文案；abortTurn 作废后不能碰新一轮的状态。
+            if activeCompactionToken == myToken {
+                isCompacting = false
+                activeCompactionToken = nil
+                let queueIsCurrent = hasPendingCompaction && pendingCompactionConversationID == conversationID
+                if !queueIsCurrent {
+                    hasPendingCompaction = false
+                    pendingCompactionInstruction = nil
+                    pendingCompactionConversationID = nil
+                    compactionStatusText = nil
+                } else if isSending {
+                    compactionStatusText = "已预约整理上下文"
+                } else {
+                    compactionStatusText = nil
+                    runQueuedCompactionIfNeeded()
+                }
             }
         }
 
-        let nonFailure = storedMessages(in: targetConversationID).filter { $0.role != .failure }
-        guard !nonFailure.isEmpty else { return }
-        let existingSummary = ContextCompactor.latestSummary(for: targetConversationID, in: modelContext)
-        let uncovered = nonFailure.filter { message in
-            guard let existingSummary else { return true }
-            return message.createdAt > existingSummary.summarizedThroughDate
-        }
-        // 若自上次摘要以来没有新消息（如溢出后强制重压缩），就对全量非失败消息重新压缩。
-        let candidates = uncovered.isEmpty ? nonFailure : uncovered
+        let allNonFailure = storedMessages(in: targetConversationID).filter { $0.role != .failure }
+        let nonFailure = excludingMessageID.map { excluded in
+            allNonFailure.filter { $0.id != excluded }
+        } ?? allNonFailure
+        guard !nonFailure.isEmpty else { return false }
 
+        let existingSummary = ContextCompactor.latestSummary(for: targetConversationID, in: modelContext)
+        let uncovered = existingSummary.map { summary in
+            nonFailure.filter { !ContextCompactor.isCovered($0, by: summary) }
+        } ?? nonFailure
+
+        let candidates: [KimiChatMessage]
+        switch trigger {
+        case .automaticPreSend:
+            // 自动压缩只压增量未覆盖部分，绝不因 uncovered 为空就全量重压。
+            guard !uncovered.isEmpty else { return false }
+            candidates = uncovered
+        case .manual:
+            candidates = uncovered.isEmpty ? nonFailure : uncovered
+        case .overflow:
+            if !uncovered.isEmpty {
+                candidates = uncovered
+            } else if existingSummary == nil {
+                candidates = nonFailure
+            } else {
+                // 水位后无新增（已有摘要覆盖）：不再对全量 nonFailure 反复重压缩，交给调用方缩减尾部预算。
+                return false
+            }
+        }
+
+        let inputCap = max(2_000, Int(Double(currentContextLimit()) * 0.6))
         let request = ContextCompactor.compactionRequest(
             messages: candidates,
             priorSummary: existingSummary?.summaryText,
-            customInstruction: customInstruction
+            customInstruction: customInstruction,
+            maxInputTokens: inputCap
         )
-        do {
-            let rawSummary = try await compactionRunner(request.system, request.prompt, targetConversationID)
-            let summaryText = rawSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !summaryText.isEmpty else { return }
-            if _Concurrency.Task.isCancelled { return }
 
-            let contextLimit = ContextBudget.limit(for: ChatLlmConfig.selectedModel)
+        let runner = compactionRunner
+        let systemPrompt = request.system
+        let userPrompt = request.prompt
+        do {
+            let rawSummary = try await Self.runSummaryCancellable {
+                try await runner(systemPrompt, userPrompt, targetConversationID)
+            }
+            let summaryText = rawSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stillValid = activeCompactionToken == myToken
+                && runGeneration == expectedRun
+                && !_Concurrency.Task.isCancelled
+                && !interruptedForBackground
+            guard stillValid, !summaryText.isEmpty else {
+                if trigger == .manual, activeCompactionToken == myToken, summaryText.isEmpty,
+                   !_Concurrency.Task.isCancelled, !interruptedForBackground {
+                    recordFailure("整理上下文未完成：模型返回了空摘要，原有摘要与原文已保留。", in: targetConversationID)
+                }
+                return false
+            }
+
+            let contextLimit = currentContextLimit()
             let saved = ContextCompactor.upsertSummary(
                 for: targetConversationID,
                 summaryText: summaryText,
                 summarizedThroughDate: request.throughDate,
                 tokensBefore: request.tokensBefore,
                 tokensAfter: 0,
+                summarizedIDs: candidates.map { $0.id.uuidString },
                 in: modelContext
             )
+            // tokensAfter 按摘要+接棒前缀+钉住首条+保留尾部组装后的实际 token 估算。
             let assembled = ContextCompactor.assembleHistory(
-                messages: nonFailure,
+                messages: allNonFailure,
                 summary: saved,
                 contextLimit: contextLimit
             )
@@ -985,9 +1186,51 @@ final class ChatStore {
             if conversationID == targetConversationID {
                 contextSummary = saved
             }
+            return true
         } catch {
-            // 自动摘要失败不阻塞发送、不往对话里写失败横幅；手动摘要失败也不破坏旧摘要。
-            return
+            let canNotify = activeCompactionToken == myToken
+                && !_Concurrency.Task.isCancelled
+                && !interruptedForBackground
+            // 手动触发失败给 store 现有失败横幅（可关闭、不进模型上下文），自动与溢出失败静默降级。
+            if trigger == .manual, canNotify {
+                let reason = (error as? LocalizedError)?.errorDescription ?? ErrorText.reason(error)
+                recordFailure("整理上下文未完成（\(reason)），原有摘要与对话原文已保留，可稍后重试。", in: targetConversationID)
+            }
+            return false
+        }
+    }
+
+    private static func payloadSignature(question: String, history: [LlmMessage]) -> String {
+        var parts = [question]
+        for item in history {
+            parts.append("\(item.role):\(item.content):\(item.images.count)")
+        }
+        return parts.joined(separator: "\u{1F}")
+    }
+
+    /// 用可取消的外层等待包裹摘要 runner：即使测试 gate 或底层任务不响应取消，`stop()`/切后台也能立刻返回，
+    /// 迟到的结果因 continuation 已结算而被丢弃，绝不落库。内部同时对子 task 发 cancel 让合作型网络请求尽快释放。
+    private nonisolated static func runSummaryCancellable(
+        _ body: @escaping @MainActor () async throws -> String
+    ) async throws -> String {
+        let box = SummaryRaceBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                let child = _Concurrency.Task { @MainActor in
+                    do {
+                        let value = try await body()
+                        box.resume(with: .success(value))
+                    } catch {
+                        box.resume(with: .failure(error))
+                    }
+                }
+                box.attach(continuation: continuation, task: child)
+                if _Concurrency.Task.isCancelled {
+                    box.cancel()
+                }
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 
@@ -997,12 +1240,14 @@ final class ChatStore {
             predicate: predicate,
             sortBy: [SortDescriptor(\.createdAt)]
         )
-        return (try? modelContext.fetch(descriptor)) ?? []
+        // 与 reload() 一致只取 .chat scope（老消息 scope 为 nil 按 .chat 处理），教练 scope 不进模型上下文与摘要。
+        return ((try? modelContext.fetch(descriptor)) ?? []).filter { ($0.scope ?? .chat) == .chat }
     }
 
     private func assembleHistoryForCurrentTurn(
         turnConversationID: UUID,
-        droppingTrailingUser: Bool
+        droppingTrailingUser: Bool,
+        budgetMultiplier: Double = 1.0
     ) -> [LlmMessage] {
         var turns = storedMessages(in: turnConversationID).filter { $0.role != .failure }
         if droppingTrailingUser, turns.last?.role == .user { turns.removeLast() }
@@ -1010,7 +1255,8 @@ final class ChatStore {
         return ContextCompactor.assembleHistory(
             messages: turns,
             summary: summary,
-            contextLimit: ContextBudget.limit(for: ChatLlmConfig.selectedModel)
+            contextLimit: currentContextLimit(),
+            budgetMultiplier: budgetMultiplier
         )
     }
 
@@ -1158,7 +1404,13 @@ final class ChatStore {
     ) -> String {
         var blocks: [String] = []
         if !text.isEmpty { blocks.append(text) }
-        let files = attachments.compactMap(\.promptBlock)
+        var files: [String] = []
+        for attachment in attachments {
+            if case .textFile(_, let name, let body) = attachment {
+                let safeName = ContextCompactor.escapingClosingTags(name).replacingOccurrences(of: "\"", with: "'")
+                files.append("<file name=\"\(safeName)\">\n\(ContextCompactor.escapingClosingTags(body))\n</file>")
+            }
+        }
         if !files.isEmpty {
             blocks.append("<attachment_content>\n【附件内容】\n" + files.joined(separator: "\n\n") + "\n</attachment_content>")
         }
@@ -1172,5 +1424,64 @@ final class ChatStore {
             return attachments.contains(where: \.isImage) ? "请描述图片内容。" : "请阅读附件内容。"
         }
         return blocks.joined(separator: "\n\n")
+    }
+}
+
+/// 保证 continuation 恰好结算一次，并持有底层子 task 句柄以便取消时同时通知合作型任务。
+/// 子任务先于 attach 完成时暂存结果，attach 时立即交付真实结果而非误判取消。
+private final class SummaryRaceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<String, Error>?
+    private var task: _Concurrency.Task<Void, Never>?
+    private var deliveredResult: Result<String, Error>?
+    private var cancelledBeforeAttach = false
+
+    func attach(continuation: CheckedContinuation<String, Error>, task: _Concurrency.Task<Void, Never>) {
+        lock.lock()
+        if let result = deliveredResult {
+            lock.unlock()
+            task.cancel()
+            continuation.resume(with: result)
+            return
+        }
+        if cancelledBeforeAttach {
+            lock.unlock()
+            task.cancel()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        self.task = task
+        lock.unlock()
+    }
+
+    func resume(with result: Result<String, Error>) {
+        lock.lock()
+        guard deliveredResult == nil, !cancelledBeforeAttach else {
+            lock.unlock()
+            return
+        }
+        deliveredResult = result
+        let cont = continuation
+        continuation = nil
+        task = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
+    func cancel() {
+        lock.lock()
+        if deliveredResult != nil || cancelledBeforeAttach {
+            lock.unlock()
+            return
+        }
+        cancelledBeforeAttach = true
+        let cont = continuation
+        continuation = nil
+        let running = task
+        task = nil
+        lock.unlock()
+        running?.cancel()
+        cont?.resume(throwing: CancellationError())
     }
 }

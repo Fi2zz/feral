@@ -13,6 +13,20 @@ final class ChatContextSummary {
     var tokensAfter: Int = 0
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
+    /// 已纳入摘要的消息 id JSON 数组（可选持久化字段，默认 nil 兼容旧库）。
+    /// 用来在同毫秒 `createdAt` 并列时精确区分已覆盖/未覆盖消息；nil 时退回纯日期水位比较。
+    var summarizedIDsData: Data? = nil
+
+    /// 已纳入摘要的消息 id 字符串列表；nil 表示旧摘要未记录 id。
+    var summarizedIDList: [String]? {
+        get {
+            guard let summarizedIDsData else { return nil }
+            return try? JSONDecoder().decode([String].self, from: summarizedIDsData)
+        }
+        set {
+            summarizedIDsData = newValue.flatMap { try? JSONEncoder().encode($0) }
+        }
+    }
 
     init(
         conversationID: UUID,
@@ -21,7 +35,8 @@ final class ChatContextSummary {
         tokensBefore: Int = 0,
         tokensAfter: Int = 0,
         createdAt: Date = Date(),
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        summarizedIDs: [String]? = nil
     ) {
         self.conversationID = conversationID
         self.summaryText = summaryText
@@ -30,5 +45,6 @@ final class ChatContextSummary {
         self.tokensAfter = tokensAfter
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.summarizedIDList = summarizedIDs
     }
 }
