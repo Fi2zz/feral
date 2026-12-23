@@ -17,6 +17,15 @@ struct AgentRunResult: Sendable, Equatable {
     let reply: String
     let subagents: [SubAgentRun]
     let steps: Int
+    /// 与 `subagents` 平行的内部子代理稳定 id（对应 SubAgentLiveStore.states 的 key）；未实际启动的失败 run 为 nil。
+    let subagentAgentIDs: [Int?]
+
+    init(reply: String, subagents: [SubAgentRun], steps: Int, subagentAgentIDs: [Int?] = []) {
+        self.reply = reply
+        self.subagents = subagents
+        self.steps = steps
+        self.subagentAgentIDs = subagentAgentIDs
+    }
 }
 
 /// 单层子代理执行器：主代理可 spawn、快搜与深读，子代理只能搜索与深读。
@@ -112,28 +121,43 @@ final class AgentRunner {
             guard call.name == spawn.name else {
                 return try await next()
             }
-            let batchTasks = (call.arguments["tasks"]?.arrayValue ?? []).filter { item in
-                if case .null = item { return false }
-                return true
-            }
-            let units = batchTasks.isEmpty ? 1 : min(batchTasks.count, 3)
-            spawnCount += units
-            guard spawnCount <= 3 else {
-                return .failure("最多 3 个子代理。")
-            }
             if let rounds = call.arguments["max_rounds"]?.intValue,
                rounds < 1 || rounds > 4 {
                 return .failure("子代理最多 4 轮。")
             }
+            // 预检只计算非空有效任务数；参数无效（如 {}）预检数量为 0，绝不因预检扣减名额。
+            let validBatchItems = (call.arguments["tasks"]?.arrayValue ?? []).filter { item in
+                guard let obj = item.objectValue else { return false }
+                let raw = obj["task"]?.stringValue ?? obj["description"]?.stringValue ?? ""
+                return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let singleTaskValid = !(call.arguments["task"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let requestedUnits = validBatchItems.isEmpty
+                ? (singleTaskValid ? 1 : 0)
+                : min(validBatchItems.count, LocalSpawnAgentTool.maxBatchTasks)
+            guard requestedUnits == 0 || spawnCount + requestedUnits <= LocalSpawnAgentTool.maxBatchTasks else {
+                return .failure("最多 3 个子代理。")
+            }
             let taskSummary = call.arguments["task"]?.stringValue
-                ?? (batchTasks.isEmpty ? nil : "并发 \(batchTasks.count) 个子任务")
+                ?? (validBatchItems.isEmpty ? nil : "并发 \(validBatchItems.count) 个子任务")
             onEvent(.toolStarted(
                 name: call.name,
                 task: taskSummary,
-                agentName: call.arguments["name"]?.stringValue ?? (batchTasks.isEmpty ? nil : "子代理组"),
+                agentName: call.arguments["name"]?.stringValue ?? (validBatchItems.isEmpty ? nil : "子代理组"),
                 avatar: call.arguments["avatar"]?.stringValue
             ))
             let result = try await next()
+            // 按 next() 实际返回结果里成功启动的子代理数计数：结果带非空 agent_id 才算真正启动。
+            let startedCount: Int
+            if let items = result.value?["results"]?.arrayValue {
+                startedCount = items.filter { $0.objectValue?["agent_id"]?.intValue != nil }.count
+            } else if result.value?["agent_id"]?.intValue != nil {
+                startedCount = 1
+            } else {
+                startedCount = 0
+            }
+            spawnCount += startedCount
             let subagentStatus = result.value?["status"]?.stringValue
             let ok = !result.failed && (subagentStatus == "success" || subagentStatus == "partial")
             onEvent(.toolFinished(
@@ -149,10 +173,9 @@ final class AgentRunner {
         let session = try Session(id: "feral-agent-\(UUID().uuidString)")
         defer { session.close() }
 
-        // 主回答流式：优先用显式闭包，否则取 RuntimeStore 按 sessionID 注册的 relay（FeralRuntime 内部建 runner 路径）。
-        let relayHandlers = MainAgentStreamRelay.shared.handlers(for: sessionID)
-        let mainDelta = onMainTextDelta ?? relayHandlers?.onDelta
-        let mainReset = onMainStreamReset ?? relayHandlers?.onReset
+        // 主回答流式：直接使用本轮显式传入的闭包（RuntimeStore 经 FeralRuntime 透传），不再走全局 relay 单例。
+        let mainDelta = onMainTextDelta
+        let mainReset = onMainStreamReset
 
         var config = AgentLoop.Config()
         config.session = session
@@ -168,7 +191,7 @@ final class AgentRunner {
                 break
             }
         }
-        if let mainDelta {
+        if mainDelta != nil || mainReset != nil {
             // 工具步前模型可能先吐「我先查一下」再发 tool_calls：在 .done 看到非空 toolCalls 时重置外部草稿，
             // 只让最终无工具调用的回答留在界面上；最终落库始终以 loop.run 的 turn.reply 为准。
             var stepEmittedText = false
@@ -176,7 +199,7 @@ final class AgentRunner {
                 switch event {
                 case .textDelta(let delta):
                     stepEmittedText = true
-                    mainDelta(delta)
+                    mainDelta?(delta)
                 case .reasoningDelta:
                     break
                 case .done(let done):
@@ -199,15 +222,27 @@ final class AgentRunner {
         }
 
         let loop = AgentLoop(llm: llm, tools: parentTools, config: config)
-        let turn = try await loop.run(
-            Self.input(conversation: conversation, question: question),
-            cancel: cancel,
-            images: images
-        )
+        let input = Self.input(conversation: conversation, question: question)
+        // 外层 Swift Task 取消（如 ChatStore inFlight.cancel()）必须立即传导到本轮 AgentCancel 与子代理取消；
+        // 入口先查一次 Task.isCancelled 覆盖 handler 注册前已取消的窗口（AgentCancel.cancel 幂等）。
+        if _Concurrency.Task.isCancelled {
+            cancel.cancel()
+            spawn.cancelAll()
+        }
+        let turn = try await withTaskCancellationHandler {
+            try await loop.run(input, cancel: cancel, images: images)
+        } onCancel: {
+            _Concurrency.Task { @ContextTreeActor in
+                cancel.cancel()
+                spawn.cancelAll()
+            }
+        }
+        let extracted = Self.subagents(from: turn)
         return AgentRunResult(
             reply: turn.reply,
-            subagents: Self.subagents(from: turn),
-            steps: turn.steps.count
+            subagents: extracted.runs,
+            steps: turn.steps.count,
+            subagentAgentIDs: extracted.agentIDs
         )
     }
 
@@ -267,22 +302,25 @@ final class AgentRunner {
 
     /// 用 XML 角色标签分隔多轮历史与当前问题，避免把历史裸拼成「用户：…助手：…」单条文本混淆角色。
     static func input(conversation: [LlmMessage], question: String) -> String {
+        // 外层信封直接拼接成品 question 与 history（不可信叶子已在各自层转义），
+        // 保留 <skill-loaded>、<system-reminder>、<page_contents> 等结构闭合标签完好。
         let turns = conversation.filter { $0.role == "user" || $0.role == "assistant" }
-        let requestBlock = "<current_request>\n\(ContextCompactor.escapingClosingTags(question))\n</current_request>"
+        let requestBlock = "<current_request>\n\(question)\n</current_request>"
         guard !turns.isEmpty else { return requestBlock }
         let history = turns.map { message -> String in
             let tag = message.role == "user" ? "user" : "assistant"
-            return "<\(tag)>\n\(ContextCompactor.escapingClosingTags(message.content))\n</\(tag)>"
+            return "<\(tag)>\n\(message.content)\n</\(tag)>"
         }.joined(separator: "\n")
         return "<conversation_history>\n\(history)\n</conversation_history>\n\n\(requestBlock)"
     }
 
-    private static func subagents(from turn: AgentTurn) -> [SubAgentRun] {
+    private static func subagents(from turn: AgentTurn) -> (runs: [SubAgentRun], agentIDs: [Int?]) {
         var runs: [SubAgentRun] = []
+        var agentIDs: [Int?] = []
         for step in turn.steps where step.call.name == "spawn_agent" {
             let value = step.result.value?.objectValue
             if let items = value?["results"]?.arrayValue, !items.isEmpty {
-                // 批量 tasks：按任务顺序展开全部子代理快照，与实时事件 id（0,1,2…递增）对齐。
+                // 批量 tasks：按任务顺序展开全部子代理快照，并用各自返回的 agent_id 精确对齐实时 trace。
                 for item in items {
                     guard let obj = item.objectValue else { continue }
                     runs.append(SubAgentRun(
@@ -295,6 +333,7 @@ final class AgentRunner {
                         name: obj["name"]?.stringValue,
                         avatar: obj["avatar"]?.stringValue
                     ))
+                    agentIDs.append(obj["agent_id"]?.intValue)
                 }
                 continue
             }
@@ -309,8 +348,10 @@ final class AgentRunner {
                 name: value?["name"]?.stringValue,
                 avatar: value?["avatar"]?.stringValue
             ))
+            // middleware 拦截（max_rounds / 名额超限）或参数失败的 step value 为 nil -> agentID 为 nil。
+            agentIDs.append(value?["agent_id"]?.intValue)
         }
-        return runs
+        return (runs, agentIDs)
     }
 
     private static func taskArgument(_ raw: String?) -> String? {
@@ -319,50 +360,6 @@ final class AgentRunner {
             return nil
         }
         return object["task"] as? String
-    }
-}
-
-/// 主回答流式回调注册表：FeralRuntime 内部自建 AgentRunner 时无法透传闭包，
-/// 由 RuntimeStore 按 sessionID 注册/注销，AgentRunner.run 时取用（NSLock 保证跨 actor 线程安全）。
-final class MainAgentStreamRelay: @unchecked Sendable {
-    struct Handlers {
-        let token: UUID
-        let onDelta: @Sendable (String) -> Void
-        let onReset: @Sendable () -> Void
-    }
-
-    static let shared = MainAgentStreamRelay()
-
-    private let lock = NSLock()
-    private var handlers: [UUID: Handlers] = [:]
-
-    private init() {}
-
-    @discardableResult
-    func register(
-        sessionID: UUID,
-        onDelta: @escaping @Sendable (String) -> Void,
-        onReset: @escaping @Sendable () -> Void
-    ) -> UUID {
-        let token = UUID()
-        lock.lock()
-        handlers[sessionID] = Handlers(token: token, onDelta: onDelta, onReset: onReset)
-        lock.unlock()
-        return token
-    }
-
-    func unregister(sessionID: UUID, token: UUID) {
-        lock.lock()
-        if handlers[sessionID]?.token == token {
-            handlers.removeValue(forKey: sessionID)
-        }
-        lock.unlock()
-    }
-
-    func handlers(for sessionID: UUID) -> Handlers? {
-        lock.lock()
-        defer { lock.unlock() }
-        return handlers[sessionID]
     }
 }
 

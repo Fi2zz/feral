@@ -38,9 +38,7 @@ struct ChatTranscript: View {
                !contextSummary.summaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContextSummaryCard(
                     summary: contextSummary,
-                    coveredMessages: messages.filter {
-                        $0.role != .failure && $0.createdAt <= contextSummary.summarizedThroughDate
-                    }
+                    coveredMessages: ContextSummaryCard.coveredMessages(in: messages, summary: contextSummary)
                 )
             }
             ForEach(messages) { message in

@@ -108,6 +108,9 @@ enum ContextCompactor {
     /// 单个文本附件历史正文最多带入的字符数（另计入所在消息 token 预算）。
     static let attachmentMaxCharacters = 4_000
 
+    /// 每张重发图片的保守 token 当量（绝不把 base64 字符串长度喂给 estimateTokens）。
+    static let imageTokenCost = 1_200
+
     /// 接棒前缀：改编自 Kimi `compaction-summary-prefix.md` 的纯对话版本，不提 shell / 本地文件 / 工具。
     static let summaryHandoffPrefix = """
     前情接棒摘要：此前的对话已压缩成下面的摘要，用来腾出上下文。请把它当作你自己整理的工作笔记，\
@@ -176,23 +179,25 @@ enum ContextCompactor {
         messages: [KimiChatMessage],
         summary: ChatContextSummary?,
         contextLimit: Int,
-        budgetMultiplier: Double = 1.0
+        budgetMultiplier: Double = 1.0,
+        supportsVision: Bool = true
     ) -> [LlmMessage] {
         let baseBudget = ContextBudget.historyBudget(contextLimit: contextLimit)
         let budget = max(128, Int(Double(baseBudget) * max(0.05, min(1.0, budgetMultiplier))))
         let turns = contextMessages(from: messages)
         guard !turns.isEmpty else { return [] }
+        // 只给最近 2 个 user 消息重发原图，更早轮只留文字占位，防止历史 base64 无限膨胀。
+        let recentUserIDs = Set(turns.filter { $0.role == .user }.suffix(2).map(\.id))
 
         if let summary, !summary.summaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let pinnedSource = turns.first(where: { $0.role == .user })
             let pinnedCap = min(ContextBudget.pinnedMaxTokens, max(64, budget / 4))
 
             var headItems: [AssembledItem] = []
-            var pinnedTokens = 0
             if let pinnedSource {
                 let pinnedText = truncateToTokenBudget(historyText(for: pinnedSource), maxTokens: pinnedCap)
-                pinnedTokens = ContextBudget.estimateTokens(pinnedText) + ContextBudget.perMessageOverhead
-                headItems.append(AssembledItem(role: .user, text: pinnedText, stopped: false))
+                let pinnedImages = images(for: pinnedSource, supportsVision: supportsVision, recentUserIDs: recentUserIDs)
+                headItems.append(AssembledItem(role: .user, text: pinnedText, stopped: false, images: pinnedImages))
             }
 
             let uncovered = turns.filter { message in
@@ -201,18 +206,22 @@ enum ContextCompactor {
             let prefixTokens = ContextBudget.estimateTokens(summaryHandoffPrefix) + ContextBudget.perMessageOverhead + 4
             let rawSummaryCap = max(64, Int(Double(budget) * 0.45))
             let reserveForTail = uncovered.isEmpty ? 0 : min(2_000, max(64, budget / 4))
-            let summaryCap = max(prefixTokens + 16, min(rawSummaryCap, budget - pinnedTokens - reserveForTail))
+            let summaryCap = max(prefixTokens + 16, min(rawSummaryCap, budget - itemTokens(headItems) - reserveForTail))
             let summaryBodyCap = max(16, summaryCap - prefixTokens)
             let trimmedBody = summary.summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
             let bodyText = truncateToTokenBudget(trimmedBody, maxTokens: summaryBodyCap)
-            headItems.append(AssembledItem(role: .user, text: summaryHandoffPrefix + "\n\n" + bodyText, stopped: false))
+            headItems.append(AssembledItem(role: .user, text: summaryHandoffPrefix + "\n\n" + bodyText, stopped: false, images: []))
 
-            let usedHead = headItems.reduce(0) { $0 + ContextBudget.estimateTokens($1.text) + ContextBudget.perMessageOverhead }
-            let remaining = max(0, budget - usedHead)
+            let remaining = max(0, budget - itemTokens(headItems))
 
             var tailItems: [AssembledItem] = []
             if !uncovered.isEmpty, remaining >= 32 {
-                let packed = packNewestToOldest(uncovered, budget: remaining)
+                let packed = packNewestToOldest(
+                    uncovered,
+                    budget: remaining,
+                    supportsVision: supportsVision,
+                    recentUserIDs: recentUserIDs
+                )
                 var packedItems = packed.items
                 if packed.truncated {
                     while packedItems.count > 1, packedItems.first?.role == .assistant {
@@ -224,7 +233,12 @@ enum ContextCompactor {
             return renderItems(headItems + tailItems)
         }
 
-        let packed = packNewestToOldest(turns, budget: budget)
+        let packed = packNewestToOldest(
+            turns,
+            budget: budget,
+            supportsVision: supportsVision,
+            recentUserIDs: recentUserIDs
+        )
         var tailItems = packed.items
         if packed.truncated {
             while tailItems.count > 1, tailItems.first?.role == .assistant {
@@ -275,9 +289,10 @@ enum ContextCompactor {
 
     // MARK: - 摘要请求 prompt
 
-    /// 组装压缩请求。`messages` 传本次要纳入摘要的对话；`priorSummary` 是上一版摘要（用于滚动合并，避免丢更早事实）。
-    /// 输入 transcript 有最大 token 预算（默认 24k，可传 `maxInputTokens` 覆盖）：超限时省略中段并保留开头与最新尾部；
-    /// 返回的 `throughDate` 仍是全部纳入消息的最大 `createdAt`，`tokensBefore` 是截断前完整原料的估算 token。
+    /// 组装压缩请求。`messages` 传本次**已确定装入的连续前缀**（由 `compactionPrefixCandidates` 按预算打包）；
+    /// `priorSummary` 是上一版摘要（始终随请求滚动接棒，预算内按比例保头截断）。
+    /// 本函数不再做「丢中段但按全量返回水位」：只对单条超长行做保头截断并停止后续装入；
+    /// 返回的 `throughDate` 是实际放入 prompt 的消息的最大 `createdAt`，`tokensBefore` 为原料估算 token。
     static func compactionRequest(
         messages: [KimiChatMessage],
         priorSummary: String?,
@@ -285,49 +300,21 @@ enum ContextCompactor {
         maxInputTokens: Int? = nil
     ) -> (system: String, prompt: String, throughDate: Date, tokensBefore: Int) {
         let turns = contextMessages(from: messages)
-        let throughDate = turns.map(\.createdAt).max() ?? Date()
+        let budgetInfo = compactionTranscriptBudget(priorSummary: priorSummary, maxInputTokens: maxInputTokens)
 
         var tokensBefore = messageTokens(turns)
-        let cleanPrior = priorSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !cleanPrior.isEmpty {
-            tokensBefore += ContextBudget.estimateTokens(cleanPrior)
+        if !budgetInfo.priorSection.isEmpty {
+            tokensBefore += ContextBudget.estimateTokens(priorSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         }
 
-        let inputCap = max(512, maxInputTokens ?? 24_000)
-        let priorSection: String
-        var priorTokens = 0
-        if !cleanPrior.isEmpty {
-            let priorBody = truncateToTokenBudget(escapingClosingTags(cleanPrior), maxTokens: max(128, inputCap / 3))
-            priorTokens = ContextBudget.estimateTokens(priorBody) + 120
-            priorSection = """
-            下面是上一版前情摘要。请把它与后续新对话合并成一份完整的新接棒摘要：\
-            仍然有效的结论、约束、关键数字与来源 URL 要保留或更新，已经过时的安排可以淘汰；不要只做增量附录。
-
-            <prior_summary>
-            \(priorBody)
-            </prior_summary>
-            """
-        } else {
-            priorSection = ""
-        }
-
-        let lines: [String] = turns.map { message in
-            let body = historyText(for: message)
-            if message.role == .user {
-                return "【用户】\(body)"
-            }
-            if isStopped(message) {
-                return "【助手】\(body)\n（注：这条回答被用户中途停止，内容可能不完整）"
-            }
-            return "【助手】\(body)"
-        }
-
-        let lineBudget = max(200, inputCap - priorTokens - 600)
-        let transcriptBody = fitTranscriptLines(lines, budget: lineBudget)
+        let lines: [String] = turns.map(transcriptLine(for:))
+        let rendered = renderTranscriptPrefix(lines, budget: budgetInfo.lineBudget)
+        let includedTurns = turns.prefix(rendered.included)
+        let throughDate = includedTurns.map(\.createdAt).max() ?? turns.map(\.createdAt).max() ?? Date()
 
         var sections: [String] = []
-        if !priorSection.isEmpty { sections.append(priorSection) }
-        sections.append("<conversation_to_summarize>\n\(transcriptBody)\n</conversation_to_summarize>")
+        if !budgetInfo.priorSection.isEmpty { sections.append(budgetInfo.priorSection) }
+        sections.append("<conversation_to_summarize>\n\(rendered.text)\n</conversation_to_summarize>")
         sections.append("请直接输出一份新的接棒摘要正文（纯文本，不要调用任何工具）。")
 
         return (
@@ -336,6 +323,40 @@ enum ContextCompactor {
             throughDate: throughDate,
             tokensBefore: tokensBefore
         )
+    }
+
+    /// 从候选消息按 `(createdAt, id.uuidString)` 稳定排序，从最早开始顺序打包一个连续前缀：
+    /// 累计 token 预算放不下下一条即停（绝不跳过某条继续往后装），只把该前缀交给摘要与水位计算。
+    static func compactionPrefixCandidates(
+        candidates: [KimiChatMessage],
+        priorSummary: String?,
+        maxInputTokens: Int?
+    ) -> [KimiChatMessage] {
+        let ordered = contextMessages(from: candidates).sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        guard !ordered.isEmpty else { return [] }
+        let budgetInfo = compactionTranscriptBudget(priorSummary: priorSummary, maxInputTokens: maxInputTokens)
+        var remaining = budgetInfo.lineBudget
+        guard remaining > 0 else { return [] }
+
+        var packed: [KimiChatMessage] = []
+        for message in ordered {
+            // +6 预留消息间分隔换行开销；与 renderTranscriptPrefix 的逐条估算口径一致。
+            let cost = ContextBudget.estimateTokens(transcriptLine(for: message)) + 6
+            if cost <= remaining {
+                packed.append(message)
+                remaining -= cost
+            } else {
+                if packed.isEmpty {
+                    // 首条本身超预算时只装入首条（由单条保头截断守住预算），绝不越过它往后装。
+                    packed.append(message)
+                }
+                break
+            }
+        }
+        return packed
     }
 
     /// 摘要 system prompt：改编自 Kimi `compaction-instruction.md` 的纯对话版。
@@ -543,6 +564,7 @@ enum ContextCompactor {
         let role: ChatRole
         let text: String
         let stopped: Bool
+        let images: [LlmImage]
     }
 
     private static let legacyStoppedSuffixes = ["\n\n（已停止）", "\n\n(已停止)"]
@@ -604,9 +626,34 @@ enum ContextCompactor {
         }
     }
 
+    private static func images(
+        for message: KimiChatMessage,
+        supportsVision: Bool,
+        recentUserIDs: Set<UUID>
+    ) -> [LlmImage] {
+        guard supportsVision, message.role == .user, recentUserIDs.contains(message.id) else { return [] }
+        return message.attachments
+            .filter { $0.kind == .image }
+            .sorted { $0.createdAt < $1.createdAt }
+            .compactMap { attachment -> LlmImage? in
+                guard let data = attachment.imageData, !data.isEmpty else { return nil }
+                let mime = attachment.mimeType.isEmpty ? "image/jpeg" : attachment.mimeType
+                return LlmImage(mimeType: mime, base64Data: data.base64EncodedString())
+            }
+    }
+
+    private static func itemTokens(_ items: [AssembledItem]) -> Int {
+        items.reduce(0) {
+            $0 + ContextBudget.estimateTokens($1.text) + ContextBudget.perMessageOverhead
+                + $1.images.count * imageTokenCost
+        }
+    }
+
     private static func packNewestToOldest(
         _ candidates: [KimiChatMessage],
-        budget: Int
+        budget: Int,
+        supportsVision: Bool,
+        recentUserIDs: Set<UUID>
     ) -> (items: [AssembledItem], truncated: Bool) {
         var remaining = max(0, budget)
         var pickedReversed: [AssembledItem] = []
@@ -614,21 +661,23 @@ enum ContextCompactor {
 
         for message in candidates.reversed() {
             let rawText = historyText(for: message)
-            let cost = ContextBudget.estimateTokens(rawText) + ContextBudget.perMessageOverhead
+            let itemImages = images(for: message, supportsVision: supportsVision, recentUserIDs: recentUserIDs)
+            let imageTokens = itemImages.count * imageTokenCost
+            let cost = ContextBudget.estimateTokens(rawText) + ContextBudget.perMessageOverhead + imageTokens
             if pickedReversed.isEmpty {
                 // 最新一条必须保留：单条超预算时按剩余预算保头截断，绝不整条丢弃。
                 let text: String
                 if cost > remaining {
-                    let textBudget = max(8, remaining - ContextBudget.perMessageOverhead)
+                    let textBudget = max(8, remaining - ContextBudget.perMessageOverhead - imageTokens)
                     text = truncateToTokenBudget(rawText, maxTokens: textBudget)
                     truncated = true
                 } else {
                     text = rawText
                 }
-                pickedReversed.append(AssembledItem(role: message.role, text: text, stopped: isStopped(message)))
-                remaining = max(0, remaining - (ContextBudget.estimateTokens(text) + ContextBudget.perMessageOverhead))
+                pickedReversed.append(AssembledItem(role: message.role, text: text, stopped: isStopped(message), images: itemImages))
+                remaining = max(0, remaining - (ContextBudget.estimateTokens(text) + ContextBudget.perMessageOverhead + imageTokens))
             } else if cost <= remaining {
-                pickedReversed.append(AssembledItem(role: message.role, text: rawText, stopped: isStopped(message)))
+                pickedReversed.append(AssembledItem(role: message.role, text: rawText, stopped: isStopped(message), images: itemImages))
                 remaining -= cost
             } else {
                 truncated = true
@@ -646,9 +695,13 @@ enum ContextCompactor {
             if item.role == .user {
                 let text = pendingInterruption ? interruptionReminder + "\n\n" + item.text : item.text
                 pendingInterruption = false
-                output.append(LlmMessage("user", text))
+                var message = LlmMessage("user", text)
+                message.images = item.images
+                output.append(message)
             } else {
-                output.append(LlmMessage("assistant", item.text))
+                var message = LlmMessage("assistant", item.text)
+                message.images = item.images
+                output.append(message)
                 if item.stopped { pendingInterruption = true }
             }
         }
@@ -658,61 +711,65 @@ enum ContextCompactor {
         return output
     }
 
-    private static func fitTranscriptLines(_ lines: [String], budget: Int) -> String {
-        guard !lines.isEmpty else { return "（无对话内容）" }
-        let costs = lines.map { ContextBudget.estimateTokens($0) }
-        if costs.reduce(0, +) <= budget {
-            return lines.joined(separator: "\n\n")
+    private static func transcriptLine(for message: KimiChatMessage) -> String {
+        let body = historyText(for: message)
+        if message.role == .user {
+            return "【用户】\(body)"
         }
+        if isStopped(message) {
+            return "【助手】\(body)\n（注：这条回答被用户中途停止，内容可能不完整）"
+        }
+        return "【助手】\(body)"
+    }
 
-        let headBudget = max(80, Int(Double(budget) * 0.2))
-        var headLines: [String] = []
-        var headUsed = 0
-        var headEnd = 0
-        for index in 0..<lines.count {
-            let cost = costs[index]
-            if headLines.isEmpty, cost > headBudget {
-                let truncated = truncateToTokenBudget(lines[index], maxTokens: headBudget)
-                headLines.append(truncated)
-                headUsed += ContextBudget.estimateTokens(truncated)
-                headEnd = index + 1
+    private static func compactionTranscriptBudget(
+        priorSummary: String?,
+        maxInputTokens: Int?
+    ) -> (priorSection: String, lineBudget: Int) {
+        let cap = max(64, maxInputTokens ?? 24_000)
+        let cleanPrior = priorSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var priorSection = ""
+        var priorTokens = 0
+        if !cleanPrior.isEmpty {
+            // 小窗口下也不设反向超预算的硬下限：priorSummary 最多占 inputCap 的 1/3，预算不足时压缩到很小。
+            let priorBodyCap = max(0, cap / 3)
+            let priorBody = priorBodyCap > 0
+                ? truncateToTokenBudget(escapingClosingTags(cleanPrior), maxTokens: priorBodyCap)
+                : ""
+            if !priorBody.isEmpty {
+                priorSection = """
+                下面是上一版前情摘要。请把它与后续新对话合并成一份完整的新接棒摘要：\
+                仍然有效的结论、约束、关键数字与来源 URL 要保留或更新，已经过时的安排可以淘汰；不要只做增量附录。
+
+                <prior_summary>
+                \(priorBody)
+                </prior_summary>
+                """
+                priorTokens = ContextBudget.estimateTokens(priorSection)
+            }
+        }
+        // 预留 200 token 给 <conversation_to_summarize> 包装与结尾指令；去掉旧的 max(200, ...) 硬下限。
+        let lineBudget = max(0, cap - priorTokens - 200)
+        return (priorSection, lineBudget)
+    }
+
+    /// 只按顺序保留连续前缀：单条放不下剩余预算时仅对该条保头截断并停止，绝不省略中段或跳取尾部。
+    private static func renderTranscriptPrefix(_ lines: [String], budget: Int) -> (text: String, included: Int) {
+        guard !lines.isEmpty else { return ("（无对话内容）", 0) }
+        var remaining = max(0, budget)
+        var out: [String] = []
+        for line in lines {
+            guard remaining > 0 else { break }
+            let cost = ContextBudget.estimateTokens(line)
+            if cost <= remaining {
+                out.append(line)
+                remaining -= cost
+            } else {
+                out.append(truncateToTokenBudget(line, maxTokens: max(1, remaining)))
                 break
             }
-            if headUsed + cost > headBudget { break }
-            headLines.append(lines[index])
-            headUsed += cost
-            headEnd = index + 1
         }
-
-        // 中段省略说明（预留约 150 token）。
-        let omissionReserve = 170
-        let tailBudget = max(80, budget - headUsed - omissionReserve)
-        var tailReversed: [String] = []
-        var tailUsed = 0
-        var tailStart = lines.count
-        var index = lines.count - 1
-        while index >= headEnd {
-            let cost = costs[index]
-            if tailReversed.isEmpty, cost > tailBudget {
-                let truncated = truncateToTokenBudget(lines[index], maxTokens: tailBudget)
-                tailReversed.append(truncated)
-                tailStart = index
-                break
-            }
-            if tailUsed + cost > tailBudget { break }
-            tailReversed.append(lines[index])
-            tailUsed += cost
-            tailStart = index
-            index -= 1
-        }
-
-        let omitted = max(0, tailStart - headEnd)
-        var joined = headLines
-        if omitted > 0 {
-            joined.append("……（中间 \(omitted) 条对话因摘要输入长度限制已省略逐字内容，请结合首条诉求、前情摘要与后续原文归纳）……")
-        }
-        joined.append(contentsOf: tailReversed.reversed())
-        return joined.joined(separator: "\n\n")
+        return (out.joined(separator: "\n\n"), out.count)
     }
 
     static func truncateToTokenBudget(_ text: String, maxTokens: Int) -> String {

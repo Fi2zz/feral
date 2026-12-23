@@ -8,25 +8,84 @@ import Testing
 
 @testable import Feral
 
+private struct UpgradeTimeoutError: Error {}
+
+private final class UpgradeTimeoutBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var child: _Concurrency.Task<Void, Never>?
+    private var timer: _Concurrency.Task<Void, Never>?
+    private var settledResult: Result<T, Error>?
+    private var cancelledBeforeAttach = false
+
+    func attach(continuation: CheckedContinuation<T, Error>, child: _Concurrency.Task<Void, Never>, timer: _Concurrency.Task<Void, Never>) {
+        lock.lock()
+        if let result = settledResult {
+            lock.unlock()
+            timer.cancel(); child.cancel()
+            continuation.resume(with: result)
+            return
+        }
+        if cancelledBeforeAttach {
+            lock.unlock()
+            timer.cancel(); child.cancel()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        self.child = child
+        self.timer = timer
+        lock.unlock()
+    }
+
+    func resume(with result: Result<T, Error>) {
+        lock.lock()
+        guard settledResult == nil, !cancelledBeforeAttach else { lock.unlock(); return }
+        settledResult = result
+        let cont = continuation; continuation = nil
+        let c = child; child = nil
+        let t = timer; timer = nil
+        lock.unlock()
+        t?.cancel(); c?.cancel()
+        cont?.resume(with: result)
+    }
+
+    func cancel() {
+        lock.lock()
+        guard settledResult == nil, !cancelledBeforeAttach else { lock.unlock(); return }
+        cancelledBeforeAttach = true
+        let cont = continuation; continuation = nil
+        let c = child; child = nil
+        let t = timer; timer = nil
+        lock.unlock()
+        t?.cancel(); c?.cancel()
+        cont?.resume(throwing: CancellationError())
+    }
+}
+
+/// 超时立即结算外层 continuation 并取消子任务，绝不等不响应取消的子任务退出（不会挂死 xcodebuild）。
 private func withUpgradeTimeout<T: Sendable>(
     seconds: Double = 8,
     _ operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await operation() }
-        group.addTask {
-            try await _Concurrency.Task.sleep(for: .milliseconds(Int(seconds * 1000)))
-            throw NSError(
-                domain: "c4-test-timeout",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "测试等待超时（\(seconds)s）"]
-            )
+    let box = UpgradeTimeoutBox<T>()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+            let child = _Concurrency.Task {
+                do { box.resume(with: .success(try await operation())) }
+                catch { box.resume(with: .failure(error)) }
+            }
+            let timer = _Concurrency.Task {
+                try? await _Concurrency.Task.sleep(for: .milliseconds(max(1, Int(seconds * 1000))))
+                if !_Concurrency.Task.isCancelled {
+                    box.resume(with: .failure(UpgradeTimeoutError()))
+                }
+            }
+            box.attach(continuation: continuation, child: child, timer: timer)
+            if _Concurrency.Task.isCancelled { box.cancel() }
         }
-        defer { group.cancelAll() }
-        guard let value = try await group.next() else {
-            throw NSError(domain: "c4-test-timeout", code: 2)
-        }
-        return value
+    } onCancel: {
+        box.cancel()
     }
 }
 
@@ -652,25 +711,18 @@ struct LocalChatSubagentUpgradeTests {
         #expect(result.reply == "最终答案正文")
     }
 
-    @Test("主 loop 流式经 MainAgentStreamRelay 桥接（FeralRuntime 不传闭包路径）且中间工具步文本可重置")
+    @Test("主 loop 显式闭包桥接主回答流式且中间工具步文本可重置")
     @ContextTreeActor
-    func agentRunnerRelayBridgeAndIntermediateReset() async throws {
-        let context = Context.root(name: "c4-main-relay")
+    func agentRunnerExplicitClosureStreamAndIntermediateReset() async throws {
+        let context = Context.root(name: "c4-main-explicit-closure")
         let broker = await MainActor.run { AgentQuestionBroker() }
-        let sessionID = UUID()
         let recorder = UpgradeLiveRecorder()
         let resetCount = LockedBox(0)
-        let token = MainAgentStreamRelay.shared.register(
-            sessionID: sessionID,
-            onDelta: { recorder.recordDelta($0) },
-            onReset: { resetCount.value += 1 }
-        )
-        defer { MainAgentStreamRelay.shared.unregister(sessionID: sessionID, token: token) }
 
         let runner = AgentRunner(
             context: context,
             provider: StreamingMainLlm(emitIntermediateStep: true),
-            sessionID: sessionID,
+            sessionID: UUID(),
             questionBroker: broker,
             search: { _, _, _ in SearchBundle(hits: [SearchHit(title: "A", url: "https://a.com")], pages: []) }
         )
@@ -680,8 +732,12 @@ struct LocalChatSubagentUpgradeTests {
                 conversation: [],
                 question: "先搜再答",
                 images: [],
-                headers: [:]
-            ) { _ in } onLive: { _ in }
+                headers: [:],
+                onEvent: { _ in },
+                onLive: { _ in },
+                onMainTextDelta: { recorder.recordDelta($0) },
+                onMainStreamReset: { resetCount.value += 1 }
+            )
         }
 
         #expect(result.reply == "最终答案正文")
@@ -722,6 +778,7 @@ struct LocalChatSubagentUpgradeTests {
         storeRef = store
         store.setAgentEnabled(true)
         store.reload()
+        defer { cleanUpConversation(store.conversationID, in: context, defaults: defaults) }
 
         try await withUpgradeTimeout(seconds: 6) {
             await store.send("请调研", searchEnabled: false)
@@ -756,6 +813,7 @@ struct LocalChatSubagentUpgradeTests {
         )
         store.setAgentEnabled(true)
         store.reload()
+        defer { cleanUpConversation(store.conversationID, in: context, defaults: defaults) }
 
         try await withUpgradeTimeout(seconds: 6) {
             await store.send("测试覆盖", searchEnabled: false)
@@ -785,6 +843,7 @@ struct LocalChatSubagentUpgradeTests {
         )
         store.setAgentEnabled(true)
         store.reload()
+        defer { cleanUpConversation(store.conversationID, in: context, defaults: defaults) }
 
         let sendTask = _Concurrency.Task { @MainActor in
             await store.send("停下来", searchEnabled: false)
@@ -829,6 +888,7 @@ struct LocalChatSubagentUpgradeTests {
         )
         store.setAgentEnabled(true)
         store.reload()
+        defer { cleanUpConversation(store.conversationID, in: context, defaults: defaults) }
 
         let sendTask = _Concurrency.Task { @MainActor in
             await store.send("后台恢复测试", searchEnabled: false)
@@ -855,6 +915,10 @@ struct LocalChatSubagentUpgradeTests {
         let defaults = isolatedDefaults()
         let compactionCalls = LockedBox(0)
         let agentCalls = LockedBox(0)
+        let priorCid = KimiConversationStore.current(in: defaults)
+        context.insert(KimiChatMessage(role: .user, content: "更早的未覆盖调研背景问题", createdAt: Date(timeIntervalSince1970: 100), conversationID: priorCid))
+        context.insert(KimiChatMessage(role: .assistant, content: "更早的未覆盖调研背景回答", createdAt: Date(timeIntervalSince1970: 101), conversationID: priorCid))
+        try context.save()
         let store = ChatStore(
             modelContext: context,
             runtime: RuntimeStore(),
@@ -874,6 +938,7 @@ struct LocalChatSubagentUpgradeTests {
         )
         store.setAgentEnabled(true)
         store.reload()
+        defer { cleanUpConversation(store.conversationID, in: context, defaults: defaults) }
 
         try await withUpgradeTimeout(seconds: 8) {
             await store.send("长对话调研", searchEnabled: false)
@@ -982,17 +1047,36 @@ struct LocalChatSubagentUpgradeTests {
 
     @MainActor
     private func makeIsolatedContext() throws -> ModelContext {
-        let schema = Schema(FeralSchema.models)
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appending(path: "c4-chat-tests-\(UUID().uuidString).store")
-        let configuration = ModelConfiguration(schema: schema, url: url)
-        let container = try ModelContainer(for: schema, configurations: configuration)
-        return ModelContext(container)
+        // 共享 TestStore 容器 mainContext（避免每用例新建磁盘容器与跨 actor ModelContext）；
+        // 每个测试用独立 conversationID，测试结束只删自己 conversationID 的行。
+        return TestStore.container.mainContext
+    }
+
+    @MainActor
+    private func cleanUpConversation(_ cid: UUID, in context: ModelContext, defaults: UserDefaults) {
+        let p = #Predicate<KimiChatMessage> { $0.conversationID == cid }
+        if let messages = try? context.fetch(FetchDescriptor<KimiChatMessage>(predicate: p)) {
+            for message in messages {
+                for attachment in message.attachments { context.delete(attachment) }
+                context.delete(message)
+            }
+        }
+        let sp = #Predicate<ChatContextSummary> { $0.conversationID == cid }
+        if let summaries = try? context.fetch(FetchDescriptor<ChatContextSummary>(predicate: sp)) {
+            for summary in summaries { context.delete(summary) }
+        }
+        try? context.save()
+        if let suite = defaults.string(forKey: "__testSuiteName") {
+            defaults.removeObject(forKey: "__testSuiteName")
+            defaults.removePersistentDomain(forName: suite)
+        }
     }
 
     @MainActor
     private func isolatedDefaults() -> UserDefaults {
-        let defaults = UserDefaults(suiteName: "c4-chat-\(UUID().uuidString)")!
+        let suite = "c4-chat-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(suite, forKey: "__testSuiteName")
         KimiConversationStore.startNew(in: defaults)
         return defaults
     }

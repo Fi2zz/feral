@@ -8,7 +8,6 @@ enum ChatMarkdownExporter {
         includeReasoning: Bool = true
     ) -> String {
         let nonFailure = messages.filter { $0.role != .failure }
-        let messageCount = nonFailure.filter { !cleanedBody(for: $0).text.isEmpty }.count
         let cleanTitle = singleLine(title)
 
         var sections: [String] = []
@@ -38,6 +37,7 @@ enum ChatMarkdownExporter {
             sections.append(heading + "\n\n" + parts.joined(separator: "\n\n"))
         }
 
+        let messageCount = sections.count
         let escapedTitle = cleanTitle
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")

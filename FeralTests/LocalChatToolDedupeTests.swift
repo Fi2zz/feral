@@ -58,19 +58,57 @@ private final class DummyCountingTool: Tool {
     }
 }
 
+private final class DedupeTimeoutBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var child: _Concurrency.Task<Void, Never>?
+    private var timer: _Concurrency.Task<Void, Never>?
+    private var settled = false
+
+    func attach(continuation: CheckedContinuation<T, Error>, child: _Concurrency.Task<Void, Never>, timer: _Concurrency.Task<Void, Never>) {
+        lock.lock()
+        if settled {
+            lock.unlock()
+            timer.cancel(); child.cancel()
+            continuation.resume(throwing: NSError(domain: "dedupe-timeout", code: 1))
+            return
+        }
+        self.continuation = continuation
+        self.child = child
+        self.timer = timer
+        lock.unlock()
+    }
+
+    func finish(with result: Result<T, Error>) {
+        lock.lock()
+        guard !settled else { lock.unlock(); return }
+        settled = true
+        let cont = continuation; continuation = nil
+        let c = child; child = nil
+        let t = timer; timer = nil
+        lock.unlock()
+        t?.cancel(); c?.cancel()
+        cont?.resume(with: result)
+    }
+}
+
 private func withDedupeTimeout<T: Sendable>(
     seconds: Double = 5,
     _ operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await operation() }
-        group.addTask {
-            try await _Concurrency.Task.sleep(for: .milliseconds(Int(seconds * 1000)))
-            throw NSError(domain: "dedupe-timeout", code: 1, userInfo: [NSLocalizedDescriptionKey: "测试超时"])
+    let box = DedupeTimeoutBox<T>()
+    return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<T, Error>) in
+        let child = _Concurrency.Task {
+            do { box.finish(with: .success(try await operation())) }
+            catch { box.finish(with: .failure(error)) }
         }
-        let value = try await group.next()!
-        group.cancelAll()
-        return value
+        let timer = _Concurrency.Task {
+            try? await _Concurrency.Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+            if !_Concurrency.Task.isCancelled {
+                box.finish(with: .failure(NSError(domain: "dedupe-timeout", code: 1, userInfo: [NSLocalizedDescriptionKey: "测试超时"])))
+            }
+        }
+        box.attach(continuation: cont, child: child, timer: timer)
     }
 }
 
@@ -82,7 +120,7 @@ struct LocalChatToolDedupeTests {
         #expect(ToolDedupeMiddleware.normalizeQuery("OpenAI   GPT-5") == "openai gpt-5")
 
         let call = ToolCall(name: "web_search", arguments: ["query": .string("  DeepSeek   官网 ")])
-        #expect(ToolDedupeMiddleware.canonicalArguments(for: call) == "deepseek 官网")
+        #expect(ToolDedupeMiddleware.canonicalArguments(for: call) == "deepseek 官网|limit=5")
     }
 
     @Test("首次执行真实搜索并缓存，第二次相同 query 复用缓存不再打底层并附提醒")

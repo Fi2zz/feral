@@ -54,10 +54,21 @@ final class ToolDedupeMiddleware: @unchecked Sendable {
             .joined(separator: " ")
     }
 
-    /// 从工具调用参数提取规范化参数字符串：搜索类取规范化后的 query，其它工具取按键排序的规范参数串。
+    /// 从工具调用参数提取规范化参数字符串：
+    /// - `web_search`：`normalizeQuery(query)|limit=\(limit ?? 5)`（limit 不同不共享缓存）；
+    /// - `web_fetch`：trim 后 URL，仅小写 scheme 与 host，path/query 原样保留大小写；
+    /// - 其它工具：按键排序的 JSON 参数串（保留值大小写）。
     static func canonicalArguments(for call: ToolCall) -> String {
-        if let query = call.arguments["query"]?.stringValue {
-            return normalizeQuery(query)
+        if let query = call.arguments["query"]?.stringValue, call.name != "web_fetch" {
+            let normalized = normalizeQuery(query)
+            if call.name == "web_search" {
+                let limit = call.arguments["limit"]?.intValue ?? 5
+                return "\(normalized)|limit=\(limit)"
+            }
+            return normalized
+        }
+        if call.name == "web_fetch", let rawURL = call.arguments["url"]?.stringValue {
+            return normalizeFetchURL(rawURL)
         }
         let pairs = call.arguments.keys.sorted().map { key -> String in
             let value = call.arguments[key] ?? .null
@@ -68,11 +79,25 @@ final class ToolDedupeMiddleware: @unchecked Sendable {
             }
             return "\(key)=\(value)"
         }
-        return normalizeQuery(pairs.joined(separator: "&"))
+        return pairs.joined(separator: "&")
+    }
+
+    /// URL 规范化：只小写 scheme/host；path 与 query 保留原始大小写（大小写敏感资源不混缓存）。
+    static func normalizeFetchURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed) else { return trimmed }
+        if let scheme = components.scheme { components.scheme = scheme.lowercased() }
+        if let host = components.host { components.host = host.lowercased() }
+        return components.string ?? trimmed
     }
 
     static func makeKey(toolName: String, canonicalArgs: String) -> String {
-        "\(toolName)|\(normalizeQuery(canonicalArgs))"
+        if toolName == "web_search" {
+            // 对纯逻辑 evaluate/recordResult 直接传入的 query 字符串仍做幂等规范化；已含 |limit=N 时 normalizeQuery 幂等。
+            return "\(toolName)|\(normalizeQuery(canonicalArgs))"
+        }
+        // URL / 结构化参数保留大小写，绝不整体 normalizeQuery 转小写。
+        return "\(toolName)|\(canonicalArgs)"
     }
 
     /// 纯逻辑判定：推进连续相同 key 计数，并根据是否已有非错误缓存返回放行或复用决策。

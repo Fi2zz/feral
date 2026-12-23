@@ -37,6 +37,12 @@ enum TestStore {
         for attachment in try context.fetch(FetchDescriptor<ChatAttachment>()) {
             context.delete(attachment)
         }
+        for summary in try context.fetch(FetchDescriptor<ChatContextSummary>()) {
+            context.delete(summary)
+        }
+        for skill in try context.fetch(FetchDescriptor<ChatSkill>()) {
+            context.delete(skill)
+        }
         try context.save()
     }
 

@@ -31,6 +31,7 @@ final class RuntimeStore {
     private(set) var keyFingerprint: String?
     /// 持有上下文树本身：装配完不能丢，释放即凭据 close、LLM 退订。
     private var runtime: FeralRuntime?
+    private var activeAgentRunHandle: (token: UUID, box: AgentRunHandleBox)?
 
     func start() {
         refreshKeyState()
@@ -120,6 +121,8 @@ final class RuntimeStore {
     }
 
     /// 子代理模式：主代理拆任务，子代理只读搜索，最后汇总；主回答最终段支持流式增量。
+    /// 主回答 delta / reset 经一条 `AsyncStream` 与单个串行 MainActor 消费 Task 严格 FIFO 投递，
+    /// 且在返回或抛错前 `finish()` 并 `await` drain 完所有已发出信号，再交回 ChatStore 落库。
     func runAgent(
         question: String,
         conversation: [LlmMessage],
@@ -127,6 +130,8 @@ final class RuntimeStore {
         images: [LlmImage] = [],
         includesSearchResults: Bool = false,
         questionBroker: AgentQuestionBroker,
+        search: (@Sendable (String, Int, UUID) async throws -> SearchBundle)? = nil,
+        webPageReader: (any WebPageFetching)? = nil,
         onEvent: @escaping @MainActor (AgentProgressEvent) -> Void,
         onLive: @escaping @MainActor (SubAgentLiveEvent) -> Void,
         onMainTextDelta: (@MainActor (String) -> Void)? = nil,
@@ -135,11 +140,31 @@ final class RuntimeStore {
         guard let runtime else {
             throw RuntimeError.notBootstrapped
         }
-        if ChatProviderStore.selected() == .openCodeGo,
-           !ChatLlmConfig.isOverridden,
-           let token = try await OpenCodeAuth.shared.validAccessToken() {
-            try await runtime.updateApiKey(token)
+        // MainActor 同步创建本轮带 token 的取消句柄：cancelAgent() 立即按当前句柄取消，不依赖延迟 Task 读最新属性。
+        let runToken = UUID()
+        let handleBox = AgentRunHandleBox()
+        activeAgentRunHandle = (token: runToken, box: handleBox)
+        defer {
+            if activeAgentRunHandle?.token == runToken {
+                activeAgentRunHandle = nil
+            }
         }
+
+        let signalStream: AsyncStream<AgentMainStreamSignal>
+        let signalContinuation: AsyncStream<AgentMainStreamSignal>.Continuation
+        (signalStream, signalContinuation) = AsyncStream<AgentMainStreamSignal>.makeStream()
+
+        let consumerTask = _Concurrency.Task { @MainActor in
+            for await signal in signalStream {
+                switch signal {
+                case .delta(let text):
+                    onMainTextDelta?(text)
+                case .reset:
+                    onMainStreamReset?()
+                }
+            }
+        }
+
         let event: @Sendable (AgentProgressEvent) -> Void = { event in
             _Concurrency.Task { @MainActor in
                 onEvent(event)
@@ -150,28 +175,17 @@ final class RuntimeStore {
                 onLive(event)
             }
         }
-        // FeralRuntime.runAgent 内部自建 AgentRunner 不透传闭包，这里按 sessionID 注册主回答流式 relay，
-        // 本轮结束（含抛错/取消）后精准注销，绝不跨轮串流。
-        var relayToken: UUID?
-        if onMainTextDelta != nil || onMainStreamReset != nil {
-            let token = MainAgentStreamRelay.shared.register(
-                sessionID: sessionID,
-                onDelta: { delta in
-                    _Concurrency.Task { @MainActor in onMainTextDelta?(delta) }
-                },
-                onReset: {
-                    _Concurrency.Task { @MainActor in onMainStreamReset?() }
-                }
-            )
-            relayToken = token
-        }
-        defer {
-            if let relayToken {
-                MainAgentStreamRelay.shared.unregister(sessionID: sessionID, token: relayToken)
-            }
-        }
+
+        let outcome: Result<AgentRunResult, Error>
         do {
-            return try await runtime.runAgent(
+            if ChatProviderStore.selected() == .openCodeGo,
+               !ChatLlmConfig.isOverridden,
+               !handleBox.isCancelled,
+               let token = try await OpenCodeAuth.shared.validAccessToken(),
+               !handleBox.isCancelled {
+                try await runtime.updateApiKey(token)
+            }
+            let value = try await runtime.runAgent(
                 system: ChatPrompt.system(today: Date(), includesSearchResults: includesSearchResults),
                 conversation: conversation,
                 question: question,
@@ -179,26 +193,43 @@ final class RuntimeStore {
                 headers: ChatLlmConfig.provider.sessionHeaders(sessionID: sessionID),
                 sessionID: sessionID,
                 questionBroker: questionBroker,
+                search: search,
+                webPageReader: webPageReader,
                 onEvent: event,
-                onLive: live
+                onLive: live,
+                onMainTextDelta: { delta in signalContinuation.yield(.delta(delta)) },
+                onMainStreamReset: { signalContinuation.yield(.reset) },
+                onRunnerReady: { cancelRun, cancelSubagent in
+                    handleBox.setBodies(cancelRun: cancelRun, cancelSubagent: cancelSubagent)
+                }
             )
+            outcome = .success(value)
         } catch is AgentCancelled {
-            throw CancellationError()
+            outcome = .failure(CancellationError())
+        } catch {
+            outcome = .failure(error)
         }
+
+        // 手动停止/取消后也要 drain：finish 后 for await 会把缓冲信号全部按序消费完再结束，且不依赖 Task 取消。
+        signalContinuation.finish()
+        await consumerTask.value
+
+        // token 匹配才允许清理归属；若已被新一轮覆盖绝不误清新轮句柄。
+        if activeAgentRunHandle?.token == runToken {
+            activeAgentRunHandle = nil
+        }
+        return try outcome.get()
     }
 
+    /// 同步按当前取消句柄取消正在跑的 agent 轮次（不包延迟 Task，避免取消落到下一轮）。
     func cancelAgent() {
-        guard let runtime else { return }
-        _Concurrency.Task {
-            await runtime.cancelAgent()
-        }
+        let handle = activeAgentRunHandle
+        activeAgentRunHandle = nil
+        handle?.box.cancel()
     }
 
     func cancelSubagent(_ id: Int) {
-        guard let runtime else { return }
-        _Concurrency.Task {
-            await runtime.cancelSubagent(id)
-        }
+        activeAgentRunHandle?.box.cancelSubagent(id)
     }
 
     /// 轻量意图判断：只回 SEARCH / NO_SEARCH。判不出来由调用方当「要搜」兜底。
@@ -250,7 +281,7 @@ final class RuntimeStore {
         }
     }
 
-    private func attach(_ runtime: FeralRuntime) {
+    func attach(_ runtime: FeralRuntime) {
         self.runtime = runtime
         state = .ready
     }
@@ -263,5 +294,57 @@ final class RuntimeStore {
     /// Swiftus 的异常自带中文原因，`localizedDescription` 只会给出「error 1」这类无信息文本。
     private static func reason(_ error: any Error) -> String {
         (error as? CredentialsException)?.message ?? String(describing: error)
+    }
+}
+
+private enum AgentMainStreamSignal {
+    case delta(String)
+    case reset
+}
+
+/// 线程安全取消句柄盒：支持「取消先到、runner 创建回调后到」窗口——后到的 setBodies 立即补触发取消。
+private final class AgentRunHandleBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var cancelRunBody: (@Sendable () -> Void)?
+    private var cancelSubagentBody: (@Sendable (Int) -> Void)?
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func setBodies(
+        cancelRun: @escaping @Sendable () -> Void,
+        cancelSubagent: @escaping @Sendable (Int) -> Void
+    ) {
+        lock.lock()
+        self.cancelRunBody = cancelRun
+        self.cancelSubagentBody = cancelSubagent
+        let shouldCancelNow = cancelled
+        lock.unlock()
+        if shouldCancelNow {
+            cancelRun()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            return
+        }
+        cancelled = true
+        let body = cancelRunBody
+        lock.unlock()
+        body?()
+    }
+
+    func cancelSubagent(_ id: Int) {
+        lock.lock()
+        let body = cancelSubagentBody
+        lock.unlock()
+        body?(id)
     }
 }

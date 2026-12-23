@@ -24,7 +24,7 @@ enum FollowUpSuggester {
     }
 
     /// 宽松解析：去围栏/散文取第一个 `[` 到最后一个 `]`，JSONSerialization 解 `[String]`；
-    /// trim 后滤掉空串与 >40 字超长条，最多取 3 条；失败返回 `[]`。
+    /// trim 后滤掉空串与 >20 字超长条（与 system 的 ≤20 字规格一致），最多取 3 条；失败返回 `[]`。
     static func parse(_ raw: String) -> [String] {
         guard let start = raw.firstIndex(of: "["),
               let end = raw.lastIndex(of: "]"),
@@ -38,7 +38,7 @@ enum FollowUpSuggester {
 
         let cleaned = array
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0.count <= 40 }
+            .filter { !$0.isEmpty && $0.count <= 20 }
         return Array(cleaned.prefix(3))
     }
 }

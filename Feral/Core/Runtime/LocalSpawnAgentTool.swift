@@ -126,7 +126,7 @@ final class LocalSpawnAgentTool: Tool {
             rounds: result.rounds,
             tools: result.toolCalls
         ))
-        return .success(result.output, value: Self.value(result, name: displayName, avatar: displayAvatar))
+        return .success(result.output, value: Self.value(result, name: displayName, avatar: displayAvatar, agentID: id))
     }
 
     /// 取消指定子代理；不存在的 id 静默忽略。
@@ -217,7 +217,12 @@ final class LocalSpawnAgentTool: Tool {
         let jsonItems: [JSONValue] = ordered.map { pair in
             let subResult = pair.1
             let spec = prepared[pair.0]
-            var object = Self.value(subResult, name: spec.request.name, avatar: spec.request.avatar).objectValue ?? [:]
+            var object = Self.value(
+                subResult,
+                name: spec.request.name,
+                avatar: spec.request.avatar,
+                agentID: spec.request.id
+            ).objectValue ?? [:]
             object["task"] = .string(spec.request.task)
             return .object(object)
         }
@@ -261,15 +266,7 @@ final class LocalSpawnAgentTool: Tool {
     }
 
     private static func parseBatchSpec(_ item: JSONValue, fallbackTools: [String]?) -> BatchSpec? {
-        if let text = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            return BatchSpec(
-                task: text,
-                name: "助手",
-                avatar: "🤖",
-                tools: fallbackTools,
-                maxRounds: nil
-            )
-        }
+        // schema 已统一声明 tasks.items 为 object（validateToolArgs 同样拒绝字符串元素），只接受对象项。
         guard let object = item.objectValue else { return nil }
         let rawTask = object["task"]?.stringValue ?? object["description"]?.stringValue ?? ""
         let task = rawTask.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -525,11 +522,12 @@ final class LocalSpawnAgentTool: Tool {
         return trimmed.isEmpty ? "🤖" : trimmed
     }
 
-    /// 在 `SubAgentResult` 的 JSON 里补上展示用的名字/头像，供主代理落库时还原。
-    private static func value(_ result: SubAgentResult, name: String, avatar: String) -> JSONValue {
+    /// 在 `SubAgentResult` 的 JSON 里补上展示用的名字/头像与内部 agent_id，供主代理精确配对 trace 与落库还原。
+    private static func value(_ result: SubAgentResult, name: String, avatar: String, agentID: Int) -> JSONValue {
         guard case .object(var object) = result.jsonValue else { return result.jsonValue }
         object["name"] = .string(name)
         object["avatar"] = .string(avatar)
+        object["agent_id"] = .int(Int64(agentID))
         return .object(object)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -141,14 +142,14 @@ struct WebPageReader: WebPageFetching {
 
         while true {
             try Task.checkCancellation()
-            if Date().timeIntervalSince(startedAt) > totalDeadline {
-                throw WebPageError.timeout
-            }
+            let remaining = totalDeadline - Date().timeIntervalSince(startedAt)
+            guard remaining > 0 else { throw WebPageError.timeout }
+            let effectiveTimeout = max(0.001, min(requestTimeout, remaining))
 
             var request = URLRequest(
                 url: currentURL,
                 cachePolicy: .reloadIgnoringLocalCacheData,
-                timeoutInterval: requestTimeout
+                timeoutInterval: effectiveTimeout
             )
             request.httpMethod = "GET"
             request.setValue("text/html, application/xhtml+xml, text/plain, text/markdown;q=0.9", forHTTPHeaderField: "Accept")
@@ -158,15 +159,24 @@ struct WebPageReader: WebPageFetching {
             let response: HTTPURLResponse
             let data: Data
             do {
-                (response, data) = try await performRequest(request)
+                (response, data) = try await Self.performRequestWithDeadline(
+                    performer: performRequest,
+                    request: request,
+                    timeout: effectiveTimeout
+                )
+            } catch let error as WebPageError {
+                throw error
             } catch is CancellationError {
                 throw CancellationError()
             } catch let urlError as URLError {
-                if Task.isCancelled || urlError.code == .cancelled {
+                if Task.isCancelled {
                     throw CancellationError()
                 }
                 if urlError.code == .timedOut {
                     throw WebPageError.timeout
+                }
+                if urlError.code == .cancelled {
+                    throw CancellationError()
                 }
                 throw urlError
             }
@@ -176,15 +186,7 @@ struct WebPageReader: WebPageFetching {
                 throw WebPageError.timeout
             }
 
-            if let lengthHeader = Self.headerValue("Content-Length", in: response),
-               let declared = Int64(lengthHeader.trimmingCharacters(in: .whitespaces)),
-               declared > Int64(maxBytes) {
-                throw WebPageError.tooLarge
-            }
-            if data.count > maxBytes {
-                throw WebPageError.tooLarge
-            }
-
+            // 30x 重定向先处理 Location 跳转，再对非重定向正文做 tooLarge 检查（大 Content-Length 的 302 不误报）。
             if Self.redirectStatuses.contains(response.statusCode) {
                 guard redirectCount < maxRedirects else {
                     throw WebPageError.tooManyRedirects
@@ -204,6 +206,15 @@ struct WebPageReader: WebPageFetching {
                 continue
             }
 
+            if let lengthHeader = Self.headerValue("Content-Length", in: response),
+               let declared = Int64(lengthHeader.trimmingCharacters(in: .whitespaces)),
+               declared > Int64(maxBytes) {
+                throw WebPageError.tooLarge
+            }
+            if data.count > maxBytes {
+                throw WebPageError.tooLarge
+            }
+
             guard (200..<300).contains(response.statusCode) else {
                 throw WebPageError.httpError(response.statusCode)
             }
@@ -215,7 +226,7 @@ struct WebPageReader: WebPageFetching {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
 
             if Self.passthroughMimes.contains(mime) {
-                guard let decoded = Self.decodeText(data: data) else {
+                guard let decoded = Self.decodeText(data: data, contentType: rawContentType) else {
                     throw WebPageError.emptyContent
                 }
                 let cleaned = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,13 +245,14 @@ struct WebPageReader: WebPageFetching {
                 return try Self.extractHTMLPage(
                     data: data,
                     finalURL: currentURL.absoluteString,
-                    maxCharacters: maxCharacters
+                    maxCharacters: maxCharacters,
+                    contentType: rawContentType
                 )
             }
 
             if mime.isEmpty {
                 // 无 Content-Type 时只在嗅探到 HTML 标记时按 HTML 处理，避免把二进制当文本。
-                guard let decoded = Self.decodeText(data: data) else {
+                guard let decoded = Self.decodeText(data: data, contentType: "") else {
                     throw WebPageError.unsupportedContentType("unknown")
                 }
                 let headSample = String(decoded.prefix(8192)).lowercased()
@@ -250,11 +262,46 @@ struct WebPageReader: WebPageFetching {
                 return try Self.extractHTMLPage(
                     data: data,
                     finalURL: currentURL.absoluteString,
-                    maxCharacters: maxCharacters
+                    maxCharacters: maxCharacters,
+                    contentType: rawContentType
                 )
             }
 
             throw WebPageError.unsupportedContentType(mime)
+        }
+    }
+
+    /// 用立即结算的竞态盒给单次请求套上精确到剩余预算的 deadline：超时直接结算外层抛 timeout，
+    /// 即使自定义 performRequest 不响应取消也绝不挂死整条读取链。
+    private static func performRequestWithDeadline(
+        performer: @escaping RequestPerformer,
+        request: URLRequest,
+        timeout: TimeInterval
+    ) async throws -> (HTTPURLResponse, Data) {
+        let box = RequestDeadlineRaceBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(HTTPURLResponse, Data), Error>) in
+                let child = _Concurrency.Task {
+                    do {
+                        let value = try await performer(request)
+                        box.resume(with: .success(value))
+                    } catch {
+                        box.resume(with: .failure(error))
+                    }
+                }
+                let timer = _Concurrency.Task {
+                    try? await _Concurrency.Task.sleep(for: .milliseconds(max(1, Int(timeout * 1000))))
+                    if !_Concurrency.Task.isCancelled {
+                        box.resume(with: .failure(WebPageError.timeout))
+                    }
+                }
+                box.attach(continuation: continuation, child: child, timer: timer)
+                if _Concurrency.Task.isCancelled {
+                    box.cancel()
+                }
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 
@@ -480,9 +527,10 @@ struct WebPageReader: WebPageFetching {
     private static func extractHTMLPage(
         data: Data,
         finalURL: String,
-        maxCharacters: Int
+        maxCharacters: Int,
+        contentType: String
     ) throws -> FetchedWebPage {
-        guard let html = decodeText(data: data) else { throw WebPageError.emptyContent }
+        guard let html = decodeText(data: data, contentType: contentType) else { throw WebPageError.emptyContent }
         let extracted = HTMLTextExtractor.extract(from: html)
         let body = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw WebPageError.emptyContent }
@@ -497,9 +545,56 @@ struct WebPageReader: WebPageFetching {
         )
     }
 
-    private static func decodeText(data: Data) -> String? {
+    private static var gb18030Encoding: String.Encoding {
+        String.Encoding(
+            rawValue: UInt(CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        )
+    }
+
+    private static func decodeText(data: Data, contentType: String) -> String? {
+        let headerCharset = contentTypeCharset(contentType)
+        let meta = metaCharset(in: data)
+        let declared = (headerCharset?.isEmpty == false ? headerCharset : nil) ?? meta
+        if let declared {
+            let lowered = declared.lowercased()
+            if lowered == "gbk" || lowered == "gb2312" || lowered == "gb18030" {
+                // 优先 charset 指定编码解 GB18030（兼容 GBK/GB2312 超集）；失败再退回严格 UTF-8。
+                if let gb = String(data: data, encoding: gb18030Encoding) { return gb }
+                if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+                return String(data: data, encoding: .isoLatin1)
+            }
+        }
         if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
         return String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func contentTypeCharset(_ contentType: String) -> String? {
+        guard contentType.contains(";") else { return nil }
+        for part in contentType.split(separator: ";").dropFirst() {
+            let item = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = item.lowercased()
+            if lower.hasPrefix("charset=") {
+                let value = item.dropFirst("charset=".count)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    .lowercased()
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
+    }
+
+    /// 从头部 4KB 字节里按 Latin-1 逐字节映射扫 <meta charset=...>，不依赖整段已解码。
+    private static func metaCharset(in data: Data) -> String? {
+        let sample = data.prefix(4096)
+        let text = String(data: Data(sample), encoding: .isoLatin1)?.lowercased() ?? ""
+        guard let regex = try? NSRegularExpression(pattern: "charset\\s*=\\s*[\"' ]*([a-z0-9_-]+)") else {
+            return nil
+        }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1 else { return nil }
+        return ns.substring(with: match.range(at: 1))
     }
 
     /// 按字符数截断，尽量在附近的段落/换行边界收尾，末尾固定附 `[正文已截断]`。
@@ -570,7 +665,10 @@ struct WebPageReader: WebPageFetching {
 }
 
 /// 单次 HTTP 请求执行器：每次请求独立 ephemeral session，delegate 拦截自动重定向并在超限时取消下载。
-private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// continuation 生命周期完全由锁保护：cancelFromOutside / timeout / didComplete 谁先到谁结算，恰好一次不挂起。
+final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let redirectStatuses: Set<Int> = [301, 302, 303, 307, 308]
+
     private let maxBytes: Int
     private let lock = NSLock()
     private var buffer = Data()
@@ -578,11 +676,14 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
     private var oversized = false
     private var finished = false
     private var continuation: CheckedContinuation<(HTTPURLResponse, Data), Error>?
+    private var pendingResult: Result<(HTTPURLResponse, Data), Error>?
+    private var pendingCancellationResult: Result<(HTTPURLResponse, Data), Error>?
     private var session: URLSession?
     private var task: URLSessionDataTask?
+    private var timerTask: _Concurrency.Task<Void, Never>?
     private var cancelledBeforeStart = false
 
-    private init(maxBytes: Int) {
+    init(maxBytes: Int) {
         self.maxBytes = maxBytes
         super.init()
     }
@@ -610,22 +711,23 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
         timeout: TimeInterval,
         totalDeadline: TimeInterval
     ) async throws -> (HTTPURLResponse, Data) {
+        let effectiveTimeout = max(0.01, min(timeout, totalDeadline))
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = max(timeout, totalDeadline)
+        config.timeoutIntervalForRequest = effectiveTimeout
+        config.timeoutIntervalForResource = effectiveTimeout
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
 
-        return try await withCheckedThrowingContinuation { cont in
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(HTTPURLResponse, Data), Error>) in
             lock.lock()
-            continuation = cont
-            let alreadyCancelled = cancelledBeforeStart
-            lock.unlock()
-            if alreadyCancelled {
-                finishThrowing(CancellationError())
+            if finished || cancelledBeforeStart {
+                lock.unlock()
+                cont.resume(throwing: CancellationError())
                 return
             }
+            continuation = cont
+            lock.unlock()
 
             let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
             let task = session.dataTask(with: request)
@@ -639,33 +741,100 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
             if cancelNow {
                 task.cancel()
                 session.invalidateAndCancel()
+                return
+            }
+            task.resume()
+
+            let timer = _Concurrency.Task { [weak self] in
+                try? await _Concurrency.Task.sleep(for: .milliseconds(max(1, Int(effectiveTimeout * 1000))))
+                guard !_Concurrency.Task.isCancelled, let self else { return }
+                self.timeoutFromTimer()
+            }
+            lock.lock()
+            if finished {
+                lock.unlock()
+                timer.cancel()
             } else {
-                task.resume()
+                timerTask = timer
+                lock.unlock()
             }
         }
     }
 
-    private func cancelFromOutside() {
+    func setContinuation(_ cont: CheckedContinuation<(HTTPURLResponse, Data), Error>) {
         lock.lock()
-        cancelledBeforeStart = true
-        let currentTask = task
-        let currentSession = session
+        if finished || cancelledBeforeStart {
+            let result = pendingResult ?? pendingCancellationResult ?? .failure(CancellationError())
+            pendingResult = nil
+            pendingCancellationResult = nil
+            lock.unlock()
+            cont.resume(with: result)
+            return
+        }
+        continuation = cont
         lock.unlock()
+    }
+
+    func cancelFromOutside() {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        cancelledBeforeStart = true
+        finished = true
+        let cont = continuation
+        continuation = nil
+        pendingCancellationResult = .failure(CancellationError())
+        let currentTask = task
+        task = nil
+        let currentSession = session
+        session = nil
+        let timer = timerTask
+        timerTask = nil
+        lock.unlock()
+
+        timer?.cancel()
+        // 先立即结算外层 continuation（即使 task/session 尚未建立或 delegate 永不回调也绝不挂起），再取消底层。
+        cont?.resume(throwing: CancellationError())
         currentTask?.cancel()
         currentSession?.invalidateAndCancel()
     }
 
-    private func finishThrowing(_ error: Error) {
+    private func timeoutFromTimer() {
+        finish(with: .failure(WebPageError.timeout), invalidateStyle: .cancel)
+    }
+
+    private func finishWith(_ result: Result<(HTTPURLResponse, Data), Error>) {
+        finish(with: result, invalidateStyle: .none)
+    }
+
+    private enum InvalidateStyle { case none, cancel, finish }
+
+    private func finish(with result: Result<(HTTPURLResponse, Data), Error>, invalidateStyle: InvalidateStyle) {
         lock.lock()
         guard !finished else { lock.unlock(); return }
         finished = true
         let cont = continuation
         continuation = nil
-        let session = self.session
-        self.session = nil
+        if cont == nil { pendingResult = result }
+        let currentSession = session
+        session = nil
+        task = nil
+        let timer = timerTask
+        timerTask = nil
         lock.unlock()
-        session?.invalidateAndCancel()
-        cont?.resume(throwing: error)
+
+        timer?.cancel()
+        switch invalidateStyle {
+        case .none:
+            currentSession?.finishTasksAndInvalidate()
+        case .cancel:
+            currentSession?.invalidateAndCancel()
+        case .finish:
+            break
+        }
+        cont?.resume(with: result)
     }
 
     // MARK: URLSessionTaskDelegate / URLSessionDataDelegate
@@ -689,8 +858,10 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
     ) {
         lock.lock()
         self.response = response as? HTTPURLResponse
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let isRedirect = Self.redirectStatuses.contains(status)
         let expected = response.expectedContentLength
-        if expected > Int64(maxBytes) {
+        if !isRedirect, expected > Int64(maxBytes) {
             oversized = true
         }
         let shouldCancel = oversized
@@ -706,9 +877,13 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
-        if !oversized {
-            buffer.append(data)
+        let status = response?.statusCode ?? 0
+        if Self.redirectStatuses.contains(status) || oversized {
+            // 重定向响应正文不缓冲也不做 tooLarge 判定；已超限的直接忽略后续分片。
+            lock.unlock()
+            return
         }
+        buffer.append(data)
         if buffer.count > maxBytes {
             oversized = true
         }
@@ -728,8 +903,12 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
         let wasOversized = oversized
         let currentSession = self.session
         self.session = nil
+        self.task = nil
+        let timer = timerTask
+        timerTask = nil
         lock.unlock()
 
+        timer?.cancel()
         // finishTasksAndInvalidate 让 session 释放对 self 的强引用，避免 delegate 循环引用。
         currentSession?.finishTasksAndInvalidate()
 
@@ -742,5 +921,77 @@ private final class CappedRequestRunner: NSObject, URLSessionDataDelegate, @unch
         } else {
             cont?.resume(throwing: WebPageError.invalidURL)
         }
+    }
+}
+
+/// 单次请求 deadline 竞态盒：保证 continuation 恰好结算一次，超时/取消立即结算外层并取消子任务与计时器。
+private final class RequestDeadlineRaceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(HTTPURLResponse, Data), Error>?
+    private var child: _Concurrency.Task<Void, Never>?
+    private var timer: _Concurrency.Task<Void, Never>?
+    private var deliveredResult: Result<(HTTPURLResponse, Data), Error>?
+    private var cancelledBeforeAttach = false
+
+    func attach(
+        continuation: CheckedContinuation<(HTTPURLResponse, Data), Error>,
+        child: _Concurrency.Task<Void, Never>,
+        timer: _Concurrency.Task<Void, Never>
+    ) {
+        lock.lock()
+        if let result = deliveredResult {
+            lock.unlock()
+            timer.cancel(); child.cancel()
+            continuation.resume(with: result)
+            return
+        }
+        if cancelledBeforeAttach {
+            lock.unlock()
+            timer.cancel(); child.cancel()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        self.child = child
+        self.timer = timer
+        lock.unlock()
+    }
+
+    func resume(with result: Result<(HTTPURLResponse, Data), Error>) {
+        lock.lock()
+        guard deliveredResult == nil, !cancelledBeforeAttach else {
+            lock.unlock()
+            return
+        }
+        deliveredResult = result
+        let cont = continuation
+        continuation = nil
+        let runningChild = child
+        child = nil
+        let runningTimer = timer
+        timer = nil
+        lock.unlock()
+        runningTimer?.cancel()
+        runningChild?.cancel()
+        cont?.resume(with: result)
+    }
+
+    func cancel() {
+        lock.lock()
+        if deliveredResult != nil || cancelledBeforeAttach {
+            lock.unlock()
+            return
+        }
+        cancelledBeforeAttach = true
+        let cont = continuation
+        continuation = nil
+        let runningChild = child
+        child = nil
+        let runningTimer = timer
+        timer = nil
+        lock.unlock()
+        runningTimer?.cancel()
+        runningChild?.cancel()
+        cont?.resume(throwing: CancellationError())
     }
 }

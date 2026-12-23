@@ -707,7 +707,7 @@ struct LocalChatCompactionTests {
                 insert(msg(.assistant, "历史回答\(index) " + String(repeating: "详细回答段落", count: 150), t + 1, cid), in: context)
             }
 
-            final class Box { var streamCalls = 0; var compactCalls = 0 }
+            final class Box { var streamCalls = 0; var compactCalls = 0; var overflowCompactCalls = 0 }
             let box = Box()
             let store = ChatStore(
                 modelContext: context,
@@ -719,6 +719,7 @@ struct LocalChatCompactionTests {
                 defaults: defaults,
                 compactionRunner: { _, _, _ in
                     box.compactCalls += 1
+                    if box.streamCalls > 0 { box.overflowCompactCalls += 1 }
                     return "仍然塞不下的摘要"
                 },
                 contextLimitProvider: { 16_000 }
@@ -727,7 +728,7 @@ struct LocalChatCompactionTests {
             await store.send("还是会溢出")
 
             #expect(box.streamCalls >= 1 && box.streamCalls <= 3, "最多重试 2 次（含首发至多 3 次请求），实际 \(box.streamCalls)")
-            #expect(box.compactCalls <= 2, "溢出重试压缩最多 2 次；无新增未覆盖内容时后续重试优先缩减尾部预算而非全量重压")
+            #expect(box.overflowCompactCalls <= 2, "溢出重试压缩最多 2 次（发送前预压缩不计入溢出重试次数）；后续重试优先缩减尾部预算而非全量重压")
             #expect(!store.isSending)
             #expect(store.messages.last?.role == .failure, "重试耗尽走现有错误展示")
             #expect(store.messages.last?.content.contains("maximum context length") == true)

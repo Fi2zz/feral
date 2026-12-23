@@ -6,8 +6,17 @@ import Foundation
 /// 维护标签栈排除 `script/style/noscript/svg/nav/footer/header/aside/form/iframe/head` 等非正文容器；
 /// 候选正文优先级 `article`（多个取文本最长）→ `main` → `body`/全文（再空回退 `<p>` 汇总）。
 enum HTMLTextExtractor {
+    /// 解析前最多截到 2 MiB UTF-8，保护 Array(html) 内存峰值与后续 O(N) 处理时间。
+    static let maxInputUTF8Bytes = 2 * 1024 * 1024
+
     static func extract(from html: String) -> (title: String?, text: String) {
-        let tokens = tokenize(html)
+        let capped: String
+        if html.utf8.count > maxInputUTF8Bytes {
+            capped = String(decoding: html.utf8.prefix(maxInputUTF8Bytes), as: UTF8.self)
+        } else {
+            capped = html
+        }
+        let tokens = tokenize(capped)
         return parse(tokens)
     }
 
@@ -45,7 +54,13 @@ enum HTMLTextExtractor {
 
     private struct StackEntry {
         let name: String
-        let captureStart: Int?
+        let captureSpanID: Int?
+    }
+
+    private struct CaptureSpan {
+        let name: String
+        let start: Int
+        var end: Int
     }
 
     private struct CapturedBlock {
@@ -254,25 +269,31 @@ enum HTMLTextExtractor {
     private static func parse(_ tokens: [Token]) -> (title: String?, text: String) {
         var stack: [StackEntry] = []
         var pieces: [Piece] = []
-        var captures: [CapturedBlock] = []
+        var spans: [CaptureSpan] = []
+        // O(1) 计数器替代每次 stack.contains 线性扫栈：栈内排除标签数 / title / svg|body / pre / 各类未闭合 capture 数。
+        var excludedTagCount = 0
+        var titleDepth = 0
+        var svgOrBodyDepth = 0
+        var preDepth = 0
+        var openCaptureCounts: [String: Int] = [:]
         var titleParts: [String] = []
         var ogTitle: String?
         var twitterTitle: String?
 
-        func isStackExcluded(_ s: [StackEntry]) -> Bool {
-            s.contains { excludedTags.contains($0.name) }
-        }
-
-        func closeStack(from index: Int, inOut stack: inout [StackEntry]) {
+        func closeStack(from index: Int) {
             var idx = stack.count - 1
             while idx >= index {
                 let entry = stack[idx]
-                if let start = entry.captureStart, start <= pieces.count {
-                    let slice = start == pieces.count ? [] : Array(pieces[start..<pieces.count])
-                    let text = renderPieces(slice)
-                    captures.append(CapturedBlock(name: entry.name, text: text))
+                if let spanID = entry.captureSpanID, spanID < spans.count {
+                    // 只记区间结束位置，最后对选中的区间统一渲染一次，绝不逐层切片复制。
+                    spans[spanID].end = pieces.count
+                    openCaptureCounts[entry.name] = max(0, (openCaptureCounts[entry.name] ?? 1) - 1)
                 }
-                stack.remove(at: idx)
+                if excludedTags.contains(entry.name) { excludedTagCount -= 1 }
+                if entry.name == "title" { titleDepth -= 1 }
+                if entry.name == "svg" || entry.name == "body" { svgOrBodyDepth -= 1 }
+                if entry.name == "pre" { preDepth -= 1 }
+                stack.remove(at: idx) // idx 恒等于 stack.count - 1，等价 O(1) removeLast
                 idx -= 1
             }
         }
@@ -298,7 +319,7 @@ enum HTMLTextExtractor {
                     while k >= 0 {
                         let tag = stack[k].name
                         if tag == "p" {
-                            closeStack(from: k, inOut: &stack)
+                            closeStack(from: k)
                             break
                         }
                         if blockBreakTags.contains(tag) || tag == "article" || tag == "main" { break }
@@ -306,7 +327,7 @@ enum HTMLTextExtractor {
                     }
                 }
 
-                let excludedBeforePush = isStackExcluded(stack)
+                let excludedBeforePush = excludedTagCount > 0
                 let isExcludedTag = excludedTags.contains(name)
 
                 if !excludedBeforePush, !isExcludedTag {
@@ -327,19 +348,27 @@ enum HTMLTextExtractor {
                 }
 
                 if !isVoidOrSelfClosing {
-                    let captureStart: Int? = (!excludedBeforePush && !isExcludedTag && captureTags.contains(name))
-                        ? pieces.count
-                        : nil
-                    stack.append(StackEntry(name: name, captureStart: captureStart))
+                    var spanID: Int? = nil
+                    // 只捕获同类未闭合容器外的最外层 article/main/body/p：500 层嵌套 article 只产生 1 个区间。
+                    if !excludedBeforePush, !isExcludedTag, captureTags.contains(name),
+                       (openCaptureCounts[name] ?? 0) == 0 {
+                        spans.append(CaptureSpan(name: name, start: pieces.count, end: pieces.count))
+                        spanID = spans.count - 1
+                        openCaptureCounts[name, default: 0] += 1
+                    }
+                    stack.append(StackEntry(name: name, captureSpanID: spanID))
+                    if isExcludedTag { excludedTagCount += 1 }
+                    if name == "title" { titleDepth += 1 }
+                    if name == "svg" || name == "body" { svgOrBodyDepth += 1 }
+                    if name == "pre" { preDepth += 1 }
                 }
 
             case .close(let name):
                 if voidTags.contains(name) { continue }
                 guard let idx = stack.lastIndex(where: { $0.name == name }) else { continue }
-                closeStack(from: idx, inOut: &stack)
+                closeStack(from: idx)
 
-                let stillExcluded = isStackExcluded(stack)
-                if !stillExcluded {
+                if excludedTagCount == 0 {
                     if blockBreakTags.contains(name) || headingTags.contains(name) {
                         pieces.append(.blockBreak)
                     } else if name == "td" || name == "th" {
@@ -348,23 +377,28 @@ enum HTMLTextExtractor {
                 }
 
             case .text(let raw):
-                let inTitle = stack.contains { $0.name == "title" }
-                if inTitle {
+                if titleDepth > 0 {
                     // 只收文档 head 区（或无 body 片段）的 <title>，忽略 <svg><title> 图标名与 <body> 内杂散标签。
-                    let isSvgOrBodyTitle = stack.contains { $0.name == "svg" || $0.name == "body" }
-                    if !isSvgOrBodyTitle { titleParts.append(raw) }
+                    if svgOrBodyDepth == 0 { titleParts.append(raw) }
                     continue
                 }
-                if isStackExcluded(stack) { continue }
+                if excludedTagCount > 0 { continue }
                 let decoded = decodeEntities(raw)
-                let isPre = stack.contains { $0.name == "pre" }
-                pieces.append(.text(decoded, isPre: isPre))
+                pieces.append(.text(decoded, isPre: preDepth > 0))
             }
         }
 
-        // 未闭合的标签收尾：栈里剩余的捕获块同样计入候选。
+        // 未闭合的标签收尾：区间同样闭合计入候选。
         if !stack.isEmpty {
-            closeStack(from: 0, inOut: &stack)
+            closeStack(from: 0)
+        }
+
+        // 每个记录区间只渲染一次；同类区间互不重叠，不同类最多常数倍重叠，总体严格 O(N)。
+        var captures: [CapturedBlock] = []
+        captures.reserveCapacity(spans.count)
+        for span in spans where span.end >= span.start && span.end <= pieces.count {
+            let slice = span.start == span.end ? [] : Array(pieces[span.start..<span.end])
+            captures.append(CapturedBlock(name: span.name, text: renderPieces(slice)))
         }
 
         let titleFromTag = normalizeSingleLine(decodeEntities(titleParts.joined(separator: " ")))

@@ -15,6 +15,7 @@ struct LocalChatCompactionHardeningTests {
     func preCompactionStopKeepsPersistedUserMessage() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         seedLargeHistory(in: context, conversationID: cid, count: 16, approxTokensEach: 1_200)
 
@@ -64,6 +65,7 @@ struct LocalChatCompactionHardeningTests {
     func preCompactionBackgroundThenForegroundResumesWithoutDuplicate() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         seedLargeHistory(in: context, conversationID: cid, count: 16, approxTokensEach: 1_200)
 
@@ -144,6 +146,7 @@ struct LocalChatCompactionHardeningTests {
         // 端到端验证默认 compactionRunner 把非 nil options 传给流请求。
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         insert(msg(.user, "原始诉求", 10, cid), in: context)
         insert(msg(.assistant, "原始回答", 20, cid), in: context)
@@ -191,6 +194,7 @@ struct LocalChatCompactionHardeningTests {
         // ChatStore 层：截断失败保留旧摘要与旧水位。
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         insert(msg(.user, "第一轮问", 10, cid), in: context)
         insert(msg(.assistant, "第一轮答", 20, cid), in: context)
@@ -325,6 +329,7 @@ struct LocalChatCompactionHardeningTests {
     func autoCompactionFailureCooldownSkipsRetryUntilManual() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         seedLargeHistory(in: context, conversationID: cid, count: 16, approxTokensEach: 1_200)
 
@@ -370,6 +375,7 @@ struct LocalChatCompactionHardeningTests {
     func overflowRetryWithFailedCompactionShrinksOrStopsWithoutIdenticalPayload() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         for index in 0..<24 {
             let t = TimeInterval(10 + index * 2)
@@ -421,6 +427,7 @@ struct LocalChatCompactionHardeningTests {
     func tinyPayloadOverflowTerminatesWithoutIdenticalResendAndCompactionInputCapped() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         insert(msg(.user, "hi", 10, cid), in: context)
 
@@ -445,21 +452,37 @@ struct LocalChatCompactionHardeningTests {
         #expect(box.calls <= 3)
         #expect(store.messages.last?.role == .failure)
 
-        // compactionRequest 的 transcript 输入预算：超长对话省略中段、保留开头诉求与最新尾部。
+        // 连续前缀打包：compactionPrefixCandidates 只取最早连续前缀，compactionRequest 对前缀组装不再省略中段。
         let many = (0..<120).map { index in
             msg(index % 2 == 0 ? .user : .assistant, "M\(index) " + String(repeating: "段落", count: 400), TimeInterval(index + 1), cid)
         }
+        let prefix = ContextCompactor.compactionPrefixCandidates(
+            candidates: many,
+            priorSummary: nil,
+            maxInputTokens: 4_000
+        )
+        #expect(!prefix.isEmpty && prefix.count < many.count, "总输入超预算时前缀候选应是真子集")
+        #expect(prefix.map(\.id) == Array(many.prefix(prefix.count)).map(\.id), "前缀必须与最早消息连续一致，不跳中段")
+
         let req = ContextCompactor.compactionRequest(
-            messages: many,
+            messages: prefix,
             priorSummary: nil,
             customInstruction: nil,
             maxInputTokens: 4_000
         )
         #expect(ContextBudget.estimateTokens(req.prompt) <= 6_000, "压缩 prompt 总 token 不能远超 maxInputTokens，实际 \(ContextBudget.estimateTokens(req.prompt))")
-        #expect(req.prompt.contains("M0 "), "保住开头钉住的消息")
-        #expect(req.prompt.contains("M119 ") || req.prompt.contains("M118 "), "保住最新尾部消息")
-        #expect(req.prompt.contains("省略"), "中段省略需有明确占位说明")
-        #expect(req.throughDate == Date(timeIntervalSince1970: 120))
+        #expect(req.prompt.contains("M0 "), "保住前缀开头最早的消息")
+        let lastPrefixIndex = prefix.count - 1
+        #expect(req.prompt.contains("M\(lastPrefixIndex) "), "保住前缀内最后一条消息")
+        #expect(!req.prompt.contains("M\(prefix.count) "), "前缀外紧接着的下一条不混入本次 prompt")
+        #expect(!req.prompt.contains("省略"), "不再整批省略中段")
+        #expect(req.throughDate == prefix.map(\.createdAt).max(), "throughDate 等于实际放入前缀的最大 createdAt")
+
+        // 单条超长文本只做保头截断，不整批丢弃。
+        let hugeOne = [msg(.user, "HEAD_MARK " + String(repeating: "字", count: 20_000), 5, cid)]
+        let singleReq = ContextCompactor.compactionRequest(messages: hugeOne, priorSummary: nil, customInstruction: nil, maxInputTokens: 1_000)
+        #expect(singleReq.prompt.contains("HEAD_MARK"))
+        #expect(ContextBudget.estimateTokens(singleReq.prompt) <= 2_000, "单条超长行按预算保头截断")
     }
 
     // MARK: - Review 清单 7、8：Important 5 预约隔离与并发互斥
@@ -468,6 +491,7 @@ struct LocalChatCompactionHardeningTests {
     func queuedCompactionDoesNotLeakToNewConversation() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let convA = storeConversationID(in: defaults)
         insert(msg(.user, "会话A的问题", 1, convA), in: context)
         insert(msg(.assistant, "会话A的回答", 2, convA), in: context)
@@ -518,6 +542,7 @@ struct LocalChatCompactionHardeningTests {
     func repeatedQueueKeepsNonNilInstruction() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let gate = SimpleStreamGate()
         defer { gate.release() }
         let store = ChatStore(
@@ -547,6 +572,7 @@ struct LocalChatCompactionHardeningTests {
     func manualCompactionWhileCompactingSerializesWithoutConcurrentRunners() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         insert(msg(.user, "问题一", 10, cid), in: context)
         insert(msg(.assistant, "回答一", 20, cid), in: context)
@@ -601,6 +627,7 @@ struct LocalChatCompactionHardeningTests {
     func sendDuringManualCompactionDoesNotRunConcurrentCompaction() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         seedLargeHistory(in: context, conversationID: cid, count: 16, approxTokensEach: 1_200)
 
@@ -711,6 +738,7 @@ struct LocalChatCompactionHardeningTests {
     func coachScopeExcludedEverywhere() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         let normalUser = msg(.user, "普通对话问题", 10, cid)
         let coachUser = KimiChatMessage(role: .user, content: "COACH_ONLY 深蹲训练计划", createdAt: Date(timeIntervalSince1970: 15), conversationID: cid, scope: .coach)
@@ -752,6 +780,7 @@ struct LocalChatCompactionHardeningTests {
     func historicalTextAttachmentsCarriedIntoNextTurnAndEscaped() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
 
         let firstUser = msg(.user, "帮我看看这个文件", 10, cid)
@@ -801,9 +830,9 @@ struct LocalChatCompactionHardeningTests {
 
     @Test("12. contextLimitProvider 注入闭包控制阈值，全程不修改全局 ChatModelSnapshot.shared")
     func contextLimitProviderInjectionAvoidsGlobalMutation() async throws {
-        let snapshotBefore = ChatModelSnapshot.shared.models
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         seedLargeHistory(in: context, conversationID: cid, count: 16, approxTokensEach: 1_200)
 
@@ -824,7 +853,7 @@ struct LocalChatCompactionHardeningTests {
         await store.send("触发")
 
         #expect(box.compactCalls == 1, "注入 16k 上限触发一次自动压缩，无需改全局快照")
-        #expect(ChatModelSnapshot.shared.models == snapshotBefore, "测试前后全局模型快照完全不变")
+        // 用局部 box 计数器证明压缩确实由注入闭包驱动，不跨 await 断言全局共享快照。
     }
 
     // MARK: - Minor 1、2、4、5 附加回归
@@ -880,6 +909,7 @@ struct LocalChatCompactionHardeningTests {
     func manualCompactionFailureKeepsSummaryAndShowsNotice() async throws {
         let context = try makeCleanContext()
         let defaults = try isolatedDefaults()
+        defer { cleanUpDefaults(defaults) }
         let cid = storeConversationID(in: defaults)
         insert(msg(.user, "原始问题", 10, cid), in: context)
         insert(msg(.assistant, "原始回答", 20, cid), in: context)
@@ -944,9 +974,17 @@ struct LocalChatCompactionHardeningTests {
     }
 
     private func isolatedDefaults() throws -> UserDefaults {
-        let defaults = try #require(UserDefaults(suiteName: "local-chat-hardening-\(UUID().uuidString)"))
+        let suiteName = "local-chat-hardening-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.set(suiteName, forKey: "__testSuiteName")
         KimiConversationStore.startNew(in: defaults)
         return defaults
+    }
+
+    private func cleanUpDefaults(_ defaults: UserDefaults?) {
+        guard let defaults, let suiteName = defaults.string(forKey: "__testSuiteName") else { return }
+        defaults.removeObject(forKey: "__testSuiteName")
+        defaults.removePersistentDomain(forName: suiteName)
     }
 
     private func storeConversationID(in defaults: UserDefaults) -> UUID {

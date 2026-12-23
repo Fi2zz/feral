@@ -16,6 +16,11 @@ struct ContextSummaryCard: View {
         return String(trimmed.prefix(max(0, limit))) + "…"
     }
 
+    /// 当前摘要实际覆盖的消息列表（供摘要卡展开原文）。
+    static func coveredMessages(in messages: [KimiChatMessage], summary: ChatContextSummary) -> [KimiChatMessage] {
+        messages.filter { $0.role != .failure && ContextCompactor.isCovered($0, by: summary) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {

@@ -112,6 +112,7 @@ final class ChatStore {
     /// 当前持有压缩状态位与文案归属的 token；abortTurn 作废后迟到的收尾不能碰新状态。
     private var activeCompactionToken: UUID?
     private var queuedCompactionTask: _Concurrency.Task<Void, Never>?
+    private var isQueuedCompactionScheduled = false
     private var manualCompactionTask: _Concurrency.Task<Bool, Never>?
     private var autoCompactionFailureCount = 0
     private var nextAutoCompactionRetryAt: Date?
@@ -366,28 +367,32 @@ final class ChatStore {
     func regenerateTitle(for id: UUID? = nil) async {
         let targetID = id ?? conversationID
         autoTitleTasks[targetID]?.cancel()
-        autoTitleTasks[targetID] = nil
         let token = UUID()
         autoTitleTokens[targetID] = token
         let runner = titleGenerationRunner
+        let taskDefaults = defaults
         let snapshot = storedMessages(in: targetID)
-        _ = await ChatTitleGenerator.generateAndStore(
-            for: targetID,
-            messages: snapshot,
-            force: true,
-            defaults: defaults,
-            runner: runner,
-            shouldContinue: { [weak self] in
-                guard let self else { return false }
-                return self.autoTitleTokens[targetID] == token
-                    && self.allMessages.contains { $0.conversationID == targetID }
-            }
-        )
-        if autoTitleTokens[targetID] == token {
-            autoTitleTokens[targetID] = nil
-            autoTitleTasks[targetID] = nil
-            reload()
+        let task = _Concurrency.Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await ChatTitleGenerator.generateAndStore(
+                for: targetID,
+                messages: snapshot,
+                force: true,
+                defaults: taskDefaults,
+                runner: runner,
+                shouldContinue: { [weak self] in
+                    guard let self else { return false }
+                    return self.autoTitleTokens[targetID] == token
+                        && self.allMessages.contains { $0.conversationID == targetID }
+                }
+            )
+            guard self.autoTitleTokens[targetID] == token else { return }
+            self.autoTitleTokens[targetID] = nil
+            self.autoTitleTasks[targetID] = nil
+            self.reload()
         }
+        autoTitleTasks[targetID] = task
+        await task.value
     }
 
     /// 立即清空追问建议并取消进行中的生成任务（迟到的结果因 token 失效被丢弃）。
@@ -419,6 +424,10 @@ final class ChatStore {
               !isSending,
               !interruptedForBackground
         else { return }
+
+        // 策略：预约/排队/进行中的压缩未完成时，本轮跳过自动标题与追问轻量请求（不延迟补发旧轮 chips），
+        // 避免摘要、标题、追问 3 个轻量请求并发撞限流；后续无压缩的轮次或手动重新生成标题仍可触发。
+        guard !isCompacting, !hasPendingCompaction, !isQueuedCompactionScheduled else { return }
 
         scheduleAutoTitleIfNeeded(in: targetConversationID)
         scheduleFollowUpSuggestions(after: completed, in: targetConversationID, run: run)
@@ -552,7 +561,7 @@ final class ChatStore {
 
     /// 发一句。流式接收：先建一条空的助手消息占位，增量往里填，收完落库。
     /// 若传入 `skill` 或当前 `activeSkill != nil`，本轮模型 prompt 拼 `<skill-loaded>` 展开正文，
-    /// 落库用户 `content` 仍是原始输入、`skillBadge` 记技能标题，发送完成后清空 `activeSkill`。
+    /// 落库用户 `content` 仍是原始输入、`skillBadge` 记技能标题；`activeSkill` 在 `startSend` 通过 guard 快照后立即清空。
     func send(
         _ question: String,
         attachments: [PendingAttachment] = [],
@@ -562,7 +571,6 @@ final class ChatStore {
     ) async {
         clearFollowUpSuggestions()
         let selectedSkill = skill ?? (recordUserMessage ? activeSkill : nil)
-        let run = runGeneration
         await startSend(
             rawQuestion: question,
             attachments: attachments,
@@ -572,9 +580,6 @@ final class ChatStore {
             skillBlockOverride: nil,
             skillBadgeOverride: nil
         )
-        if run == runGeneration {
-            activeSkill = nil
-        }
     }
 
     /// 实际发起一轮发送。普通发送从 `skill` 快照生成 `skillBlock`；后台恢复重发传入原 `PendingTurn` 的
@@ -600,7 +605,11 @@ final class ChatStore {
         }
         let skillBadge = skillBadgeOverride ?? skill.map { $0.title.isEmpty ? $0.name : $0.title }
 
+        // 先 guard 后清空：isSending 中被拦截时不误清用户新选技能；通过 guard 后快照已完成，立即释放胶囊。
         guard !text.isEmpty || !attachments.isEmpty || skillBlock != nil, !isSending else { return }
+        if skillBlockOverride == nil {
+            activeSkill = nil
+        }
         clearFollowUpSuggestions()
         isSending = true
         linkFetchSummary = nil
@@ -811,12 +820,14 @@ final class ChatStore {
 
         // 技能正文块只在内存拼到本轮 question 前，绝不写回用户消息 content；
         // 这里只拼一次，receive 内的溢出重试沿用同一 currentQuestion，恢复重发沿用 pendingTurn 快照，绝不二次包裹。
+        // 不可信用户原文只在叶子层做一次闭合标签转义，外层 skill-loaded / reminder / page 结构标签保持完好。
+        let escapedUserText = ContextCompactor.escapingClosingTags(text)
         let basePromptText: String
         if let skillBlock {
-            let trailingInput = text.isEmpty ? Self.emptySkillInputPrompt : text
+            let trailingInput = text.isEmpty ? Self.emptySkillInputPrompt : escapedUserText
             basePromptText = skillBlock + "\n\n" + trailingInput
         } else {
-            basePromptText = text
+            basePromptText = escapedUserText
         }
         let prompt = Self.prompt(
             for: basePromptText,
@@ -837,7 +848,8 @@ final class ChatStore {
                 images: images,
                 includesSearchResults: includesSearchResults,
                 run: run,
-                turnConversationID: turnConversationID
+                turnConversationID: turnConversationID,
+                currentUserMessageID: userMessage.id
             )
         } else {
             completedMessage = await receive(
@@ -846,7 +858,8 @@ final class ChatStore {
                 images: images,
                 includesSearchResults: includesSearchResults,
                 run: run,
-                turnConversationID: turnConversationID
+                turnConversationID: turnConversationID,
+                currentUserMessageID: userMessage.id
             )
         }
         guard run == runGeneration, let completedMessage else { return }
@@ -890,10 +903,12 @@ final class ChatStore {
     /// 离开当前轮：取消整轮发送，旧任务迟到的收尾因世代过期而作废。
     private func abortTurn() {
         runGeneration += 1
+        activeSkill = nil
         clearFollowUpSuggestions()
         pendingTurn = nil
         queuedCompactionTask?.cancel()
         queuedCompactionTask = nil
+        isQueuedCompactionScheduled = false
         manualCompactionTask?.cancel()
         manualCompactionTask = nil
         activeCompactionToken = nil
@@ -957,9 +972,13 @@ final class ChatStore {
         images: [LlmImage],
         includesSearchResults: Bool,
         run: Int,
-        turnConversationID: UUID
+        turnConversationID: UUID,
+        currentUserMessageID: UUID? = nil,
+        clearStreamingStateOnExit: Bool = true
     ) async -> KimiChatMessage? {
-        defer { clearStreamingState(run: run) }
+        defer {
+            if clearStreamingStateOnExit { clearStreamingState(run: run) }
+        }
         guard !interruptedForBackground else { return nil }
         var currentHistory = history
         var currentQuestion = question
@@ -1007,12 +1026,13 @@ final class ChatStore {
                 if ContextCompactor.isContextOverflowError(error), overflowRetries < Self.maxOverflowRetries {
                     overflowRetries += 1
                     lastOverflowError = error
-                    // 仅在还有未覆盖增量或尚无摘要时压缩；压缩失败或跳过都要继续缩减尾部预算。
+                    // 仅在还有未覆盖增量（排除本轮 user）或尚无摘要时压缩；压缩失败或跳过都要继续缩减尾部预算。
                     _ = await performCompaction(
                         in: turnConversationID,
                         customInstruction: nil,
                         trigger: .overflow,
-                        expectedRun: run
+                        expectedRun: run,
+                        excludingMessageID: currentUserMessageID
                     )
                     guard run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground else { return nil }
                     let multiplier: Double = overflowRetries == 1 ? 0.5 : 0.25
@@ -1045,18 +1065,30 @@ final class ChatStore {
         images: [LlmImage],
         includesSearchResults: Bool,
         run: Int,
-        turnConversationID: UUID
+        turnConversationID: UUID,
+        currentUserMessageID: UUID? = nil
     ) async -> KimiChatMessage? {
         defer { clearStreamingState(run: run) }
         guard !interruptedForBackground else { return nil }
         var currentHistory = history
         var currentQuestion = question
         var overflowRetries = 0
+        var lastSentSignature: String?
+        var lastOverflowError: Error?
 
         while true {
             if _Concurrency.Task.isCancelled || interruptedForBackground {
                 return nil
             }
+            let signature = Self.payloadSignature(question: currentQuestion, history: currentHistory)
+            if overflowRetries > 0, signature == lastSentSignature {
+                // 不原样重发逐字节相同的 payload，走错误收尾。
+                pendingTurn = nil
+                let fallback = LlmException("chat", "context length exceeded", statusCode: 413)
+                recordFailure(ErrorText.reason(lastOverflowError ?? fallback), in: turnConversationID)
+                return nil
+            }
+            lastSentSignature = signature
             // 每次尝试开启新的子代理实时世代，重试前清掉上一次失败尝试遗留的半截正文草稿。
             let liveGeneration = liveSubagents.beginTurn()
             if overflowRetries > 0 {
@@ -1119,7 +1151,9 @@ final class ChatStore {
                         images: images,
                         includesSearchResults: includesSearchResults,
                         run: run,
-                        turnConversationID: turnConversationID
+                        turnConversationID: turnConversationID,
+                        currentUserMessageID: currentUserMessageID,
+                        clearStreamingStateOnExit: false
                     )
                 }
                 return commitAgentAnswer(result, in: turnConversationID)
@@ -1134,13 +1168,16 @@ final class ChatStore {
                     images: images,
                     includesSearchResults: includesSearchResults,
                     run: run,
-                    turnConversationID: turnConversationID
+                    turnConversationID: turnConversationID,
+                    currentUserMessageID: currentUserMessageID,
+                    clearStreamingStateOnExit: false
                 )
             } catch is CancellationError {
                 guard run == runGeneration else { return nil }
                 if !interruptedForBackground {
                     finishPartialAgent(in: turnConversationID)
                 }
+                return nil
             } catch {
                 guard run == runGeneration else { return nil }
                 let interrupted = ChatInterruption.shouldKeepPartial(
@@ -1156,16 +1193,15 @@ final class ChatStore {
                 }
                 if ContextCompactor.isContextOverflowError(error), overflowRetries < Self.maxOverflowRetries {
                     overflowRetries += 1
+                    lastOverflowError = error
                     _ = await performCompaction(
                         in: turnConversationID,
                         customInstruction: nil,
                         trigger: .overflow,
-                        expectedRun: run
+                        expectedRun: run,
+                        excludingMessageID: currentUserMessageID
                     )
                     guard run == runGeneration, !_Concurrency.Task.isCancelled, !interruptedForBackground else {
-                        if run == runGeneration, !interruptedForBackground, !_Concurrency.Task.isCancelled {
-                            finishPartialAgent(in: turnConversationID)
-                        }
                         return nil
                     }
                     let multiplier: Double = overflowRetries == 1 ? 0.5 : 0.25
@@ -1212,7 +1248,9 @@ final class ChatStore {
     private func commitAgentAnswer(_ result: AgentRunResult, in turnConversationID: UUID) -> KimiChatMessage {
         pendingTurn = nil
         let runs = result.subagents.enumerated().map { index, run in
-            SubAgentRun(
+            let agentID = index < result.subagentAgentIDs.count ? result.subagentAgentIDs[index] : nil
+            let trace = agentID.flatMap { liveSubagents.snapshotForAgent(id: $0) }
+            return SubAgentRun(
                 id: run.id,
                 task: run.task,
                 status: run.status,
@@ -1221,7 +1259,7 @@ final class ChatStore {
                 tools: run.tools,
                 name: run.name,
                 avatar: run.avatar,
-                trace: liveSubagents.states[index]?.snapshot()
+                trace: trace
             )
         }
         let answer = result.reply.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1240,7 +1278,7 @@ final class ChatStore {
         flushStreaming()
         let partial = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !partial.isEmpty else {
-            recordFailure("已停止生成。", in: turnConversationID)
+            record(role: .assistant, content: "已停止生成。", wasStopped: true, in: turnConversationID)
             return
         }
         let states = liveSubagents.states
@@ -1396,7 +1434,10 @@ final class ChatStore {
         pendingTurn = nil
         flushStreaming()
         let partial = streamingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !partial.isEmpty else { return }
+        guard !partial.isEmpty else {
+            record(role: .assistant, content: "已停止生成。", wasStopped: true, in: turnConversationID)
+            return
+        }
         record(
             role: .assistant,
             content: partial,
@@ -1415,7 +1456,8 @@ final class ChatStore {
         return ContextCompactor.assembleHistory(
             messages: turns,
             summary: summary,
-            contextLimit: currentContextLimit()
+            contextLimit: currentContextLimit(),
+            supportsVision: currentSupportsVision()
         )
     }
 
@@ -1467,8 +1509,10 @@ final class ChatStore {
         pendingCompactionConversationID = nil
 
         queuedCompactionTask?.cancel()
+        isQueuedCompactionScheduled = true
         queuedCompactionTask = _Concurrency.Task { [weak self] in
             guard let self else { return }
+            defer { self.isQueuedCompactionScheduled = false }
             guard targetID == self.conversationID, expectedRun == self.runGeneration else { return }
             _ = await self.performCompaction(
                 in: targetID,
@@ -1482,6 +1526,10 @@ final class ChatStore {
     private func currentContextLimit() -> Int {
         if let provided = contextLimitProvider?(), provided > 0 { return provided }
         return ContextBudget.limit(for: selectedModelProvider?() ?? ChatLlmConfig.selectedModel)
+    }
+
+    private func currentSupportsVision() -> Bool {
+        (selectedModelProvider?() ?? ChatLlmConfig.selectedModel).acceptsImages
     }
 
     private func recordAutoCompactionOutcome(success: Bool) {
@@ -1562,9 +1610,16 @@ final class ChatStore {
             }
         }
 
-        let inputCap = max(2_000, Int(Double(currentContextLimit()) * 0.6))
+        let inputCap = max(512, Int(Double(currentContextLimit()) * 0.6))
+        // 连续前缀水位：只把真正装进摘要 prompt 的最早连续前缀标为已覆盖，未装入的中后段保持未覆盖留给后续增量。
+        let prefix = ContextCompactor.compactionPrefixCandidates(
+            candidates: candidates,
+            priorSummary: existingSummary?.summaryText,
+            maxInputTokens: inputCap
+        )
+        guard !prefix.isEmpty else { return false }
         let request = ContextCompactor.compactionRequest(
-            messages: candidates,
+            messages: prefix,
             priorSummary: existingSummary?.summaryText,
             customInstruction: customInstruction,
             maxInputTokens: inputCap
@@ -1591,16 +1646,31 @@ final class ChatStore {
             }
 
             let contextLimit = currentContextLimit()
+            // 覆盖集合 = 本次真正进 prompt 的前缀 ∪ 上一版摘要已覆盖的消息（priorSummary 已滚动接棒进本次摘要）。
+            // 合并后水位单调不退、老已覆盖消息不会掉回未覆盖；未被覆盖也不在 prefix 的消息（含同毫秒并列）保持未覆盖。
+            let prevCoveredIDs: [String]
+            let prevThroughDate: Date?
+            if let existingSummary {
+                prevCoveredIDs = nonFailure
+                    .filter { ContextCompactor.isCovered($0, by: existingSummary) }
+                    .map { $0.id.uuidString }
+                prevThroughDate = existingSummary.summarizedThroughDate
+            } else {
+                prevCoveredIDs = []
+                prevThroughDate = nil
+            }
+            let throughDate = max(prefix.map(\.createdAt).max() ?? request.throughDate, prevThroughDate ?? .distantPast)
+            let mergedIDs = Array(Set(prefix.map { $0.id.uuidString } + prevCoveredIDs))
             let saved = ContextCompactor.upsertSummary(
                 for: targetConversationID,
                 summaryText: summaryText,
-                summarizedThroughDate: request.throughDate,
+                summarizedThroughDate: throughDate,
                 tokensBefore: request.tokensBefore,
                 tokensAfter: 0,
-                summarizedIDs: candidates.map { $0.id.uuidString },
+                summarizedIDs: mergedIDs,
                 in: modelContext
             )
-            // tokensAfter 按摘要+接棒前缀+钉住首条+保留尾部组装后的实际 token 估算。
+            // tokensAfter 按摘要+接棒前缀+钉住首条+保留尾部组装后的实际 token 估算（含重发图片当量）。
             let assembled = ContextCompactor.assembleHistory(
                 messages: allNonFailure,
                 summary: saved,
@@ -1608,6 +1678,7 @@ final class ChatStore {
             )
             saved.tokensAfter = assembled.reduce(0) {
                 $0 + ContextBudget.estimateTokens($1.content) + ContextBudget.perMessageOverhead
+                    + $1.images.count * ContextCompactor.imageTokenCost
             }
             saved.updatedAt = Date()
             try? modelContext.save()
@@ -1684,7 +1755,8 @@ final class ChatStore {
             messages: turns,
             summary: summary,
             contextLimit: currentContextLimit(),
-            budgetMultiplier: budgetMultiplier
+            budgetMultiplier: budgetMultiplier,
+            supportsVision: currentSupportsVision()
         )
     }
 

@@ -10,7 +10,6 @@ final class FeralRuntime {
     let context: Context
     private let credentials: any Credentials
     private let provider: any LlmProvider
-    private var agentRunner: AgentRunner?
 
     /// 装配：凭据（钥匙串）→ 校验 Key → LLM wire 层。整条链随 `context` 释放。
     /// 提供商在装配时定死：设置页换了提供商或模型就走 `RuntimeStore.restart()` 重来一遍。
@@ -27,7 +26,7 @@ final class FeralRuntime {
         return FeralRuntime(context: context, credentials: credentials, provider: provider)
     }
 
-    private init(context: Context, credentials: any Credentials, provider: any LlmProvider) {
+    init(context: Context, credentials: any Credentials, provider: any LlmProvider) {
         self.context = context
         self.credentials = credentials
         self.provider = provider
@@ -80,6 +79,7 @@ final class FeralRuntime {
     }
 
     /// 单层子代理：主代理只负责拆任务和汇总，子代理用只读搜索工具。
+    /// 每次调用新建独立局部 `AgentRunner`（不共享单属性），避免并发/紧接下一轮之间互相取消串轮。
     func runAgent(
         system: String,
         conversation: [LlmMessage],
@@ -88,21 +88,26 @@ final class FeralRuntime {
         headers: [String: String] = [:],
         sessionID: UUID,
         questionBroker: AgentQuestionBroker,
+        search: (@Sendable (String, Int, UUID) async throws -> SearchBundle)? = nil,
+        webPageReader: (any WebPageFetching)? = nil,
         onEvent: @escaping @Sendable (AgentProgressEvent) -> Void,
-        onLive: @escaping @Sendable (SubAgentLiveEvent) -> Void
+        onLive: @escaping @Sendable (SubAgentLiveEvent) -> Void,
+        onMainTextDelta: (@Sendable (String) -> Void)? = nil,
+        onMainStreamReset: (@Sendable () -> Void)? = nil,
+        onRunnerReady: (@Sendable (_ cancelRun: @escaping @Sendable () -> Void, _ cancelSubagent: @escaping @Sendable (Int) -> Void) -> Void)? = nil
     ) async throws -> AgentRunResult {
         let runner = AgentRunner(
             context: context,
             provider: provider,
             sessionID: sessionID,
-            questionBroker: questionBroker
+            questionBroker: questionBroker,
+            search: search,
+            webPageReader: webPageReader
         )
-        agentRunner = runner
-        defer {
-            if agentRunner === runner {
-                agentRunner = nil
-            }
-        }
+        onRunnerReady?(
+            { [runner] in _Concurrency.Task { @ContextTreeActor in runner.cancelRun() } },
+            { [runner] id in _Concurrency.Task { @ContextTreeActor in runner.cancelSubagent(id) } }
+        )
         return try await runner.run(
             system: system,
             conversation: conversation,
@@ -110,16 +115,10 @@ final class FeralRuntime {
             images: images,
             headers: headers,
             onEvent: onEvent,
-            onLive: onLive
+            onLive: onLive,
+            onMainTextDelta: onMainTextDelta,
+            onMainStreamReset: onMainStreamReset
         )
-    }
-
-    func cancelAgent() {
-        agentRunner?.cancelRun()
-    }
-
-    func cancelSubagent(_ id: Int) {
-        agentRunner?.cancelSubagent(id)
     }
 
     /// DeepSeek / Exa / Parallel 依次降级；DeepSeek 一次带回正文，后两家搜索后再抓前两条。
