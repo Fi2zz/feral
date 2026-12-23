@@ -186,6 +186,28 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         try await setSwarmModeHandler(server, sessionID, enabled)
     }
 
+    var browseDirectoriesHandler: (RemoteServer, String?) async throws -> RemoteDirectoryPage = { _, path in
+        RemoteDirectoryPage(path: path ?? "/Users/fitz", parentPath: nil, entries: [])
+    }
+
+    func browseDirectories(server: RemoteServer, path: String?) async throws -> RemoteDirectoryPage {
+        try await browseDirectoriesHandler(server, path)
+    }
+
+    var createDirectoryHandler: (RemoteServer, String) async throws -> String = { _, path in path }
+
+    func createDirectory(server: RemoteServer, path: String) async throws -> String {
+        try await createDirectoryHandler(server, path)
+    }
+
+    var registerProjectHandler: (RemoteServer, String, String?) async throws -> RemoteProject = { _, root, name in
+        RemoteProject(id: "wp_\(root)", name: name ?? "", directory: root)
+    }
+
+    func registerProject(server: RemoteServer, root: String, name: String?) async throws -> RemoteProject {
+        try await registerProjectHandler(server, root, name)
+    }
+
     func mcpServers(server: RemoteServer) async throws -> [RemoteMCPServer] {
         try await mcpServersHandler(server)
     }

@@ -480,6 +480,52 @@ final class RemoteMonitorStore {
         }
     }
 
+    func browseDirectories(path: String?) async throws -> RemoteDirectoryPage {
+        try await api.browseDirectories(server: server, path: path)
+    }
+
+    func createDirectory(path: String) async throws -> String {
+        try await api.createDirectory(server: server, path: path)
+    }
+
+    func createSessionWithoutProject() async -> RemoteSession? {
+        guard phase == .connected else { return nil }
+        do {
+            let page = try await api.browseDirectories(server: server, path: nil)
+            return await createSession(directory: page.path)
+        } catch {
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
+            return nil
+        }
+    }
+
+    func createProjectAndSession(root: String, name: String?) async -> RemoteSession? {
+        guard phase == .connected else { return nil }
+        let normalized = URL(fileURLWithPath: root).standardizedFileURL.path
+        guard !normalized.isEmpty else { return nil }
+        if server.provider == .kimiCode {
+            let ready = await ensureProjectRegistered(root: normalized, name: name)
+            guard ready else { return nil }
+        }
+        return await createSession(directory: normalized)
+    }
+
+    private func ensureProjectRegistered(root: String, name: String?) async -> Bool {
+        let exists = projects.contains {
+            URL(fileURLWithPath: $0.directory).standardizedFileURL.path == root
+        }
+        if exists { return true }
+        do {
+            _ = try await api.registerProject(server: server, root: root, name: name)
+            await loadProjects()
+            sessionActionError = nil
+            return true
+        } catch {
+            if let message = Self.visibleMessage(error) { sessionActionError = message }
+            return false
+        }
+    }
+
     func setShowsArchived(_ shows: Bool) async {
         showsArchived = shows
         guard shows else { return }

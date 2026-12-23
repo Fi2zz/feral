@@ -78,6 +78,13 @@ struct RemoteSessionListView: View {
                         .listRowBackground(Color.clear)
                 }
             }
+            if !store.showsArchived {
+                Section {
+                    RemoteProjectQuickBar(store: store, onOpenSession: onOpenSession)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
+                .listRowBackground(Color.clear)
+            }
             if visibleSessions.isEmpty {
                 Section {
                     ContentUnavailableView(

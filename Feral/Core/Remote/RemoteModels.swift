@@ -316,6 +316,12 @@ nonisolated struct RemoteFileListing: Equatable, Sendable {
     var entries: [RemoteFileEntry]
 }
 
+nonisolated struct RemoteDirectoryPage: Equatable, Sendable {
+    var path: String
+    var parentPath: String?
+    var entries: [RemoteFileEntry]
+}
+
 nonisolated struct RemoteShell: Equatable, Identifiable, Sendable {
     var id: String
     var command: String

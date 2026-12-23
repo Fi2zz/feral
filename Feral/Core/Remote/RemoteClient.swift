@@ -26,6 +26,9 @@ protocol RemoteAPI: Sendable {
     func mcpServers(server: RemoteServer) async throws -> [RemoteMCPServer]
     func setMCPConnected(server: RemoteServer, name: String, connected: Bool) async throws
     func listDirectory(server: RemoteServer, directory: String, path: String?) async throws -> RemoteFileListing
+    func browseDirectories(server: RemoteServer, path: String?) async throws -> RemoteDirectoryPage
+    func createDirectory(server: RemoteServer, path: String) async throws -> String
+    func registerProject(server: RemoteServer, root: String, name: String?) async throws -> RemoteProject
     func readFile(server: RemoteServer, directory: String, path: String) async throws -> String
     var supportsFileFind: Bool { get }
     var supportsRawDownload: Bool { get }
@@ -104,6 +107,32 @@ extension RemoteAPI {
     func focusSession(_ sessionID: String?) async {}
 
     func setSwarmMode(server: RemoteServer, sessionID: String, enabled: Bool) async throws -> RemoteSwarmModeState? { nil }
+
+    /// 默认基于 listDirectory 实现目录浏览（OpenCode 直接用）；Kimi 覆盖为 fs::browse 以突破 workspace 限制。
+    func browseDirectories(server: RemoteServer, path: String?) async throws -> RemoteDirectoryPage {
+        let listing = try await listDirectory(server: server, directory: path ?? "", path: path)
+        let current = listing.directory.isEmpty ? (path ?? "") : listing.directory
+        let nodes = RemoteFileTree.build(entries: listing.entries, directory: current)
+            .filter(\.isDirectory)
+        let entries = nodes.map { RemoteFileEntry(path: $0.absolutePath, type: "directory") }
+        return RemoteDirectoryPage(
+            path: current, parentPath: parentDirectoryPath(of: current), entries: entries
+        )
+    }
+
+    func createDirectory(server: RemoteServer, path: String) async throws -> String {
+        throw RemoteError("这台电脑不支持新建文件夹。")
+    }
+
+    func registerProject(server: RemoteServer, root: String, name: String?) async throws -> RemoteProject {
+        throw RemoteError("这台电脑不支持预注册项目。")
+    }
+
+    private func parentDirectoryPath(of path: String) -> String? {
+        guard !path.isEmpty, path != "/" else { return nil }
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        return parent == path || parent.isEmpty ? nil : parent
+    }
 
     /// 只有 Kimi 的历史图片带 ref；OpenCode 的图片在消息里已经是 Data。
     func media(server: RemoteServer, sessionID: String, fileID: String) async throws -> Data {
