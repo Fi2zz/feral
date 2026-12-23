@@ -1,6 +1,24 @@
 import Foundation
 import KimiKit
 
+/// 消费者流生命周期标记：`events()` 同步注册与 `onTermination` 异步注销可能乱序，用它避免留下已终止 continuation。
+private final class KimiBridgeConsumerState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var terminated = false
+
+    func markTerminated() {
+        lock.lock()
+        terminated = true
+        lock.unlock()
+    }
+
+    var isTerminated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminated
+    }
+}
+
 /// 连接 `KimiLiveClient` + `KimiAgentStreamReducer` / `KimiSessionListReducer`，把 KAP 实时帧桥接为 `RemoteEvent`。
 /// 多播广播：支持多个外层 `events()` 流共享同一个上游连接与唯一转换循环；内部重连期间外层流不结束。
 actor KimiBridgeLive {
@@ -55,22 +73,30 @@ actor KimiBridgeLive {
     nonisolated func events() -> AsyncThrowingStream<RemoteEvent, Error> {
         AsyncThrowingStream { continuation in
             let id = UUID()
+            let state = KimiBridgeConsumerState()
             continuation.onTermination = { [weak self] _ in
+                state.markTerminated()
                 guard let self else { return }
                 Task { await self.unregister(id) }
             }
             Task { [weak self] in
-                await self?.register(id, continuation: continuation)
+                await self?.register(id, continuation: continuation, state: state)
             }
         }
     }
 
     private func register(
         _ id: UUID,
-        continuation: AsyncThrowingStream<RemoteEvent, Error>.Continuation
+        continuation: AsyncThrowingStream<RemoteEvent, Error>.Continuation,
+        state: KimiBridgeConsumerState
     ) async {
+        guard !state.isTerminated else { return }
         consumers[id] = continuation
         await ensureStarted()
+        guard !state.isTerminated else {
+            consumers.removeValue(forKey: id)
+            return
+        }
         // 给后加入的消费者补当前已知状态（不触发全量 REST）
         if isConnected {
             continuation.yield(.connected)
@@ -110,6 +136,19 @@ actor KimiBridgeLive {
         }
     }
 
+    private func finishConsumers(
+        ids: Set<UUID>, throwing error: (any Error)? = nil
+    ) {
+        for id in ids {
+            guard let continuation = consumers.removeValue(forKey: id) else { continue }
+            if let error {
+                continuation.finish(throwing: error)
+            } else {
+                continuation.finish()
+            }
+        }
+    }
+
     func ensureStarted() async {
         guard upstreamTask == nil else { return }
         upstreamGeneration &+= 1
@@ -122,6 +161,9 @@ actor KimiBridgeLive {
                     if Task.isCancelled { return }
                     guard let self else { return }
                     await self.consume(event, generation: generation)
+                }
+                if !Task.isCancelled {
+                    await self?.upstreamStreamEnded(generation: generation)
                 }
             } catch {
                 if !Task.isCancelled {
@@ -138,18 +180,22 @@ actor KimiBridgeLive {
 
     func stop() async {
         upstreamGeneration &+= 1
+        let stoppingConsumerIDs = Set(consumers.keys)
         upstreamTask?.cancel()
         upstreamTask = nil
         cancelAllDebounceTasks()
         isConnected = false
+        mainModel = nil
+        subagentTitles = [:]
+        listReducer = KimiSessionListReducer()
         reducers = [:]
         itemRefOverrides = [:]
         taskOutputBuffers = [:]
         taskOwners = [:]
         subscribedAgentIDs = ["main"]
-        // 先 await liveClient.stop() 确保底层 transport 与上游流全部关闭，再结束外层流。
+        // 先 await liveClient.stop() 确保底层 transport 与上游流全部关闭，再只结束 stop 开始时的外层流。
         await liveClient.stop()
-        finishAllConsumers(throwing: nil)
+        finishConsumers(ids: stoppingConsumerIDs, throwing: nil)
     }
 
     private func cancelAllDebounceTasks() {
@@ -159,20 +205,35 @@ actor KimiBridgeLive {
         pageRefreshTasks = [:]
     }
 
+    private func resetSessionState() {
+        mainModel = nil
+        subagentTitles = [:]
+        reducers = [:]
+        itemRefOverrides = [:]
+        taskOutputBuffers = [:]
+        taskOwners = [:]
+        subscribedAgentIDs = ["main"]
+    }
+
+    private func upstreamStreamEnded(generation: Int) {
+        guard generation == upstreamGeneration else { return }
+        upstreamTask = nil
+        isConnected = false
+        cancelAllDebounceTasks()
+        resetSessionState()
+        finishAllConsumers(throwing: nil)
+    }
+
+    nonisolated static func upstreamError(_ error: any Error) -> RemoteError {
+        KimiBridgeError.map(error)
+    }
+
     private func upstreamEnded(_ error: any Error, generation: Int) {
         guard generation == upstreamGeneration else { return }
         upstreamTask = nil
         isConnected = false
         cancelAllDebounceTasks()
-        let statusCode: Int? = (error as? KimiKit.KimiError)?.semanticStatus
-        let mapped = KimiBridgeError.map(error)
-        finishAllConsumers(throwing: RemoteError(
-            mapped.message,
-            statusCode: statusCode == 401 ? 401 : mapped.statusCode,
-            code: mapped.code,
-            urlErrorCode: mapped.urlErrorCode,
-            endpointUnavailable: mapped.endpointUnavailable
-        ))
+        finishAllConsumers(throwing: Self.upstreamError(error))
     }
 
     // MARK: - Focus / subscriptions / task operations
@@ -185,6 +246,7 @@ actor KimiBridgeLive {
         if rootID != focusedSessionID {
             focusedSessionID = rootID
             cancelAllDebounceTasks()
+            mainModel = nil
             reducers = [:]
             taskOutputBuffers = [:]
             taskOwners = [:]
@@ -329,6 +391,7 @@ actor KimiBridgeLive {
         do {
             try await liveClient.stopTask(sessionID: rootID, agentID: agentID, taskID: taskID)
         } catch {
+            if KimiBridgeError.isCancellation(error) { throw CancellationError() }
             throw KimiBridgeError.map(error)
         }
     }
@@ -550,7 +613,9 @@ actor KimiBridgeLive {
                     events.append(.todoUpdated(sessionID: rootID, agentID: agentID, items: reducer.todos))
                 }
             case .goalChanged:
-                events.append(.goalUpdated(sessionID: rootID, goal: reducers[scopeKey]?.goal ?? nil))
+                if agentID == "main", let reducer = reducers[scopeKey] {
+                    events.append(.goalUpdated(sessionID: rootID, goal: reducer.goal))
+                }
             case .tasksChanged:
                 if agentID == "main", let reducer = reducers[scopeKey] {
                     let shells = reducer.shells
@@ -799,7 +864,7 @@ actor KimiBridgeLive {
             name: vm.name,
             status: KimiBridgeMapper.toolStatus(vm.status),
             output: vm.outputText,
-            input: KimiScope.nonBlank(vm.inputSummary),
+            input: KimiScope.nonBlank(vm.inputSummary) ?? vm.inputJSONText,
             subagent: sub
         )
     }

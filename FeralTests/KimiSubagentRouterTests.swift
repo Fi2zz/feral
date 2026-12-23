@@ -34,9 +34,11 @@ struct KimiSubagentRouterTests {
 
         let firstTool = await harness.waitFor {
             harness.recorder.events.contains { event in
-                guard case let .tool(sid, _, toolID, name, status, _, _, subagent) = event else { return false }
+                guard case let .tool(sid, _, toolID, name, status, _, input, subagent) = event else { return false }
                 return sid == "s1" && toolID == "tc1" && name == "Agent"
-                    && status == .running && subagent?.description == "梳理登录"
+                    && status == .running && input == "梳理登录"
+                    && subagent?.agent == "explore"
+                    && subagent?.description == "梳理登录"
                     && subagent?.sessionID == nil
             }
         }
@@ -50,8 +52,10 @@ struct KimiSubagentRouterTests {
 
         let secondTool = await harness.waitFor {
             harness.recorder.events.contains { event in
-                guard case let .tool(_, _, toolID, _, _, _, _, subagent) = event else { return false }
-                return toolID == "tc1" && subagent?.sessionID == "s1::child-1"
+                guard case let .tool(_, _, toolID, _, _, _, secondInput, subagent) = event else { return false }
+                return toolID == "tc1" && secondInput == "梳理登录"
+                    && subagent?.agent == "explore"
+                    && subagent?.sessionID == "s1::child-1"
                     && subagent?.sessionIDs == ["s1::child-1"]
             }
         }
@@ -141,6 +145,54 @@ struct KimiSubagentRouterTests {
         #expect(routed)
         #expect(!harness.recorder.events.contains {
             if case .contextUsage = $0 { return true }
+            return false
+        })
+    }
+
+    @Test("tool 事件 input 在 inputSummary 为空时回退 inputJSONText")
+    func toolInputFallsBackToJSONText() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+
+        harness.push(#"""
+        {"type":"item.started","session_id":"s1","turn_id":"t1",
+         "item":{"type":"tool_call","item_id":"tc-empty","step_index":1,"name":"","status":"running","input":""}}
+        """#)
+
+        let gotInput = await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .tool(sid, _, toolID, _, _, _, input, _) = event else { return false }
+                return sid == "s1" && toolID == "tc-empty" && input != nil
+            }
+        }
+        #expect(gotInput)
+    }
+
+    @Test("goal 帧只让 main 更新根会话 goal，子代理 goal 不覆盖")
+    func goalFramesMainOnly() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+
+        harness.push(#"{"type":"goal","session_id":"s1","agent_id":"main","goal":{"objective":"主目标","status":"active"}}"#)
+        let mainGoal = await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .goalUpdated(sid, goal) = event else { return false }
+                return sid == "s1" && goal?.objective == "主目标"
+            }
+        }
+        #expect(mainGoal)
+
+        harness.recorder.clearEvents()
+        harness.push(#"{"type":"goal","session_id":"s1","agent_id":"child-1","goal":{"objective":"子目标","status":"active"}}"#)
+        try await _Concurrency.Task.sleep(for: .milliseconds(80))
+        #expect(!harness.recorder.events.contains { event in
+            guard case let .goalUpdated(_, goal) = event else { return false }
+            return goal?.objective == "子目标"
+        })
+        #expect(!harness.recorder.events.contains { event in
+            if case .goalUpdated = event { return true }
             return false
         })
     }

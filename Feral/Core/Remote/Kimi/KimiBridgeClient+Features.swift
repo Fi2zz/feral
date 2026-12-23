@@ -25,21 +25,38 @@ extension KimiBridgeClient {
 
     // MARK: 2. 会话模式与 profile
 
+    private func normalizedThinkingValue(
+        model: String?, thinking: String?, sessionID: String? = nil
+    ) async -> String? {
+        guard let clean = KimiScope.nonBlank(thinking) else { return nil }
+        guard clean == "on" else { return clean }
+        // Spec §9.3：绝不发 'on'，映射为模型 defaultThinkingSegment（查不到模型目录则不传 thinking）
+        var resolvedModel = KimiScope.nonBlank(model)
+        if resolvedModel == nil, let sessionID {
+            let rootID = KimiScope.root(sessionID)
+            resolvedModel = box.read { storage in
+                storage.lastSessions.first { $0.id == rootID }?
+                    .metadata?["model"]?.stringValue
+            }.flatMap { KimiScope.nonBlank($0) }
+        }
+        guard let resolvedModel, let models = try? await rest.models() else { return nil }
+        let matched = models.first {
+            $0.model == resolvedModel || "\($0.provider)/\($0.model)" == resolvedModel
+        }?.defaultThinkingSegment
+        guard let matched, !matched.isEmpty, matched != "on" else { return nil }
+        return matched
+    }
+
     func updateProfile(
         server: RemoteServer, sessionID: String, model: String?, thinking: String?,
         permissionMode: String?, planMode: Bool?, swarmMode: Bool?
     ) async throws -> KimiProfileUpdateResult {
         var config: [String: Any] = [:]
         if let model = KimiScope.nonBlank(model) { config["model"] = model }
-        if let thinking = KimiScope.nonBlank(thinking) {
-            if thinking == "on" {
-                // Spec §9.3：绝不发 'on'，映射为模型 defaultThinkingSegment（查不到模型目录则不传 thinking）
-                let models = try? await rest.models()
-                let matched = models?.first { $0.model == (model ?? "") }?.defaultThinkingSegment
-                if let segment = matched, segment != "on" { config["thinking"] = segment }
-            } else {
-                config["thinking"] = thinking
-            }
+        if let thinking = await normalizedThinkingValue(
+            model: model, thinking: thinking, sessionID: sessionID
+        ) {
+            config["thinking"] = thinking
         }
         if let permissionMode = KimiScope.nonBlank(permissionMode) { config["permission_mode"] = permissionMode }
         if let planMode { config["plan_mode"] = planMode }
@@ -477,7 +494,9 @@ extension KimiBridgeClient {
         await ensureMetaLoaded()
         var agentConfig: [String: String] = [:]
         if let model = KimiScope.nonBlank(model) { agentConfig["model"] = model }
-        if let thinking = KimiScope.nonBlank(thinking) { agentConfig["thinking"] = thinking }
+        if let thinking = await normalizedThinkingValue(model: model, thinking: thinking) {
+            agentConfig["thinking"] = thinking
+        }
         if let planMode { agentConfig["plan_mode"] = planMode ? "true" : "false" }
         if let swarmMode { agentConfig["swarm_mode"] = swarmMode ? "true" : "false" }
 

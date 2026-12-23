@@ -83,6 +83,7 @@ nonisolated struct KimiUsageClient: Sendable {
         } catch let usageError as KimiUsageError {
             throw usageError
         } catch {
+            if Self.isCancellation(error) { throw CancellationError() }
             throw KimiUsageError.mapped(from: error)
         }
     }
@@ -99,7 +100,15 @@ nonisolated struct KimiUsageClient: Sendable {
         } catch let usageError as KimiUsageError {
             throw usageError
         } catch {
+            if Self.isCancellation(error) { throw CancellationError() }
             throw KimiUsageError.mapped(from: error)
         }
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        if let authError = error as? KimiAuthError, authError == .cancelled { return true }
+        return false
     }
 }

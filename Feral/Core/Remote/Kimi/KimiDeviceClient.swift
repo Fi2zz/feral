@@ -68,6 +68,7 @@ nonisolated struct KimiDeviceClient {
         do {
             token = try await auth.bearerToken()
         } catch {
+            if KimiBridgeError.isCancellation(error) { throw CancellationError() }
             throw RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
         }
         var (data, status) = try await fetch(base: base, token: token)
@@ -75,6 +76,7 @@ nonisolated struct KimiDeviceClient {
             do {
                 token = try await auth.bearerToken(forceRefresh: true)
             } catch {
+                if KimiBridgeError.isCancellation(error) { throw CancellationError() }
                 throw RemoteError("Kimi 登录已失效，请重新登录。", statusCode: 401)
             }
             (data, status) = try await fetch(base: base, token: token)
@@ -104,7 +106,12 @@ nonisolated struct KimiDeviceClient {
         var request = URLRequest(url: base.appending(path: "v1/remote/devices"))
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        do {
+            let (data, response) = try await session.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        } catch {
+            if KimiBridgeError.isCancellation(error) { throw CancellationError() }
+            throw error
+        }
     }
 }

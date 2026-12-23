@@ -40,6 +40,39 @@ struct KimiDeviceTests {
     }
 }
 
+private final class CancellingKimiAuthHTTP: KimiAuthHTTP, @unchecked Sendable {
+    func postForm(
+        path: String,
+        fields: [String: String],
+        headers: [String: String],
+        allowErrorStatus: Bool
+    ) async throws -> Data {
+        throw KimiAuthError.cancelled
+    }
+}
+
+@Suite("Kimi 设备取消归一", .serialized)
+struct KimiDeviceCancellationTests {
+    @Test("设备列表刷新凭据被取消时抛 CancellationError 而非 401")
+    func devicesCancellationPropagates() async {
+        MockRemoteServer.respond { _ in (200, Data(#"{"devices":[],"max_devices":0}"#.utf8)) }
+        let auth = KimiAuthStore(
+            http: CancellingKimiAuthHTTP(),
+            credentials: TestKimiCredentialStore(
+                testKimiCredential(expiresAt: Date().addingTimeInterval(-3_600))
+            ),
+            deviceID: "test-device"
+        )
+        let client = KimiDeviceClient(session: MockRemoteServer.session(), auth: auth)
+        do {
+            _ = try await client.devices()
+            Issue.record("凭据取消应抛 CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+}
+
 @Suite("Kimi 设备持久化")
 struct KimiDeviceSaveTests {
     @Test("选中设备后写入钥匙串")

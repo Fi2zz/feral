@@ -228,7 +228,8 @@ extension KimiBridgeClient {
         let route = box.read { $0.routes[requestID] }
         let rootID = route?.rootSessionID ?? KimiScope.root(sessionID)
         let interactionID = route?.interactionID ?? requestID
-        let supportsScope = route.map { !$0.isPlan && !$0.isGoalStart } ?? true
+        // route 缺失时保守禁用 scope：Plan/goal_start 绝不带 scope，普通审批降级为一次批准。
+        let supportsScope = route.map { !$0.isPlan && !$0.isGoalStart } ?? false
 
         let body: [String: Any]
         if cancelled {

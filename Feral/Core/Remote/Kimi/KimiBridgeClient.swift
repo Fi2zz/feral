@@ -179,8 +179,7 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
     func mapError(_ error: any Error) -> any Error {
         if let remote = error as? RemoteError { return remote }
         if error is KimiMetaGateError { return error }
-        if error is CancellationError { return CancellationError() }
-        if let urlError = error as? URLError, urlError.code == .cancelled { return CancellationError() }
+        if KimiBridgeError.isCancellation(error) { return CancellationError() }
         return KimiBridgeError.map(
             error,
             isDirect: server.isKimiDirect,
@@ -628,38 +627,61 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
         server: RemoteServer, sessionID: String, from userMessageID: String
     ) async throws -> [String] {
         let rootID = KimiScope.root(sessionID)
-        return await bridgeCallSafely({
-            let page = try await rest.turns(sessionID: rootID, agentID: "main", beforeOrdinal: nil, pageSize: 20)
-            var targetTurn: KimiTurn?
-            for turn in page.turns {
-                let ids = turn.promptIds ?? []
-                if ids.contains(userMessageID) || turn.turnId == userMessageID
-                    || turn.items.contains(where: { $0.itemId == userMessageID }) {
-                    targetTurn = turn
+        do {
+            return try await bridgeCall {
+                let page = try await rest.turns(sessionID: rootID, agentID: "main", beforeOrdinal: nil, pageSize: 20)
+                var targetTurn: KimiTurn?
+                for turn in page.turns {
+                    let ids = turn.promptIds ?? []
+                    if ids.contains(userMessageID) || turn.turnId == userMessageID
+                        || turn.items.contains(where: { $0.itemId == userMessageID }) {
+                        targetTurn = turn
+                    }
                 }
-            }
-            guard let turn = targetTurn else { return [] }
-            if let turnNumber = turn.turnNumber {
-                let changes = try? await rest.fileHistoryChanges(sessionID: rootID, turnNumber: turnNumber)
-                if let changes, changes.recorded, !changes.changes.isEmpty {
-                    return changes.changes.map(\.path)
+                guard let turn = targetTurn else { return [] }
+                if let turnNumber = turn.turnNumber {
+                    do {
+                        let changes = try await rest.fileHistoryChanges(sessionID: rootID, turnNumber: turnNumber)
+                        if changes.recorded, !changes.changes.isEmpty {
+                            return changes.changes.map(\.path)
+                        }
+                    } catch {
+                        if KimiBridgeError.isCancellation(error) { throw CancellationError() }
+                        // 历史变更查询失败时退回工具改动路径兜底。
+                    }
                 }
-            }
-            // 工具兜底
-            var paths: [String] = []
-            var seen: Set<String> = []
-            for item in turn.items where item.type == "tool_call" {
-                let vm = KimiToolPresenter.viewModel(from: item)
-                for path in vm.changedFiles where seen.insert(path).inserted {
-                    paths.append(path)
+                // 工具兜底
+                var paths: [String] = []
+                var seen: Set<String> = []
+                for item in turn.items where item.type == "tool_call" {
+                    let vm = KimiToolPresenter.viewModel(from: item)
+                    for path in vm.changedFiles where seen.insert(path).inserted {
+                        paths.append(path)
+                    }
                 }
+                return paths
             }
-            return paths
-        }) ?? []
+        } catch {
+            _ = try optionalFileOperationError(error)
+            return []
+        }
     }
 
-    private func bridgeCallSafely<T>(_ operation: () async throws -> T) async -> T? {
-        try? await bridgeCall(operation)
+    /// 可选文件能力统一错误处理：取消/401/网络错误上抛，仅 40409/40401/版本门/路由缺失返回 nil。
+    private func optionalFileOperationError(_ error: any Error) throws -> RemoteError? {
+        if KimiBridgeError.isCancellation(error) { throw CancellationError() }
+        if error is KimiMetaGateError { return nil }
+        if let kimi = error as? KimiKit.KimiError,
+           kimi.kind == .unsupportedCapability || kimi.kind == .endpointUnavailable {
+            return nil
+        }
+        let mappedAny = mapError(error)
+        if let remote = mappedAny as? RemoteError {
+            if remote.endpointUnavailable { return nil }
+            if let code = remote.code, [40409, 40401, 40420, 40422].contains(code) { return nil }
+            throw remote
+        }
+        throw mappedAny
     }
 
     func media(server: RemoteServer, sessionID: String, fileID: String) async throws -> Data {
@@ -837,13 +859,17 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
             throw RemoteError("这个文件超出项目目录。")
         }
         if let sid = resolveFilesystemSessionID(directory: root),
-           let result = try? await rest.readFile(sessionID: sid, path: file) {
-            if result.encoding == "base64", let data = Data(base64Encoded: result.content) {
-                return data
+           let result = try? await rest.readFile(sessionID: sid, path: file),
+           !result.truncated {
+            if result.encoding == "base64" || result.isBinary {
+                if let data = Data(base64Encoded: result.content) {
+                    return data
+                }
+            } else {
+                return Data(result.content.utf8)
             }
-            if !result.isBinary { return Data(result.content.utf8) }
-            if let data = Data(base64Encoded: result.content) { return data }
         }
+        // truncated 或 base64 解码失败时回退全量原始读取，绝不返回残缺 Data。
         let response = try await bridgeCall {
             try await rest.httpClient.raw(
                 "/api/v1/fs:content",
@@ -856,23 +882,37 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
 
     func fileSize(server: RemoteServer, directory: String, path: String) async throws -> Int64? {
         guard let sid = resolveFilesystemSessionID(directory: directory) else { return nil }
-        return try? await rest.fileSize(sessionID: sid, path: path)
+        do {
+            return try await rest.fileSize(sessionID: sid, path: path)
+        } catch {
+            _ = try optionalFileOperationError(error)
+            return nil
+        }
     }
 
     func findFiles(server: RemoteServer, directory: String, query: String, limit: Int) async throws -> [RemoteFileEntry] {
-        try await bridgeCall {
+        await ensureMetaLoaded()
+        return try await bridgeCall {
             let sid = resolveFilesystemSessionID(directory: directory)
+            let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
             let hits = try await rest.searchFiles(
                 sessionID: sid,
                 workspace: sid == nil ? directory : nil,
-                query: query,
+                query: cleanQuery,
                 limit: min(200, max(1, limit))
             )
-            return hits.map { hit in
+            let entries = hits.map { hit -> RemoteFileEntry in
                 let path = hit.absolutePath ?? hit.path
                 let isDir = hit.kind == "directory" || hit.kind == "dir"
                 return RemoteFileEntry(path: path, type: isDir ? "directory" : "file")
             }
+            if entries.isEmpty, cleanQuery.isEmpty {
+                let root = URL(fileURLWithPath: directory).standardizedFileURL.path
+                if let listing = try? await listDirectory(server: server, directory: root, path: root) {
+                    return listing.entries
+                }
+            }
+            return entries
         }
     }
 

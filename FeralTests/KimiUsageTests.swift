@@ -233,4 +233,39 @@ struct KimiUsageTests {
         #expect(try await source.loadSubscriptionUsage() == .unavailable)
         #expect(MockKimiUsageURLProtocol.requests.isEmpty)
     }
+
+    @Test("KimiUsageClient 取消统一抛 CancellationError，不转成 transport")
+    func cancellationNormalized() async {
+        MockKimiUsageURLProtocol.respond(sequence: [])
+        do {
+            _ = try await client { _ in throw KimiAuthError.cancelled }.fetch()
+            Issue.record("KimiAuthError.cancelled 应抛 CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        MockKimiUsageURLProtocol.fail(URLError(.cancelled))
+        do {
+            _ = try await client().fetch(token: "token")
+            Issue.record("URLError.cancelled 应抛 CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+
+    @Test("空用量 windows 映射 unsupported")
+    func emptyWindowsMapsUnsupported() async {
+        MockKimiUsageURLProtocol.respond(sequence: [(200, #"{"usages":{}}"#)])
+        let source = KimiSubscriptionSource(
+            client: KimiUsageClient(session: mockSession(), credential: { _ in "token" })
+        )
+        do {
+            _ = try await source.loadSubscriptionUsage()
+            Issue.record("空窗口应抛 unsupported")
+        } catch let error as KimiUsageError {
+            #expect(error == .unsupported)
+        } catch {
+            Issue.record("期望 KimiUsageError，实际 \(error)")
+        }
+    }
 }

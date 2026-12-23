@@ -69,7 +69,7 @@ struct KimiInteractionTests {
         #expect(field.custom == true)
     }
 
-    @Test("审批决定映射")
+    @Test("审批决定映射：route 缺失时保守降级为一次批准，不带 scope")
     func repliesPermission() async throws {
         MockRemoteServer.json(#"{"code":0,"msg":"success","data":{}}"#)
         try await client().replyPermission(
@@ -80,7 +80,7 @@ struct KimiInteractionTests {
         var json = try #require(JSONSerialization.jsonObject(with: firstBody) as? [String: Any])
         #expect(json["kind"] as? String == "approval")
         #expect(json["decision"] as? String == "approved")
-        #expect(json["scope"] as? String == "session")
+        #expect(json["scope"] == nil)
 
         try await client().replyPermission(
             server: testKimiServer(), sessionID: "s1", requestID: "i1",
@@ -90,6 +90,23 @@ struct KimiInteractionTests {
         json = try #require(JSONSerialization.jsonObject(with: secondBody) as? [String: Any])
         #expect(json["decision"] as? String == "rejected")
         #expect(json["feedback"] as? String == "不行")
+    }
+
+    @Test("未先调用 pendingRequests 直接对 Plan/goal_start 传 .always 绝不带 scope")
+    func alwaysWithoutRouteNeverScopesPlanOrGoal() async throws {
+        MockRemoteServer.json(#"{"code":0,"msg":"success","data":{}}"#)
+        let c = client()
+        for requestID in ["plan-direct", "goal-direct"] {
+            try await c.replyPermissionFull(
+                server: testKimiServer(), sessionID: "s1", requestID: requestID,
+                decision: .always, message: nil, cancelled: false
+            )
+            let raw = try #require(body(of: MockRemoteServer.lastRequest))
+            let json = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            #expect(json["kind"] as? String == "approval")
+            #expect(json["decision"] as? String == "approved")
+            #expect(json["scope"] == nil)
+        }
     }
 
     @Test("提问回答形状")

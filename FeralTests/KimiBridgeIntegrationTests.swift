@@ -653,6 +653,225 @@ struct KimiBridgeIntegrationTests {
         #expect(page.items.count == 1, "items 与 tools 重叠 id 必须去重")
         #expect(page.total == 1)
     }
+
+    // MARK: - K8 审查修复
+
+    @Test("sessionUpserted 保留 existing 的 model/modelVariant/agent/cost/viewed/parentID")
+    func sessionUpsertedPreservesExistingFields() async {
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "2.10.1", pid: nil, urls: nil) }
+        var existing = RemoteSession(
+            id: "s1", projectID: "p", title: "A", directory: "/repo",
+            updatedAt: Date(timeIntervalSince1970: 1), idleMilliseconds: nil,
+            viewedMilliseconds: 100, model: "m2", parentID: "p-root"
+        )
+        existing.modelVariant = "high"
+        existing.agent = "explore"
+        existing.cost = 1.5
+        api.sessionsHandler = { _ in [existing] }
+        api.sessionHandler = { _, _ in existing }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, _ in RemoteMessagesPage(messages: []) }
+        let cache = RemoteCache(
+            root: FileManager.default.temporaryDirectory.appendingPathComponent("k8-upsert-\(UUID().uuidString)")
+        )
+        let store = RemoteMonitorStore(
+            server: testKimiServer(), api: api, cache: cache,
+            persistServer: { _ in }, sleep: { _ in }
+        )
+        await store.connect()
+        await store.select("s1")
+
+        store.handle(.agentState(sessionID: "s1", model: "m3", thinking: "low", permissionMode: nil))
+        #expect(store.selectedSession?.model == "m3")
+        let incoming = RemoteSession(
+            id: "s1", projectID: "p", title: "新标题", directory: "/repo",
+            updatedAt: Date(timeIntervalSince1970: 2), idleMilliseconds: nil,
+            viewedMilliseconds: nil, model: nil, parentID: nil, activity: "turn"
+        )
+        store.handle(.sessionUpserted(incoming))
+        let merged = store.sessions.first { $0.id == "s1" }
+        #expect(merged?.title == "新标题")
+        #expect(merged?.activity == "turn")
+        #expect(merged?.model == "m3")
+        #expect(merged?.modelVariant == "high")
+        #expect(merged?.agent == "explore")
+        #expect(merged?.cost == 1.5)
+        #expect(merged?.viewedMilliseconds == 100)
+        #expect(merged?.parentID == "p-root")
+        #expect(store.selectedSession?.model == "m3")
+    }
+
+    @Test("Kimi 缓存恢复保留 ordinal/sourceTurnID，select 合并最新页不丢更早历史")
+    func cacheRestoreKeepsEarlierKimiHistory() async {
+        let cache = RemoteCache(
+            root: FileManager.default.temporaryDirectory.appendingPathComponent("k8-cache-hist-\(UUID().uuidString)")
+        )
+        cache.saveMessages([
+            RemoteMessage(id: "u0", role: .user, text: "旧问", sourceTurnID: "t0", ordinal: 0),
+            RemoteMessage(
+                id: "a0", role: .assistant, text: "旧答",
+                completedMilliseconds: 1, sourceTurnID: "t0", ordinal: 0
+            ),
+        ], sessionID: "s1")
+        let api = FakeRemoteAPI()
+        api.infoHandler = { _, _ in RemoteServerInfo(version: "2.10.1", pid: nil, urls: nil) }
+        let s1 = RemoteSession(
+            id: "s1", projectID: "p", title: "A", directory: "/repo",
+            updatedAt: .init(), idleMilliseconds: nil, viewedMilliseconds: nil,
+            model: nil, parentID: nil
+        )
+        api.sessionsHandler = { _ in [s1] }
+        api.sessionHandler = { _, _ in s1 }
+        api.eventsHandler = { _ in AsyncThrowingStream { _ in } }
+        api.messagesHandler = { _, _, _ in
+            RemoteMessagesPage(messages: [
+                RemoteMessage(id: "u1", role: .user, text: "新问", sourceTurnID: "t1", ordinal: 1),
+                RemoteMessage(
+                    id: "a1", role: .assistant, text: "新答",
+                    completedMilliseconds: 2, sourceTurnID: "t1", ordinal: 1
+                ),
+            ])
+        }
+        let store = RemoteMonitorStore(
+            server: testKimiServer(), api: api, cache: cache,
+            persistServer: { _ in }, sleep: { _ in }
+        )
+        await store.connect()
+        await store.select("s1")
+        #expect(store.messages.map(\.id) == ["u0", "a0", "u1", "a1"])
+        #expect(store.messages.first?.ordinal == 0)
+        #expect(store.messages.first?.sourceTurnID == "t0")
+    }
+
+    @Test("outbox 对账通过轻量 queuePromptIDs 识别 active prompt，不翻历史 turns 不重发")
+    func outboxActivePromptReconciledViaQueueInfo() async throws {
+        var promptWrites = 0
+        var queueReads = 0
+        var turnReads = 0
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/meta") {
+                return (200, Data(#"{"code":0,"data":{"product":"kimi-code-cli","server_version":"2.10.1","kimi_agent_protocol_version":"1.0.0"}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/models") {
+                return (200, Data(#"{"code":0,"data":{"items":[]}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/sessions"), request.httpMethod == "GET" {
+                return (200, Data(#"{"code":0,"data":{"items":[{"id":"s1","workspace_id":"w1","cwd":"/repo","title":"S","activity":"idle","updated_at":"2026-12-24T00:00:00Z"}],"has_more":false}}"#.utf8))
+            }
+            if path.hasSuffix("/prompts"), request.httpMethod == "GET" {
+                queueReads += 1
+                return (200, Data(#"{"code":0,"data":{"active":{"prompt_id":"msg_active","status":"running"},"queued":[]}}"#.utf8))
+            }
+            if path.hasSuffix("/prompts/msg_active"), request.httpMethod == "PUT" {
+                promptWrites += 1
+                return (200, Data(#"{"code":0,"data":{"prompt_id":"msg_active","status":"running"}}"#.utf8))
+            }
+            if path.hasSuffix("/agents/main/turns") {
+                turnReads += 1
+                return (200, Data(#"{"code":0,"data":{"turns":[],"has_more":false}}"#.utf8))
+            }
+            return (404, Data())
+        }
+        let auth = KimiAuthStore(
+            http: TestKimiAuthHTTP(),
+            credentials: TestKimiCredentialStore(testKimiCredential()),
+            deviceID: "test-device"
+        )
+        let transport = FakeKimiTransport()
+        let client = KimiBridgeClient(
+            server: testKimiServer(), auth: auth, session: MockRemoteServer.session(),
+            transport: transport,
+            liveConfiguration: KimiLiveConfiguration(
+                responseTimeout: 0.5, reconnectBaseDelay: 0.1, reconnectJitterMax: 0
+            )
+        )
+        let cache = RemoteCache(
+            root: FileManager.default.temporaryDirectory.appendingPathComponent("k8-outbox-active-\(UUID().uuidString)")
+        )
+        var item = RemoteOutboxItem(
+            id: "msg_active", sessionID: "s1", text: "在途", delivery: nil,
+            directory: "/repo", submissionMode: .put, contentData: Data("[]".utf8)
+        )
+        item.attemptedSubmission = true
+        cache.saveOutbox([item])
+        let store = RemoteMonitorStore(
+            server: testKimiServer(), api: client, cache: cache,
+            defaults: UserDefaults(suiteName: "feral.k8.outbox.\(UUID().uuidString)") ?? .standard,
+            persistServer: { _ in }, sleep: { _ in }
+        )
+        defer {
+            store.disconnect()
+            _Concurrency.Task { await client.stopLive() }
+        }
+        await store.connect()
+        #expect(store.outbox.isEmpty)
+        #expect(queueReads >= 1)
+        #expect(promptWrites == 0)
+        #expect(turnReads == 0)
+    }
+
+    @Test("取消错误归一：KimiAuthError.cancelled/URLError.cancelled 均映射 CancellationError")
+    func cancellationMappingNormalized() async {
+        let client = makeClient()
+        #expect(client.mapError(KimiAuthError.cancelled) is CancellationError)
+        #expect(client.mapError(CancellationError()) is CancellationError)
+        #expect(client.mapError(URLError(.cancelled)) is CancellationError)
+        do {
+            _ = try await client.bridgeCall { throw KimiAuthError.cancelled }
+            Issue.record("KimiAuthError.cancelled 应抛 CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+
+    @Test("thinking=on 映射模型默认档位：updateProfile（model nil 用会话模型）与 createSessionInWorkspace 都不发 on")
+    func thinkingOnMapsDefaultSegment() async throws {
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/models") {
+                return (200, Data(#"{"code":0,"data":{"items":[{"provider":"kimi-code","model":"k2","support_efforts":["low","high"],"default_effort":"high","capabilities":["thinking"]}]}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/workspaces") {
+                return (200, Data(#"{"code":0,"data":{"items":[]}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/sessions"), request.httpMethod == "GET" {
+                return (200, Data(#"{"code":0,"data":{"items":[{"id":"s1","workspace_id":"w1","cwd":"/repo","title":"S","metadata":{"model":"k2"}}],"has_more":false}}"#.utf8))
+            }
+            if path.hasSuffix("/profile") {
+                return (200, Data(#"{"code":0,"data":{"agent":{"profile_revision":1}}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/sessions"), request.httpMethod == "POST" {
+                return (200, Data(#"{"code":0,"data":{"id":"s-new","cwd":"/repo","title":"新"}}"#.utf8))
+            }
+            return (404, Data())
+        }
+        let client = makeClient()
+        let server = testKimiServer()
+        _ = try await client.sessions(server: server)
+        _ = try await client.updateProfile(
+            server: server, sessionID: "s1", model: nil, thinking: "on",
+            permissionMode: nil, planMode: nil, swarmMode: nil
+        )
+        var req = try #require(MockRemoteServer.lastRequest)
+        #expect(req.url?.path.hasSuffix("/profile") == true)
+        var body = try #require(jsonBody(req))
+        var cfg = try #require(body["agent_config"] as? [String: Any])
+        #expect(cfg["thinking"] as? String == "high")
+        #expect(cfg["thinking"] as? String != "on")
+        #expect(cfg["model"] == nil)
+
+        _ = try await client.createSessionInWorkspace(
+            server: server, workspaceID: nil, directory: "/repo", title: nil,
+            model: "k2", thinking: "on", planMode: nil, swarmMode: nil, worktree: nil
+        )
+        req = try #require(MockRemoteServer.lastRequest)
+        #expect(req.url?.path.hasSuffix("/api/v1/sessions") == true)
+        body = try #require(jsonBody(req))
+        cfg = try #require(body["agent_config"] as? [String: Any])
+        #expect(cfg["thinking"] as? String == "high")
+    }
 }
 
 private final class ReplyStateBox: @unchecked Sendable {

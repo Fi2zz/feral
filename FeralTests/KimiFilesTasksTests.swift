@@ -132,6 +132,178 @@ struct KimiFilesTasksTests {
         }
     }
 
+    @Test("fs:read 返回 truncated 时回退 fs:content 全量读取")
+    func truncatedReadFallsBackToFullContent() async throws {
+        let full = Data("完整内容-超过2MiB".utf8)
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/fs:read") {
+                return (200, Data(#"{"code":0,"data":{"path":"/repo/big.txt","content":"半截","encoding":"utf-8","size":9999999,"truncated":true,"etag":"e","mime":"text/plain","is_binary":false}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/fs:content") {
+                return (200, full)
+            }
+            return (404, Data())
+        }
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+
+        let data = try await client.readFileData(
+            server: testKimiServer(), directory: "/repo", path: "/repo/big.txt"
+        )
+        #expect(data == full)
+        let paths = MockRemoteServer.requests.map { $0.url?.path ?? "" }
+        #expect(paths.contains { $0.hasSuffix("/fs:read") })
+        #expect(paths.contains { $0.hasSuffix("/api/v1/fs:content") })
+        let query = URLComponents(url: try #require(MockRemoteServer.lastRequest?.url), resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "path" })?.value
+        #expect(query == "/repo/big.txt")
+    }
+
+    @Test("fs:read base64 解码失败时回退 fs:content 全量读取")
+    func invalidBase64ReadFallsBackToFullContent() async throws {
+        let full = Data([0x00, 0xFF, 0x10])
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/fs:read") {
+                return (200, Data(#"{"code":0,"data":{"path":"/repo/a.bin","content":"@@@not-base64@@@","encoding":"base64","size":3,"truncated":false,"etag":"e","mime":"application/octet-stream","is_binary":false}}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/fs:content") {
+                return (200, full)
+            }
+            return (404, Data())
+        }
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+
+        let data = try await client.readFileData(
+            server: testKimiServer(), directory: "/repo", path: "/repo/a.bin"
+        )
+        #expect(data == full)
+        #expect(MockRemoteServer.requests.contains { $0.url?.path.hasSuffix("/api/v1/fs:content") == true })
+    }
+
+    @Test("findFiles 自动加载 meta；空 query 无结果时回退目录浏览；显式 query 保留搜索命中")
+    func findFilesEnsuresMetaAndHandlesEmptyQuery() async throws {
+        var searchQueries: [String] = []
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/meta") {
+                return (200, Data(#"{"code":0,"data":{"product":"kimi-code-cli","server_version":"2.10.1","kimi_agent_protocol_version":"1.0.0","capabilities":{"fs_query":true}}}"#.utf8))
+            }
+            if path.hasSuffix("/fs:search") {
+                let body = MockRemoteServer.body(of: request)
+                let json = (try? JSONSerialization.jsonObject(with: body ?? Data())) as? [String: Any]
+                let query = json?["query"] as? String ?? ""
+                searchQueries.append(query)
+                if query.isEmpty {
+                    return (200, Data(#"{"code":0,"data":{"items":[],"truncated":false}}"#.utf8))
+                }
+                return (200, Data(#"{"code":0,"data":{"items":[{"path":"/repo/src/a.swift","name":"a.swift","kind":"file"}],"truncated":false}}"#.utf8))
+            }
+            if path.hasSuffix("/fs:list") {
+                return (500, Data(#"{"code":50001,"msg":"no"}"#.utf8))
+            }
+            if path.hasSuffix("/api/v1/fs:browse") {
+                return (200, Data(#"{"code":0,"data":{"path":"/repo","parent":"/","entries":[{"path":"/repo/a.txt","is_dir":false}]}}"#.utf8))
+            }
+            return (404, Data())
+        }
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+
+        let fallback = try await client.findFiles(
+            server: testKimiServer(), directory: "/repo", query: "", limit: 5000
+        )
+        #expect(fallback.map(\.path) == ["/repo/a.txt"])
+        let paths = MockRemoteServer.requests.map { $0.url?.path ?? "" }
+        #expect(paths.contains { $0.hasSuffix("/api/v1/meta") })
+        #expect(paths.contains { $0.hasSuffix("/fs:search") })
+        #expect(paths.contains { $0.hasSuffix("/api/v1/fs:browse") })
+
+        let hits = try await client.findFiles(
+            server: testKimiServer(), directory: "/repo", query: "a.swift", limit: 5000
+        )
+        #expect(hits.map(\.path) == ["/repo/src/a.swift"])
+        #expect(searchQueries.last == "a.swift")
+    }
+
+    @Test("fileSize/sessionDiffFiles 不吞取消、401 与网络错误，仅可选不可用码返回 nil/[]")
+    func fileOperationsPropagateErrors() async throws {
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+        let server = testKimiServer()
+
+        MockRemoteServer.respond { _ in throw URLError(.cancelled) }
+        do {
+            _ = try await client.fileSize(server: server, directory: "/repo", path: "/repo/a.txt")
+            Issue.record("fileSize 取消应抛错")
+        } catch {
+            #expect(error is CancellationError)
+        }
+        do {
+            _ = try await client.sessionDiffFiles(server: server, sessionID: "s1", from: "u1")
+            Issue.record("sessionDiffFiles 取消应抛错")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/fs:stat") || path.hasSuffix("/agents/main/turns") {
+                return (404, Data(#"{"code":40401,"msg":"gone"}"#.utf8))
+            }
+            return (404, Data())
+        }
+        #expect(try await client.fileSize(server: server, directory: "/repo", path: "/repo/a.txt") == nil)
+        #expect(try await client.sessionDiffFiles(server: server, sessionID: "s1", from: "u1") == [])
+
+        MockRemoteServer.respond { _ in throw URLError(.notConnectedToInternet) }
+        do {
+            _ = try await client.fileSize(server: server, directory: "/repo", path: "/repo/a.txt")
+            Issue.record("fileSize 网络错误应抛错")
+        } catch let error as RemoteError {
+            #expect(error.urlErrorCode == URLError.Code.notConnectedToInternet.rawValue)
+        }
+        do {
+            _ = try await client.sessionDiffFiles(server: server, sessionID: "s1", from: "u1")
+            Issue.record("sessionDiffFiles 网络错误应抛错")
+        } catch is RemoteError {
+            #expect(true)
+        }
+
+        let directServer = RemoteServer(
+            id: "direct", name: "Direct", url: "https://relay.example",
+            token: "direct-token", provider: .kimiCode, deviceID: nil
+        )
+        let directAuth = KimiAuthStore(
+            http: TestKimiAuthHTTP(),
+            credentials: TestKimiCredentialStore(testKimiCredential()),
+            deviceID: "direct-device"
+        )
+        let directClient = KimiClient(
+            server: directServer, auth: directAuth,
+            session: MockRemoteServer.session(), transport: FakeKimiTransport()
+        )
+        await directClient.focusSession("s1")
+        defer { _Concurrency.Task { await directClient.stopLive() } }
+        MockRemoteServer.respond { _ in
+            (401, Data(#"{"code":40101,"msg":"expired"}"#.utf8))
+        }
+        do {
+            _ = try await directClient.fileSize(
+                server: directServer, directory: "/repo", path: "/repo/a.txt"
+            )
+            Issue.record("fileSize 401 应抛错")
+        } catch let error as RemoteError {
+            #expect(error.statusCode == 401)
+        }
+    }
+
     @Test("任务聚合不被子代理/单条任务帧覆盖，shell 输出 watch 读取与停止走真实 ownerAgentId")
     func tasks() async throws {
         let transport = FakeKimiTransport()

@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 
 /// 阶段 4：独立的远程展示缓存与 outbox。只写 Application Support，
 /// 不进 SwiftData、不进本地搜索；token 不在这里。
@@ -87,19 +88,45 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
     var subagentSessionID: String? = nil
     var subagentAgent: String? = nil
     var subagentDescription: String? = nil
+    var subagentSessionIDs: [String] = []
+    var subagentItemSummaries: [String] = []
     var changedFiles: [String] = []
+    var errorText: String? = nil
+    var stage: String? = nil
+    var media: [KimiToolMediaItem] = []
+    var note: String? = nil
+    var mcpOAuthURL: String? = nil
+    var displayKind: String? = nil
+    var writeContent: String? = nil
+    var skillName: String? = nil
+    var skillArgs: String? = nil
+    var todoItems: [KimiTodoItem]? = nil
+    var planMarkdown: String? = nil
+    var planReviewState: String? = nil
+    var progressTitle: String? = nil
+    var fieldsJSON: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, name, status, input, output, diff, files
         case subagentSessionID, subagentAgent, subagentDescription
-        case changedFiles
+        case subagentSessionIDs, subagentItemSummaries, changedFiles
+        case errorText, stage, media, note, mcpOAuthURL, displayKind
+        case writeContent, skillName, skillArgs, todoItems
+        case planMarkdown, planReviewState, progressTitle, fieldsJSON
     }
 
     init(
         id: String, name: String, status: String, input: String?, output: String?,
         diff: String?, files: [String], subagentSessionID: String? = nil,
         subagentAgent: String? = nil, subagentDescription: String? = nil,
-        changedFiles: [String] = []
+        subagentSessionIDs: [String] = [], subagentItemSummaries: [String] = [],
+        changedFiles: [String] = [], errorText: String? = nil, stage: String? = nil,
+        media: [KimiToolMediaItem] = [], note: String? = nil,
+        mcpOAuthURL: String? = nil, displayKind: String? = nil,
+        writeContent: String? = nil, skillName: String? = nil, skillArgs: String? = nil,
+        todoItems: [KimiTodoItem]? = nil, planMarkdown: String? = nil,
+        planReviewState: String? = nil, progressTitle: String? = nil,
+        fieldsJSON: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -111,7 +138,23 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         self.subagentSessionID = subagentSessionID
         self.subagentAgent = subagentAgent
         self.subagentDescription = subagentDescription
+        self.subagentSessionIDs = subagentSessionIDs
+        self.subagentItemSummaries = subagentItemSummaries
         self.changedFiles = changedFiles
+        self.errorText = errorText
+        self.stage = stage
+        self.media = media
+        self.note = note
+        self.mcpOAuthURL = mcpOAuthURL
+        self.displayKind = displayKind
+        self.writeContent = writeContent
+        self.skillName = skillName
+        self.skillArgs = skillArgs
+        self.todoItems = todoItems
+        self.planMarkdown = planMarkdown
+        self.planReviewState = planReviewState
+        self.progressTitle = progressTitle
+        self.fieldsJSON = fieldsJSON
     }
 
     init(from decoder: any Decoder) throws {
@@ -126,7 +169,23 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         subagentSessionID = try container.decodeIfPresent(String.self, forKey: .subagentSessionID)
         subagentAgent = try container.decodeIfPresent(String.self, forKey: .subagentAgent)
         subagentDescription = try container.decodeIfPresent(String.self, forKey: .subagentDescription)
+        subagentSessionIDs = try container.decodeIfPresent([String].self, forKey: .subagentSessionIDs) ?? []
+        subagentItemSummaries = try container.decodeIfPresent([String].self, forKey: .subagentItemSummaries) ?? []
         changedFiles = try container.decodeIfPresent([String].self, forKey: .changedFiles) ?? []
+        errorText = try container.decodeIfPresent(String.self, forKey: .errorText)
+        stage = try container.decodeIfPresent(String.self, forKey: .stage)
+        media = try container.decodeIfPresent([KimiToolMediaItem].self, forKey: .media) ?? []
+        note = try container.decodeIfPresent(String.self, forKey: .note)
+        mcpOAuthURL = try container.decodeIfPresent(String.self, forKey: .mcpOAuthURL)
+        displayKind = try container.decodeIfPresent(String.self, forKey: .displayKind)
+        writeContent = try container.decodeIfPresent(String.self, forKey: .writeContent)
+        skillName = try container.decodeIfPresent(String.self, forKey: .skillName)
+        skillArgs = try container.decodeIfPresent(String.self, forKey: .skillArgs)
+        todoItems = try container.decodeIfPresent([KimiTodoItem].self, forKey: .todoItems)
+        planMarkdown = try container.decodeIfPresent(String.self, forKey: .planMarkdown)
+        planReviewState = try container.decodeIfPresent(String.self, forKey: .planReviewState)
+        progressTitle = try container.decodeIfPresent(String.self, forKey: .progressTitle)
+        fieldsJSON = try container.decodeIfPresent(String.self, forKey: .fieldsJSON)
     }
 }
 
@@ -136,10 +195,39 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
     var text: String
     var reasoning: String
     var tools: [RemoteCachedTool]
-    var files: [RemoteFileReference]
+    var status: String = "sent"
+    var statusMessage: String? = nil
+    var images: [RemoteImage] = []
+    var files: [RemoteFileReference] = []
+    var promptIDs: [String] = []
+    var modelProviderID: String? = nil
+    var modelID: String? = nil
+    var modelCatalogID: String? = nil
+    var modelVariant: String? = nil
+    var agent: String? = nil
+    var durationMilliseconds: Int64? = nil
+    var createdMilliseconds: Double? = nil
+    var completedMilliseconds: Double? = nil
+    var sourceTurnID: String? = nil
+    var turnNumber: Int? = nil
+    var ordinal: Int? = nil
+    var kindHint: String? = nil
+    var badges: [String] = []
+    var skillBadge: String? = nil
+    var progressTitle: String? = nil
+    var severity: String? = nil
+    var previewText: String? = nil
+    var summaryMarkdown: String? = nil
+    var tokenUsageText: String? = nil
+    var canUndo: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, role, text, reasoning, tools, files
+        case id, role, text, reasoning, tools, status, statusMessage
+        case images, files, promptIDs
+        case modelProviderID, modelID, modelCatalogID, modelVariant
+        case agent, durationMilliseconds, createdMilliseconds, completedMilliseconds
+        case sourceTurnID, turnNumber, ordinal, kindHint, badges, skillBadge
+        case progressTitle, severity, previewText, summaryMarkdown, tokenUsageText, canUndo
     }
 
     init(_ message: RemoteMessage) {
@@ -154,10 +242,59 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                 subagentSessionID: $0.subagentSessionID,
                 subagentAgent: $0.subagentAgent,
                 subagentDescription: $0.subagentDescription,
-                changedFiles: $0.changedFiles
+                subagentSessionIDs: $0.subagentSessionIDs,
+                subagentItemSummaries: $0.subagentItemSummaries,
+                changedFiles: $0.changedFiles,
+                errorText: $0.errorText,
+                stage: $0.stage,
+                media: $0.media,
+                note: $0.note,
+                mcpOAuthURL: $0.mcpOAuthURL,
+                displayKind: $0.displayKind,
+                writeContent: $0.writeContent,
+                skillName: $0.skillName,
+                skillArgs: $0.skillArgs,
+                todoItems: $0.todoItems,
+                planMarkdown: $0.planMarkdown,
+                planReviewState: $0.planReviewState,
+                progressTitle: $0.progressTitle,
+                fieldsJSON: $0.fieldsJSON
             )
         }
+        switch message.status {
+        case .sending:
+            status = "sending"
+            statusMessage = nil
+        case .sent:
+            status = "sent"
+            statusMessage = nil
+        case let .failed(reason):
+            status = "failed"
+            statusMessage = reason
+        }
+        images = message.images
         files = message.files
+        promptIDs = message.promptIDs
+        modelProviderID = message.model?.providerID
+        modelID = message.model?.modelID
+        modelCatalogID = message.model?.catalogID
+        modelVariant = message.model?.variant
+        agent = message.agent
+        durationMilliseconds = message.durationMilliseconds
+        createdMilliseconds = message.createdMilliseconds
+        completedMilliseconds = message.completedMilliseconds
+        sourceTurnID = message.sourceTurnID
+        turnNumber = message.turnNumber
+        ordinal = message.ordinal
+        kindHint = message.kindHint
+        badges = message.badges
+        skillBadge = message.skillBadge
+        progressTitle = message.progressTitle
+        severity = message.severity
+        previewText = message.previewText
+        summaryMarkdown = message.summaryMarkdown
+        tokenUsageText = message.tokenUsageText
+        canUndo = message.canUndo
     }
 
     init(from decoder: any Decoder) throws {
@@ -167,11 +304,47 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
         text = try container.decode(String.self, forKey: .text)
         reasoning = try container.decode(String.self, forKey: .reasoning)
         tools = try container.decode([RemoteCachedTool].self, forKey: .tools)
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "sent"
+        statusMessage = try container.decodeIfPresent(String.self, forKey: .statusMessage)
+        images = try container.decodeIfPresent([RemoteImage].self, forKey: .images) ?? []
         files = try container.decodeIfPresent([RemoteFileReference].self, forKey: .files) ?? []
+        promptIDs = try container.decodeIfPresent([String].self, forKey: .promptIDs) ?? []
+        modelProviderID = try container.decodeIfPresent(String.self, forKey: .modelProviderID)
+        modelID = try container.decodeIfPresent(String.self, forKey: .modelID)
+        modelCatalogID = try container.decodeIfPresent(String.self, forKey: .modelCatalogID)
+        modelVariant = try container.decodeIfPresent(String.self, forKey: .modelVariant)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
+        durationMilliseconds = try container.decodeIfPresent(Int64.self, forKey: .durationMilliseconds)
+        createdMilliseconds = try container.decodeIfPresent(Double.self, forKey: .createdMilliseconds)
+        completedMilliseconds = try container.decodeIfPresent(Double.self, forKey: .completedMilliseconds)
+        sourceTurnID = try container.decodeIfPresent(String.self, forKey: .sourceTurnID)
+        turnNumber = try container.decodeIfPresent(Int.self, forKey: .turnNumber)
+        ordinal = try container.decodeIfPresent(Int.self, forKey: .ordinal)
+        kindHint = try container.decodeIfPresent(String.self, forKey: .kindHint)
+        badges = try container.decodeIfPresent([String].self, forKey: .badges) ?? []
+        skillBadge = try container.decodeIfPresent(String.self, forKey: .skillBadge)
+        progressTitle = try container.decodeIfPresent(String.self, forKey: .progressTitle)
+        severity = try container.decodeIfPresent(String.self, forKey: .severity)
+        previewText = try container.decodeIfPresent(String.self, forKey: .previewText)
+        summaryMarkdown = try container.decodeIfPresent(String.self, forKey: .summaryMarkdown)
+        tokenUsageText = try container.decodeIfPresent(String.self, forKey: .tokenUsageText)
+        canUndo = try container.decodeIfPresent(Bool.self, forKey: .canUndo) ?? false
     }
 
     var message: RemoteMessage {
-        RemoteMessage(
+        let decodedStatus: RemoteMessageStatus
+        switch status {
+        case "sending": decodedStatus = .sending
+        case "failed": decodedStatus = .failed(statusMessage ?? "")
+        default: decodedStatus = .sent
+        }
+        let decodedModel: RemoteMessageModel? = modelID.map {
+            RemoteMessageModel(
+                providerID: modelProviderID, modelID: $0,
+                catalogID: modelCatalogID, variant: modelVariant
+            )
+        }
+        return RemoteMessage(
             id: id,
             role: RemoteRole(rawValue: role) ?? .assistant,
             text: text,
@@ -184,10 +357,46 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                     subagentSessionID: $0.subagentSessionID,
                     subagentAgent: $0.subagentAgent,
                     subagentDescription: $0.subagentDescription,
-                    changedFiles: $0.changedFiles
+                    subagentSessionIDs: $0.subagentSessionIDs,
+                    subagentItemSummaries: $0.subagentItemSummaries,
+                    changedFiles: $0.changedFiles,
+                    errorText: $0.errorText,
+                    stage: $0.stage,
+                    media: $0.media,
+                    note: $0.note,
+                    mcpOAuthURL: $0.mcpOAuthURL,
+                    displayKind: $0.displayKind,
+                    writeContent: $0.writeContent,
+                    skillName: $0.skillName,
+                    skillArgs: $0.skillArgs,
+                    todoItems: $0.todoItems,
+                    planMarkdown: $0.planMarkdown,
+                    planReviewState: $0.planReviewState,
+                    progressTitle: $0.progressTitle,
+                    fieldsJSON: $0.fieldsJSON
                 )
             },
-            files: files
+            status: decodedStatus,
+            images: images,
+            files: files,
+            model: decodedModel,
+            agent: agent,
+            durationMilliseconds: durationMilliseconds,
+            createdMilliseconds: createdMilliseconds,
+            completedMilliseconds: completedMilliseconds,
+            promptIDs: promptIDs,
+            sourceTurnID: sourceTurnID,
+            turnNumber: turnNumber,
+            ordinal: ordinal,
+            kindHint: kindHint,
+            badges: badges,
+            skillBadge: skillBadge,
+            progressTitle: progressTitle,
+            severity: severity,
+            previewText: previewText,
+            summaryMarkdown: summaryMarkdown,
+            tokenUsageText: tokenUsageText,
+            canUndo: canUndo
         )
     }
 }

@@ -2448,21 +2448,27 @@ final class RemoteMonitorStore {
             }
         case let .sessionUpserted(session):
             if session.parentID != nil {
-                subagentSessions[session.id] = session
-                parentIDs[session.id] = session.parentID
+                let merged = subagentSessions[session.id].map {
+                    Self.mergedSession(existing: $0, incoming: session)
+                } ?? session
+                subagentSessions[session.id] = merged
+                parentIDs[session.id] = merged.parentID
                 return
             }
+            let effective: RemoteSession
             if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-                sessions[index] = session
+                effective = Self.mergedSession(existing: sessions[index], incoming: session)
+                sessions[index] = effective
             } else {
+                effective = session
                 sessions.append(session)
             }
-            parentIDs[session.id] = session.parentID
+            parentIDs[session.id] = effective.parentID
             sessions.sort(by: Self.sessionOrder(pinned: pinnedSessionIDs))
-            if session.activity == "turn" {
+            if effective.activity == "turn" {
                 activeSessionIDs.insert(session.id)
                 backgroundSessionIDs.remove(session.id)
-            } else if session.activity == "background" {
+            } else if effective.activity == "background" {
                 activeSessionIDs.remove(session.id)
                 backgroundSessionIDs.insert(session.id)
             } else {
@@ -3148,6 +3154,20 @@ final class RemoteMonitorStore {
             if ap != bp { return ap }
             return a.updatedAt > b.updatedAt
         }
+    }
+
+    /// 全局 session 帧通常不带 agent 当前模型等字段：incoming 为 nil 时保留 existing 的本地状态。
+    private static func mergedSession(
+        existing: RemoteSession, incoming: RemoteSession
+    ) -> RemoteSession {
+        var merged = incoming
+        if merged.model == nil { merged.model = existing.model }
+        if merged.modelVariant == nil { merged.modelVariant = existing.modelVariant }
+        if merged.agent == nil { merged.agent = existing.agent }
+        if merged.cost == nil { merged.cost = existing.cost }
+        if merged.viewedMilliseconds == nil { merged.viewedMilliseconds = existing.viewedMilliseconds }
+        if merged.parentID == nil { merged.parentID = existing.parentID }
+        return merged
     }
 
     private func applySessions(_ loaded: [RemoteSession]) {

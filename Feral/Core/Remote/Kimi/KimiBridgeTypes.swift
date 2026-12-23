@@ -50,6 +50,14 @@ extension KimiKit.KimiDirectLink {
 
 /// 把 KimiKit 错误统一映射为 Feral `RemoteError`。
 nonisolated enum KimiBridgeError {
+    /// 取消一律归一为 `CancellationError`；throwing 调用方在映射前先检查它。
+    static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        if let authError = error as? KimiKit.KimiAuthError, authError == .cancelled { return true }
+        return false
+    }
+
     static func map(
         _ error: any Error,
         isDirect: Bool = false,
@@ -62,8 +70,6 @@ nonisolated enum KimiBridgeError {
         if let error = error as? URLError {
             return RemoteError(
                 error.localizedDescription,
-                statusCode: error.code == .timedOut ? nil : nil,
-                code: nil,
                 urlErrorCode: urlErrorCode ?? error.code.rawValue
             )
         }

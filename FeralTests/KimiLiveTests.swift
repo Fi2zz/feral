@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 import Testing
 
 @testable import Feral
@@ -118,7 +119,7 @@ struct KimiLiveTests {
     func stopThenEventsRestartsCleanly() async throws {
         let harness = BridgeLiveHarness()
         #expect(await harness.start(focus: "s1"))
-        await harness.client.stopLive()
+        await harness.client.live.stop()
 
         let finishedNormally = await harness.waitFor { harness.recorder.finished }
         #expect(finishedNormally)
@@ -138,6 +139,142 @@ struct KimiLiveTests {
         }
         #expect(restarted)
         await harness.client.stopLive()
+    }
+
+    @Test("上游流正常结束（外部 liveClient.stop）会结束外层流并可重启")
+    func upstreamNormalEndFinishesConsumersAndRestarts() async throws {
+        let transport = FakeKimiTransport()
+        let server = testKimiServer()
+        let auth = KimiAuthStore(
+            http: TestKimiAuthHTTP(),
+            credentials: TestKimiCredentialStore(testKimiCredential()),
+            deviceID: "test-device"
+        )
+        let configuration = KimiLiveConfiguration(
+            responseTimeout: 0.5, reconnectBaseDelay: 0.05, reconnectJitterMax: 0
+        )
+        let client = KimiBridgeClient(
+            server: server, auth: auth, session: MockRemoteServer.session(),
+            transport: transport, liveConfiguration: configuration
+        )
+        let liveClient = KimiLiveClient(
+            endpoint: KimiBridgeClient.makeEndpoint(for: server),
+            transport: transport,
+            tokenProvider: { _ in "access-1" },
+            configuration: configuration
+        )
+        let bridge = KimiBridgeLive(liveClient: liveClient, rest: client.rest)
+        let recorder = RemoteEventRecorder()
+        let consumer = consumeRemoteEvents(bridge.events(), into: recorder)
+        defer {
+            consumer.cancel()
+            _Concurrency.Task { await bridge.stop() }
+        }
+
+        await bridge.setFocus("s1")
+        for _ in 0..<100 where transport.openCount < 1 {
+            try await _Concurrency.Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await eventuallySync { recorder.events.contains(.connected) })
+
+        await liveClient.stop()
+        let finishedNormally = await eventuallySync { recorder.finished }
+        #expect(finishedNormally, "上游流正常结束后外层消费者必须结束")
+        #expect(recorder.error == nil)
+
+        let openBefore = transport.openCount
+        let recorder2 = RemoteEventRecorder()
+        let consumer2 = consumeRemoteEvents(bridge.events(), into: recorder2)
+        defer { consumer2.cancel() }
+        await bridge.setFocus("s1")
+        let restarted = await eventuallySync {
+            transport.openCount > openBefore
+                && recorder2.events.contains(.connected) && !recorder2.finished
+        }
+        #expect(restarted, "上游流正常结束后 bridge 应可重新启动")
+    }
+
+    @Test("焦点切换与 stop 清空 mainModel：新会话 context 先到不带旧模型")
+    func focusSwitchAndStopClearMainModel() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+        harness.recorder.clearEvents()
+
+        harness.push(#"{"type":"agent","session_id":"s1","model":"kimi-code/k3-old"}"#)
+        #expect(await harness.waitFor {
+            harness.recorder.events.contains(.agentState(
+                sessionID: "s1", model: "kimi-code/k3-old", thinking: nil, permissionMode: nil
+            ))
+        })
+        harness.push(#"{"type":"context","session_id":"s1","context_tokens":10,"max_context_tokens":100}"#)
+        #expect(await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .contextUsage(usage) = event else { return false }
+                return usage.tokens == 10 && usage.modelID == "kimi-code/k3-old"
+            }
+        })
+
+        harness.recorder.clearEvents()
+        await harness.client.focusSession("s2")
+        try await _Concurrency.Task.sleep(for: .milliseconds(40))
+        harness.push(#"{"type":"context","session_id":"s2","context_tokens":12,"max_context_tokens":200}"#)
+        let newSessionNoOldModel = await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .contextUsage(usage) = event else { return false }
+                return usage.tokens == 12 && usage.modelID == nil && usage.maxTokens == 200
+            }
+        }
+        #expect(newSessionNoOldModel, "焦点切换后旧会话 mainModel 不得泄漏到新会话 context")
+
+        await harness.client.focusSession("s1")
+        try await _Concurrency.Task.sleep(for: .milliseconds(40))
+        harness.recorder.clearEvents()
+        harness.push(#"{"type":"agent","session_id":"s1","model":"kimi-code/k3-stop"}"#)
+        #expect(await harness.waitFor {
+            harness.recorder.events.contains(.agentState(
+                sessionID: "s1", model: "kimi-code/k3-stop", thinking: nil, permissionMode: nil
+            ))
+        })
+
+        await harness.client.stopLive()
+        #expect(await harness.waitFor { harness.recorder.finished })
+        harness.recorder.clearEvents()
+        let openBefore = harness.transport.openCount
+        let recorder2 = RemoteEventRecorder()
+        let consumer2 = consumeRemoteEvents(harness.client.events(server: harness.server), into: recorder2)
+        defer { consumer2.cancel() }
+        await harness.client.focusSession("s1")
+        #expect(await harness.waitFor { harness.transport.openCount > openBefore })
+        harness.push(#"{"type":"context","session_id":"s1","context_tokens":15,"max_context_tokens":300}"#)
+        let afterStopNoOldModel = await harness.waitFor {
+            recorder2.events.contains { event in
+                guard case let .contextUsage(usage) = event else { return false }
+                return usage.tokens == 15 && usage.modelID == nil && usage.maxTokens == 300
+            }
+        }
+        #expect(afterStopNoOldModel, "stop 后重启不得携带旧 mainModel")
+    }
+
+    @Test("stopShell 等待响应期间被取消时抛 CancellationError")
+    func stopShellCancellationNormalized() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+        harness.push(#"{"type":"task.list","session_id":"s1","tasks":[{"task_id":"sh1","kind":"shell","status":"running","command":"sleep 10"}]}"#)
+        try await _Concurrency.Task.sleep(for: .milliseconds(60))
+
+        let stopping = _Concurrency.Task {
+            try await harness.client.stopShell(server: harness.server, directory: "/repo", shellID: "sh1")
+        }
+        _ = await waitForSent(harness.transport, needle: #""type":"task.stop""#)
+        stopping.cancel()
+        do {
+            try await stopping.value
+            Issue.record("取消不应成功")
+        } catch {
+            #expect(error is CancellationError)
+        }
     }
 
     @Test("stopShell 等 response code 0 才成功，非 0 code 抛错")
@@ -216,6 +353,29 @@ struct KimiLiveTests {
         }
     }
 
+    @Test("upstreamEnded 重建错误保留 detailsJSON/errorDataJSON 与 401")
+    func upstreamErrorPreservesDetailsAnd401() {
+        let detailed = KimiError(
+            code: 40911, message: "不可撤销", httpStatus: 409, semanticStatus: 409,
+            detailsJSON: #"{"trace":"t-1"}"#,
+            dataJSON: #"{"reason":"empty"}"#,
+            kind: .undoUnavailable
+        )
+        let mapped = KimiBridgeLive.upstreamError(detailed)
+        #expect(mapped.statusCode == 409)
+        #expect(mapped.code == 40911)
+        #expect(mapped.detailsJSON == #"{"trace":"t-1"}"#)
+        #expect(mapped.errorDataJSON == #"{"reason":"empty"}"#)
+
+        let auth = KimiError(
+            code: 40101, message: "expired", httpStatus: 401,
+            detailsJSON: #"{"trace":"t-2"}"#, kind: .authExpired
+        )
+        let mappedAuth = KimiBridgeLive.upstreamError(auth)
+        #expect(mappedAuth.statusCode == 401)
+        #expect(mappedAuth.detailsJSON == #"{"trace":"t-2"}"#)
+    }
+
     @Test("拒绝非官方 relay 的 websocket 地址，绝不发起 WS open")
     func rejectsForeignWebSocketHost() async throws {
         let evil = RemoteServer(
@@ -224,7 +384,7 @@ struct KimiLiveTests {
         )
         let harness = BridgeLiveHarness(server: evil)
         defer { _Concurrency.Task { await harness.stop() } }
-        try? await harness.client.focusSession("s1")
+        await harness.client.focusSession("s1")
         try await _Concurrency.Task.sleep(for: .milliseconds(150))
         #expect(harness.transport.openCount == 0)
     }
