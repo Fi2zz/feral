@@ -17,9 +17,24 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     private var closeCountStorage = 0
     private var openErrorQueue: [any Error] = []
 
-    var openError: (any Error)?
-    var sendError: (any Error)?
-    var onOpen: (@Sendable (URL, [String: String]) async throws -> Void)?
+    private var openErrorStorage: (any Error)?
+    private var sendErrorStorage: (any Error)?
+    private var onOpenStorage: (@Sendable (URL, [String: String]) async throws -> Void)?
+
+    var openError: (any Error)? {
+        get { lock.withLock { openErrorStorage } }
+        set { lock.withLock { openErrorStorage = newValue } }
+    }
+
+    var sendError: (any Error)? {
+        get { lock.withLock { sendErrorStorage } }
+        set { lock.withLock { sendErrorStorage = newValue } }
+    }
+
+    var onOpen: (@Sendable (URL, [String: String]) async throws -> Void)? {
+        get { lock.withLock { onOpenStorage } }
+        set { lock.withLock { onOpenStorage = newValue } }
+    }
 
     /// 每次 open 依次消费并抛出的错误队列（空位表示该次成功可用 nil 或只放错误元素）。
     var openErrors: [any Error] {
@@ -78,7 +93,7 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
         }
 
         let (queuedError, persistentError, hook) = lock.withLock {
-            (openErrorQueue.isEmpty ? nil : openErrorQueue.removeFirst(), openError, onOpen)
+            (openErrorQueue.isEmpty ? nil : openErrorQueue.removeFirst(), openErrorStorage, onOpenStorage)
         }
         if let queuedError { throw queuedError }
         if let persistentError { throw persistentError }
@@ -97,7 +112,7 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     }
 
     func send(_ text: String) async throws {
-        let error = lock.withLock { sendError }
+        let error = lock.withLock { sendErrorStorage }
         if let error { throw error }
         lock.withLock { sentStorage.append(text) }
     }
@@ -153,8 +168,8 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
             sentStorage = []
             closeCountStorage = 0
             openErrorQueue = []
-            openError = nil
-            sendError = nil
+            openErrorStorage = nil
+            sendErrorStorage = nil
             return old
         }
         old?.finish()

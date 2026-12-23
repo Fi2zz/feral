@@ -212,8 +212,15 @@ public struct KimiTurn: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let turnId = c.decodeLenientString(forKey: .turnId) ?? ""
+        var items = c.decodeLossyArray(KimiItem.self, forKey: .items)
+        if !turnId.isEmpty {
+            for index in items.indices where items[index].turnId == nil {
+                items[index].turnId = turnId
+            }
+        }
         self.init(
-            turnId: c.decodeLenientString(forKey: .turnId) ?? "",
+            turnId: turnId,
             ordinal: c.decodeLenientInt(forKey: .ordinal) ?? 0,
             turnNumber: c.decodeLenientInt(forKey: .turnNumber),
             kind: c.decodeStrictString(forKey: .kind) ?? "agent",
@@ -229,7 +236,7 @@ public struct KimiTurn: Codable, Equatable, Sendable {
             endedAt: c.decodeLenientDate(forKey: .endedAt),
             durationMs: c.decodeLenientDouble(forKey: .durationMs),
             steps: c.decodeLossyArray(KimiStepSummary.self, forKey: .steps),
-            items: c.decodeLossyArray(KimiItem.self, forKey: .items)
+            items: items
         )
     }
 }
