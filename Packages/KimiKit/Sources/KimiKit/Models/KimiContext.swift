@@ -178,6 +178,7 @@ public struct KimiContextItemDetail: Codable, Equatable, Sendable {
     public var tokens: Int?
     public var hasMedia: Bool?
     public var raw: JSONValue?
+    public var sequence: Int?
 
     public init(
         parts: [KimiContextPart] = [],
@@ -187,7 +188,8 @@ public struct KimiContextItemDetail: Codable, Equatable, Sendable {
         name: String? = nil,
         tokens: Int? = nil,
         hasMedia: Bool? = nil,
-        raw: JSONValue? = nil
+        raw: JSONValue? = nil,
+        sequence: Int? = nil
     ) {
         self.parts = parts
         self.id = id
@@ -197,6 +199,7 @@ public struct KimiContextItemDetail: Codable, Equatable, Sendable {
         self.tokens = tokens
         self.hasMedia = hasMedia
         self.raw = raw
+        self.sequence = sequence
     }
 
     public init(from decoder: any Decoder) throws {
@@ -209,13 +212,14 @@ public struct KimiContextItemDetail: Codable, Equatable, Sendable {
             name: c.decodeStrictString(forKey: .name),
             tokens: c.decodeLenientInt(forKey: .tokens),
             hasMedia: c.decodeLenientBool(forKey: .hasMedia),
-            raw: c.decodeLenientJSON(forKey: .raw)
+            raw: c.decodeLenientJSON(forKey: .raw),
+            sequence: c.decodeLenientInt(forKey: .sequence)
         )
     }
 
     private enum CodingKeys: String, CodingKey {
         case parts, id, role, segment, name, tokens
         case hasMedia = "has_media"
-        case raw
+        case raw, sequence
     }
 }

@@ -73,8 +73,8 @@ public struct KimiModel: Codable, Equatable, Sendable {
             model: c.decodeStrictString(forKey: .model) ?? "",
             displayName: c.decodeStrictString(forKey: .displayName),
             maxContextSize: c.decodeLenientInt(forKey: .maxContextSize),
-            capabilities: try? c.decode([String].self, forKey: .capabilities),
-            supportEfforts: try? c.decode([String].self, forKey: .supportEfforts),
+            capabilities: c.decodeLenientStringArray(forKey: .capabilities),
+            supportEfforts: c.decodeLenientStringArray(forKey: .supportEfforts),
             defaultEffort: c.decodeStrictString(forKey: .defaultEffort)
         )
     }

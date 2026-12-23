@@ -231,9 +231,11 @@ struct CapabilitiesErrorRegionTests {
         #expect(kind(12345) == .other)
         #expect(kind(nil, http: 500) == .other)
 
-        for code in 40913...40920 {
+        for code in 40913...40918 {
             #expect(kind(code) == .goalConflict)
         }
+        #expect(kind(40920) == .goalConflict)
+        #expect(kind(40919) != .goalConflict)
 
         #expect(KimiError.fromEnvelope(httpStatus: 401, code: nil, msg: nil, details: nil, data: nil, endpoint: nil).kind == .authExpired)
         #expect(KimiError.fromEnvelope(httpStatus: 401, code: 40112, msg: nil, details: nil, data: nil, endpoint: nil).kind == .modelAuthError)

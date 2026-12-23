@@ -50,7 +50,7 @@ public struct KimiMeta: Codable, Equatable, Sendable {
             serverVersion: c.decodeStrictString(forKey: .serverVersion),
             kimiAgentProtocolVersion: c.decodeStrictString(forKey: .kimiAgentProtocolVersion),
             capabilities: try? c.decode(KimiCapabilities.self, forKey: .capabilities),
-            experimentalFlags: try? c.decode([String: Bool].self, forKey: .experimentalFlags),
+            experimentalFlags: c.decodeLenientBoolDictionary(forKey: .experimentalFlags),
             homeDir: c.decodeStrictString(forKey: .homeDir)
         )
     }

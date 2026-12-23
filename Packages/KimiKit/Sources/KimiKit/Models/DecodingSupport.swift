@@ -91,4 +91,17 @@ extension KeyedDecodingContainer {
     func decodeLossyArray<T: Decodable>(_ type: T.Type, forKey key: Key) -> [T] {
         decodeLenientArray(type, forKey: key) ?? []
     }
+
+    /// `[String: Bool]` 逐元素容错：key 缺失/null/非对象返回 nil；单个非 Bool 值跳过该键而不丢整组。
+    func decodeLenientBoolDictionary(forKey key: Key) -> [String: Bool]? {
+        guard let value = try? decode(JSONValue.self, forKey: key), let object = value.objectValue else {
+            return nil
+        }
+        return object.compactMapValues { $0.boolValue }
+    }
+
+    /// `[String]` 逐元素容错：key 缺失/null/非数组返回 nil；单个非 String 元素跳过而不丢整组。
+    func decodeLenientStringArray(forKey key: Key) -> [String]? {
+        decodeLenientArray(String.self, forKey: key)
+    }
 }

@@ -224,7 +224,7 @@ public struct KimiTurn: Codable, Equatable, Sendable {
             error: try? c.decode(KimiErrorInfo.self, forKey: .error),
             retry: try? c.decode(KimiRetryState.self, forKey: .retry),
             usage: try? c.decode(KimiTokenUsage.self, forKey: .usage),
-            promptIds: try? c.decode([String].self, forKey: .promptIds),
+            promptIds: c.decodeLenientStringArray(forKey: .promptIds),
             startedAt: c.decodeLenientDate(forKey: .startedAt),
             endedAt: c.decodeLenientDate(forKey: .endedAt),
             durationMs: c.decodeLenientDouble(forKey: .durationMs),

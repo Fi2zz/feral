@@ -68,8 +68,20 @@ public struct KimiTask: Codable, Equatable, Sendable {
         self.ownerAgentId = ownerAgentId
     }
 
+    /// 归属 agent ID（缺省 `"main"`）。
+    /// 注意：`task.list` 列表项与 `response.task` 的内层 task JSON 通常不带 `agent_id`，
+    /// 必须先用外层帧的 `agent_id` 调 `assigningOwner(_:sessionID:)` 回填后再读取才准确。
     public var effectiveAgentID: String {
         ownerAgentId ?? "main"
+    }
+
+    /// 用外层帧的 `agent_id` / `session_id` 回填 task 归属：
+    /// 传入非 nil 值覆盖对应字段，传 nil 保留自身已有值；返回自身拷贝，不修改原值。
+    public func assigningOwner(_ agentID: String?, sessionID: String? = nil) -> KimiTask {
+        var copy = self
+        if let agentID { copy.ownerAgentId = agentID }
+        if let sessionID { copy.sessionId = sessionID }
+        return copy
     }
 
     private enum CodingKeys: String, CodingKey {

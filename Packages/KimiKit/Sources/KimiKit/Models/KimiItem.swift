@@ -55,6 +55,8 @@ public struct KimiItem: Codable, Equatable, Sendable {
     public var sourceRaw: JSONValue?
     public var notificationOutput: KimiNotificationOutput?
     public var answer: KimiNotificationAnswer?
+    /// wire 顶层 `agent_id`（如 notification item 的来源 agent），区别于 `agentRefs`。
+    public var agentId: String?
 
     public init(
         type: String = "",
@@ -103,7 +105,8 @@ public struct KimiItem: Codable, Equatable, Sendable {
         notificationType: String? = nil,
         sourceRaw: JSONValue? = nil,
         notificationOutput: KimiNotificationOutput? = nil,
-        answer: KimiNotificationAnswer? = nil
+        answer: KimiNotificationAnswer? = nil,
+        agentId: String? = nil
     ) {
         self.type = type
         self.itemId = itemId
@@ -152,6 +155,7 @@ public struct KimiItem: Codable, Equatable, Sendable {
         self.sourceRaw = sourceRaw
         self.notificationOutput = notificationOutput
         self.answer = answer
+        self.agentId = agentId
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -181,6 +185,7 @@ public struct KimiItem: Codable, Equatable, Sendable {
         case title, body, severity
         case notificationType = "notification_type"
         case source, answer
+        case agentId = "agent_id"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -212,7 +217,7 @@ public struct KimiItem: Codable, Equatable, Sendable {
             origin: try? c.decode(KimiOrigin.self, forKey: .origin),
             placement: c.decodeStrictString(forKey: .placement),
             skills: c.decodeLenientArray(KimiSkillRef.self, forKey: .skills),
-            promptIds: try? c.decode([String].self, forKey: .promptIds),
+            promptIds: c.decodeLenientStringArray(forKey: .promptIds),
             attachments: c.decodeLenientArray(KimiAttachment.self, forKey: .attachments),
             media: c.decodeLenientArray(KimiMedia.self, forKey: .media),
             note: c.decodeStrictString(forKey: .note),
@@ -235,7 +240,8 @@ public struct KimiItem: Codable, Equatable, Sendable {
             notificationType: c.decodeStrictString(forKey: .notificationType),
             sourceRaw: c.decodeLenientJSON(forKey: .source),
             notificationOutput: nil,
-            answer: try? c.decode(KimiNotificationAnswer.self, forKey: .answer)
+            answer: try? c.decode(KimiNotificationAnswer.self, forKey: .answer),
+            agentId: c.decodeLenientString(forKey: .agentId)
         )
 
         if self.errorText == nil {
@@ -301,6 +307,7 @@ public struct KimiItem: Codable, Equatable, Sendable {
         try c.encodeIfPresent(notificationType, forKey: .notificationType)
         try c.encodeIfPresent(sourceRaw, forKey: .source)
         try c.encodeIfPresent(answer, forKey: .answer)
+        try c.encodeIfPresent(agentId, forKey: .agentId)
     }
 
     /// `errorText` 或 `errorInfo.message` 的合并便利属性。

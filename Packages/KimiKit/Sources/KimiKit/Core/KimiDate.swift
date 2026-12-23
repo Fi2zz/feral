@@ -1,32 +1,31 @@
 import Foundation
 
 /// KAP ISO8601 时间解析与格式化（兼容无毫秒、毫秒/微秒小数秒及 `Z`/`+08:00`/`+0800`/`+08` 时区偏移）。
+/// 每次调用使用局部 formatter 实例，不持有任何共享可变静态状态，保证并发安全。
 public enum KimiDate {
-    private static let fractional: ISO8601DateFormatter = {
+    private static func makeISO8601Formatter(fractionalSeconds: Bool) -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.formatOptions = fractionalSeconds
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
         return formatter
-    }()
+    }
 
-    private static let plain: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
-    private static let outputFormatter: DateFormatter = {
+    private static func makeOutputFormatter() -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
         return formatter
-    }()
+    }
 
     public static func parse(_ raw: String?) -> Date? {
         guard let raw else { return nil }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
 
+        let fractional = makeISO8601Formatter(fractionalSeconds: true)
+        let plain = makeISO8601Formatter(fractionalSeconds: false)
         if let date = fractional.date(from: value) ?? plain.date(from: value) {
             return date
         }
@@ -39,7 +38,7 @@ public enum KimiDate {
 
     /// 输出带 3 位毫秒的 UTC ISO8601 字符串（如 `2026-12-23T08:00:00.123Z`）。
     public static func format(_ date: Date) -> String {
-        outputFormatter.string(from: date)
+        makeOutputFormatter().string(from: date)
     }
 
     public static func string(_ date: Date) -> String {
@@ -95,6 +94,6 @@ public enum KimiDate {
             zone = "\(sign)\(hours):\(minutes)"
         }
 
-        return fractional.date(from: "\(dateDigits).\(millis)\(zone)")
+        return makeISO8601Formatter(fractionalSeconds: true).date(from: "\(dateDigits).\(millis)\(zone)")
     }
 }

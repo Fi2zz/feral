@@ -21,6 +21,12 @@ public enum KimiSubagentKey {
         return (sessionID, agentID)
     }
 
+    /// 始终解析出 `(sessionID, agentID)`：`parse` 命中返回解析结果，否则回退 `(value, "main")`。
+    public static func resolveScope(_ value: String) -> (sessionID: String, agentID: String) {
+        if let parsed = parse(value) { return parsed }
+        return (value, "main")
+    }
+
     public static func scopeKey(sessionID: String, agentID: String?) -> String {
         guard let agentID, agentID != "main", !agentID.isEmpty else { return sessionID }
         return make(sessionID: sessionID, agentID: agentID)
