@@ -3,6 +3,13 @@ import Foundation
 import Testing
 @testable import KimiKit
 
+final class UploadTempDirLock: @unchecked Sendable {
+    static let shared = UploadTempDirLock()
+    private let lock = NSLock()
+    func acquire() { lock.lock() }
+    func release() { lock.unlock() }
+}
+
 private final class ProgressRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var _entries: [(Int64, Int64)] = []
@@ -412,6 +419,8 @@ struct KimiRESTClientFilesTests {
 
     @Test("uploadPromptAttachment 临时 multipart 文件流上传、progress、完成与失败均删临时文件")
     func uploadAttachmentStreaming() async throws {
+        UploadTempDirLock.shared.acquire()
+        defer { UploadTempDirLock.shared.release() }
         let fileBytes = Data((0..<(128 * 1024)).map { UInt8($0 % 256) })
         let sourceURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("k4-upload-src-\(UUID().uuidString).txt")

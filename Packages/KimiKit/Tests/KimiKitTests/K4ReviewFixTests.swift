@@ -566,6 +566,8 @@ struct K4ReviewFixTests {
 
     @Test("M5 uploadPromptAttachment 源文件读取失败时关闭 FileHandle 且清理临时 multipart 文件")
     func uploadAttachmentClosesHandlesOnReadFailure() async throws {
+        UploadTempDirLock.shared.acquire()
+        defer { UploadTempDirLock.shared.release() }
         let tempDir = FileManager.default.temporaryDirectory
         func uploadTempNames() -> Set<String> {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
