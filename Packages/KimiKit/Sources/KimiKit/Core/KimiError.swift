@@ -27,6 +27,7 @@ public struct KimiError: Error, Equatable, Sendable, CustomStringConvertible, Lo
         case relayOffline
         case titleUnavailable
         case goalConflict
+        case invalidResponse
         case other
     }
 
@@ -316,6 +317,7 @@ public struct KimiError: Error, Equatable, Sendable, CustomStringConvertible, Lo
         case .promptBodyTooLarge: return "消息内容（含图片 base64）过大。"
         case .undoUnavailable: return "当前对话内容暂不支持撤销。"
         case .titleUnavailable: return "暂时无法生成会话标题。"
+        case .invalidResponse: return "Kimi 响应格式无法识别。"
         default: return "Kimi 请求失败（HTTP \(httpStatus)）。"
         }
     }

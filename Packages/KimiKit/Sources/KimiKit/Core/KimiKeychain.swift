@@ -70,12 +70,15 @@ public struct KimiCredential: Codable, Equatable, Sendable {
     public var accessToken: String
     public var expiresAt: Date
     public var tokenType: String? = nil
+    /// 凭证所属区域 rawValue（`mainland` / `global`）；旧钥匙串数据解码为 nil，nil 时编码省略该键以保持旧 JSON 格式兼容。
+    public var region: String? = nil
 
-    public init(refreshToken: String, accessToken: String, expiresAt: Date, tokenType: String? = nil) {
+    public init(refreshToken: String, accessToken: String, expiresAt: Date, tokenType: String? = nil, region: String? = nil) {
         self.refreshToken = refreshToken
         self.accessToken = accessToken
         self.expiresAt = expiresAt
         self.tokenType = tokenType
+        self.region = region
     }
 }
 
