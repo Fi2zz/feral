@@ -246,4 +246,9 @@ final class SubAgentLiveStore {
         state.apply(event)
         states[event.id] = state
     }
+
+    /// 按子代理稳定 id 取落库快照（states 以 agent id 为键，与数组下标无关）。
+    func snapshotForAgent(id: Int) -> [SubAgentLiveStep]? {
+        states[id]?.snapshot()
+    }
 }

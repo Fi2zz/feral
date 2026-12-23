@@ -19,6 +19,8 @@ struct ChatComposerHost: View {
     /// 按住说话前停播；列表根页没有播报状态，保持默认空实现。
     var onWillStartRecording: () -> Void = {}
     var sessionKey: VoiceSessionKey? = nil
+    /// 外部草稿注入（如追问建议 chip 点击）：token 变化时若草稿为空则填入，非空则换行追加（绝不覆盖已有输入）。
+    var draftInjection: (text: String, token: Int)? = nil
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -38,31 +40,55 @@ struct ChatComposerHost: View {
     }
 
     var body: some View {
-        ChatComposer(
-            text: $draft,
-            isSending: store?.isSending ?? false,
-            isSearching: store?.isSearching ?? false,
-            keyboardVisible: keyboardVisible,
-            attachments: attachments,
-            imagesAllowed: imagesAllowed,
-            allowsAttachments: allowsAttachments,
-            placeholder: placeholder,
-            voice: voice,
-            onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
-            onEditAttachment: { editingAttachmentID = $0 },
-            onPickPhotos: { isPickingPhotos = true },
-            onPickFiles: { isPickingFiles = true },
-            onSend: { send() },
-            onStop: { store?.stop() },
-            onPasteImages: { attachments.appendPastedImages($0, onError: onError) },
-            onWillStartRecording: onWillStartRecording
-        )
+        VStack(spacing: 4) {
+            if canSendSkillImmediately {
+                HStack {
+                    Spacer()
+                    Button {
+                        send()
+                    } label: {
+                        Label("发送技能", systemImage: "arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("发送")
+                    .accessibilityIdentifier("composer.send")
+                }
+                .padding(.horizontal, 16)
+            }
+
+            ChatComposer(
+                text: $draft,
+                isSending: store?.isSending ?? false,
+                isSearching: store?.isSearching ?? false,
+                keyboardVisible: keyboardVisible,
+                attachments: attachments,
+                imagesAllowed: imagesAllowed,
+                allowsAttachments: allowsAttachments,
+                placeholder: placeholder,
+                voice: voice,
+                onRemoveAttachment: { id in attachments.removeAll { $0.id == id } },
+                onEditAttachment: { editingAttachmentID = $0 },
+                onPickPhotos: { isPickingPhotos = true },
+                onPickFiles: { isPickingFiles = true },
+                onSend: { send() },
+                onStop: { store?.stop() },
+                onPasteImages: { attachments.appendPastedImages($0, onError: onError) },
+                onWillStartRecording: onWillStartRecording
+            )
+        }
         .voiceModeOverlay(voice, title: modelTitle)
         .animation(.easeOut(duration: 0.15), value: voice.phase != .idle)
         .onAppear(perform: configureVoice)
         .onChange(of: resetToken) { _, _ in
             draft = ""
             attachments = []
+        }
+        .onChange(of: draftInjection?.token) { _, _ in
+            guard let draftInjection else { return }
+            draft = Self.mergedDraft(current: draft, injected: draftInjection.text)
         }
         .onChange(of: scenePhase) { _, phase in
             ScreenAwakeController.shared.setForegroundActive(phase == .active)
@@ -122,6 +148,26 @@ struct ChatComposerHost: View {
         allowsAttachments && allowsImages
     }
 
+    /// 选中技能且空草稿、无附件、非发送/搜索中时可一键直接执行技能（ChatComposer 内部 canSend 不含技能态，
+    /// 故在宿主侧补一个发送入口，不修改 ChatComposer.swift）。
+    private var canSendSkillImmediately: Bool {
+        guard store?.activeSkill != nil, store?.isSending == false, store?.isSearching == false else { return false }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+    }
+
+    static func canSendDraft(_ draft: String, hasAttachments: Bool, activeSkill: ChatSkill?) -> Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments || activeSkill != nil
+    }
+
+    /// 外部文本填入草稿规则：空草稿直接填入；非空草稿按 `typeBelow` 换行追加，绝不覆盖已有输入。
+    static func mergedDraft(current: String, injected: String) -> String {
+        guard !injected.isEmpty else { return current }
+        if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return injected
+        }
+        return current + "\n" + injected
+    }
+
     private func configureVoice() {
         ScreenAwakeController.shared.setForegroundActive(scenePhase == .active)
         voice.onRecordingStarted = { boundVoiceKey = currentVoiceKey }
@@ -148,7 +194,7 @@ struct ChatComposerHost: View {
     private func send(text explicitText: String? = nil) {
         let text = explicitText ?? draft
         let pending = attachments
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty else {
+        guard Self.canSendDraft(text, hasAttachments: !pending.isEmpty, activeSkill: store?.activeSkill) else {
             return
         }
         guard imagesAllowed || !pending.contains(where: \.isImage) else {

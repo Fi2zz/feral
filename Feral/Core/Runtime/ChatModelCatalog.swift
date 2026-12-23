@@ -57,10 +57,16 @@ final class ChatModelCatalog {
         self.snapshot = snapshot
         self.now = now
         let stored = cache.load()
-        self.models = stored?.models ?? fallback
+        let initial = stored?.models ?? fallback
+        let backfilled = ContextBudget.backfillingContextLimits(in: initial)
+        self.models = backfilled
         self.fetchedAt = stored?.fetchedAt
         self.etag = stored?.etag
-        snapshot.replace(self.models)
+        snapshot.replace(backfilled)
+        if let stored, backfilled != stored.models {
+            // 老缓存缺 contextLimit：回填后顺手写回磁盘缓存，不依赖重新下载 models.dev。
+            cache.save(.init(models: backfilled, fetchedAt: stored.fetchedAt, etag: stored.etag))
+        }
     }
 
     func refreshIfNeeded() async {
@@ -91,15 +97,19 @@ final class ChatModelCatalog {
             switch try await client.fetch(etag: etag) {
             case .updated(let models, let newEtag):
                 let stamp = now()
-                self.models = models
+                let merged = ContextBudget.backfillingContextLimits(in: models)
+                self.models = merged
                 fetchedAt = stamp
                 etag = newEtag
-                snapshot.replace(models)
-                cache.save(.init(models: models, fetchedAt: stamp, etag: newEtag))
+                snapshot.replace(merged)
+                cache.save(.init(models: merged, fetchedAt: stamp, etag: newEtag))
             case .notModified:
                 let stamp = now()
+                let merged = ContextBudget.backfillingContextLimits(in: models)
+                self.models = merged
                 fetchedAt = stamp
-                cache.save(.init(models: models, fetchedAt: stamp, etag: etag))
+                snapshot.replace(merged)
+                cache.save(.init(models: merged, fetchedAt: stamp, etag: etag))
             }
         } catch {
             // 刷新失败保留旧目录。

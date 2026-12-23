@@ -37,19 +37,20 @@ struct ConversationSection: Identifiable, Equatable {
 /// 空会话（开了还没说话）不会出现在列表里：它没有消息，也就没什么可显示的。
 /// 当前会话由 `KimiConversationStore` 记住，不靠列表推断。
 enum ConversationLog {
-    /// 置顶排最前，其余按最近活动倒序。`limit` 防止列表无限长。
+    /// 置顶排最前，其余按最近活动倒序。`limit` 默认 500 防止列表无限长又不轻易截断历史。
     static func summaries(
         from messages: [KimiChatMessage],
-        limit: Int = 50,
+        limit: Int = 500,
         pinned: Set<UUID> = [],
-        titles: [UUID: String] = [:]
+        titles: [UUID: String] = [:],
+        generatedTitles: [UUID: String] = [:]
     ) -> [ConversationSummary] {
         let grouped = Dictionary(grouping: messages, by: \.conversationID)
         let summaries = grouped.compactMap { id, items -> ConversationSummary? in
             guard let lastActiveAt = items.map(\.createdAt).max() else { return nil }
             return ConversationSummary(
                 id: id,
-                title: titles[id] ?? title(of: items),
+                title: titles[id] ?? generatedTitles[id] ?? fallbackTitle(of: items),
                 messageCount: items.count,
                 lastActiveAt: lastActiveAt,
                 preview: preview(of: items),
@@ -122,8 +123,19 @@ enum ConversationLog {
         return firstLine.count <= 40 ? firstLine : String(firstLine.prefix(40)) + "…"
     }
 
-    /// 第一条用户消息的第一行，截断到 24 个字。
-    private static func title(of messages: [KimiChatMessage]) -> String {
+    /// 统一展示标题：手动 `titles` → `generatedTitles` → 首条用户消息前 24 字兜底。
+    static func displayTitle(
+        for id: UUID,
+        in messages: [KimiChatMessage],
+        titles: [UUID: String] = [:],
+        generatedTitles: [UUID: String] = [:]
+    ) -> String {
+        titles[id] ?? generatedTitles[id]
+            ?? fallbackTitle(of: messages.filter { $0.conversationID == id })
+    }
+
+    /// 兜底标题：第一条用户消息的第一行，截断到 24 个字。
+    static func fallbackTitle(of messages: [KimiChatMessage]) -> String {
         let first = messages
             .filter { $0.role == .user }
             .min { $0.createdAt < $1.createdAt }?

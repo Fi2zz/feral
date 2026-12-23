@@ -26,12 +26,21 @@ struct ChatTranscript: View {
     var loadingCaption: String? = nil
     /// 当前钉在滚动容器顶部的消息；用于量出它能否滚到顶部。
     var pinnedID: AnyHashable? = nil
+    /// 当前会话的前情摘要（有则显示在消息流顶部的折叠卡）。
+    var contextSummary: ChatContextSummary? = nil
 
     @State private var cache = MarkdownContentCache()
     @State private var subagentSelection: SubAgentSelection?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
+            if let contextSummary,
+               !contextSummary.summaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ContextSummaryCard(
+                    summary: contextSummary,
+                    coveredMessages: ContextSummaryCard.coveredMessages(in: messages, summary: contextSummary)
+                )
+            }
             ForEach(messages) { message in
                 messageRow(message)
             }
@@ -63,6 +72,7 @@ struct ChatTranscript: View {
                     onDismissFailure(message.id)
                 }
             } else if message.role == .assistant {
+                let displayText = ContextCompactor.displayContent(for: message)
                 VStack(alignment: .leading, spacing: 10) {
                     if !message.reasoning.isEmpty {
                         ReasoningNote(
@@ -82,15 +92,24 @@ struct ChatTranscript: View {
                     if !message.attachments.isEmpty {
                         attachmentsView(message)
                     }
-                    Markdown(cache.content(for: message))
+                    assistantMarkdown(message, text: displayText)
                         .markdownTheme(FeralMarkdownTheme.theme)
                     HStack(spacing: 8) {
+                        if ContextCompactor.isStopped(message) {
+                            Text("已停止")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.12), in: .capsule)
+                                .accessibilityIdentifier("message.stoppedBadge.\(message.id)")
+                        }
                         MessageSpeechButton(
                             speaker: speaker,
-                            item: TtsSpeechItem(id: message.id.uuidString, text: message.content)
+                            item: TtsSpeechItem(id: message.id.uuidString, text: displayText)
                         )
                         MessageCopyButton(
-                            text: message.content,
+                            text: displayText,
                             accessibilityID: "message.copy.\(message.id)"
                         )
                     }
@@ -98,6 +117,16 @@ struct ChatTranscript: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .trailing, spacing: 6) {
+                    if let badge = message.skillBadge?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !badge.isEmpty {
+                        Label(badge, systemImage: "sparkles")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.secondary.opacity(0.12), in: .capsule)
+                            .accessibilityIdentifier("message.skillBadge.\(message.id)")
+                    }
                     if !message.attachments.isEmpty {
                         attachmentsView(message)
                     }
@@ -127,6 +156,14 @@ struct ChatTranscript: View {
             id: AnyHashable(message.id),
             isPinned: pinnedID == AnyHashable(message.id)
         )
+    }
+
+    /// 老记录 `content` 里拼过「（已停止）」后缀时绕开正文缓存渲染剥掉后缀的文本，其余走解析缓存。
+    private func assistantMarkdown(_ message: KimiChatMessage, text: String) -> Markdown {
+        if text == message.content {
+            return Markdown(cache.content(for: message))
+        }
+        return Markdown(MarkdownContent(MarkdownImagePreprocessor.process(text)))
     }
 
     @ViewBuilder
@@ -161,17 +198,24 @@ struct ChatTranscript: View {
             }
             if isAgentWorking {
                 if agentActivities.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("主代理正在工作，完成后显示回答")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if streamingText.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("主代理正在工作，完成后显示回答")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } else {
                     AgentRecruitCard(summaries: agentActivities.map(SubAgentSummary.live)) { summary, group in
                         subagentSelection = SubAgentSelection(selected: summary, group: group)
                     }
+                }
+                // 子代理卡片保留在上方；主回答最终段一旦开始流式就逐字渲染，不再等全部跑完一次性砸全文。
+                if !streamingText.isEmpty {
+                    Markdown(streamingMarkdown)
+                        .markdownTheme(FeralMarkdownTheme.streamingTheme)
                 }
             } else if TranscriptPresentation.showsLoadingIndicator(
                 isSending: isSending,

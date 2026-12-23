@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 会话详情：消息流 + 输入框 + 顶部返回 / 模型 / 会话操作。由 HomeView 的导航栈推入。
 struct ChatView: View {
@@ -22,6 +23,10 @@ struct ChatView: View {
     @State private var keyboardVisible = false
     @State private var isShowingModelPicker = false
     @State private var isShowingAgentActivity = false
+    @State private var isShowingSkillManagement = false
+    @State private var sharePayload: RemoteSharePayload?
+    /// 点击追问建议 chip 后注入输入框草稿的载荷（token 单调递增，重复点同一条也会触发）。
+    @State private var draftInjection: (text: String, token: Int)?
 
     var body: some View {
         ChatSurface(toast: toast) {
@@ -44,7 +49,8 @@ struct ChatView: View {
                     onDismissFailure: { id in store.deleteFailure(id) },
                     onStopSubagent: { id in store.stopSubagent(id) },
                     bubbleMaxWidth: width * 0.8,
-                    pinnedID: scroll.pinnedID
+                    pinnedID: scroll.pinnedID,
+                    contextSummary: store.contextSummary
                 )
             }
             .overlay {
@@ -103,6 +109,16 @@ struct ChatView: View {
         .sheet(isPresented: $isShowingAgentActivity) {
             AgentActivityPanel(model: agentActivityModel) {
                 store.stop()
+            }
+        }
+        .sheet(isPresented: $isShowingSkillManagement) {
+            SkillManagementView(store: store)
+        }
+        .sheet(item: $sharePayload) { payload in
+            if let url = payload.fileURL {
+                RemoteShareSheet(items: [url])
+            } else if let text = payload.text {
+                RemoteShareSheet(items: [text])
             }
         }
         .task {
@@ -166,6 +182,44 @@ struct ChatView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        if store.pendingAgentQuestion == nil {
+            SkillPickerBar(store: store) {
+                isShowingSkillManagement = true
+            }
+        }
+        if let linkSummary = store.linkFetchSummary {
+            HStack(spacing: 6) {
+                Image(systemName: "link")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(linkSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.secondary.opacity(0.1), in: .capsule)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityIdentifier("chat.linkFetchSummary")
+        }
+        if let status = store.compactionStatusText {
+            HStack(spacing: 6) {
+                if status != "已预约整理上下文" {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.secondary.opacity(0.1), in: .capsule)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityIdentifier("chat.compactionStatus")
+        }
         if store.isSending,
            store.isAgentEnabled,
            !agentActivityModel.subagents.isEmpty {
@@ -175,6 +229,37 @@ struct ChatView: View {
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+        if showFollowUpBar {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(store.followUpSuggestions.enumerated()), id: \.offset) { index, suggestion in
+                        Button {
+                            insertFollowUpSuggestion(suggestion)
+                        } label: {
+                            Text(suggestion)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.secondary.opacity(0.12), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.followUpSuggestion.\(index)")
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .accessibilityIdentifier("chat.followUpSuggestions")
+        }
+    }
+
+    private var showFollowUpBar: Bool {
+        !store.followUpSuggestions.isEmpty
+            && store.pendingAgentQuestion == nil
+            && !store.isSending
+            && store.linkFetchSummary == nil
+            && store.compactionStatusText == nil
     }
 
     /// 会话页顶部的「…」：置顶、重命名、删除当前会话，以及语音播报开关。
@@ -194,6 +279,18 @@ struct ChatView: View {
                 } else {
                     speechEnabled.toggle()
                 }
+            },
+            onCompactContext: { instruction in
+                _Concurrency.Task { await store.compactContext(instruction: instruction) }
+            },
+            onRegenerateTitle: {
+                _Concurrency.Task { await store.regenerateTitle(for: store.conversationID) }
+            },
+            onExportMarkdown: {
+                exportMarkdownToShare()
+            },
+            onCopyMarkdown: {
+                copyMarkdownToPasteboard()
             }
         ) {
             Image(systemName: "ellipsis")
@@ -222,9 +319,38 @@ struct ChatView: View {
                 onOpenSettings: onOpenSettings,
                 onError: showToast,
                 onWillStartRecording: { speaker.stop() },
-                sessionKey: .localConversation(store.conversationID)
+                sessionKey: .localConversation(store.conversationID),
+                draftInjection: draftInjection
             )
         }
+    }
+
+    private func currentExportTitle() -> String {
+        store.conversations.first(where: { $0.id == store.conversationID })?.title ?? "对话"
+    }
+
+    private func exportMarkdownToShare() {
+        do {
+            let markdown = store.markdownForConversation(store.conversationID, includeReasoning: true)
+            let url = try ChatMarkdownExporter.writeTemporaryMarkdownFile(
+                title: currentExportTitle(),
+                markdown: markdown
+            )
+            sharePayload = RemoteSharePayload(fileURL: url)
+        } catch {
+            showToast("导出 Markdown 失败，请重试")
+        }
+    }
+
+    private func copyMarkdownToPasteboard() {
+        UIPasteboard.general.string = store.markdownForConversation(store.conversationID, includeReasoning: true)
+        showToast("已复制 Markdown")
+    }
+
+    private func insertFollowUpSuggestion(_ suggestion: String) {
+        let nextToken = (draftInjection?.token ?? 0) + 1
+        draftInjection = (text: suggestion, token: nextToken)
+        store.clearFollowUpSuggestions()
     }
 
     private var scrollSignal: ChatScrollSignal {

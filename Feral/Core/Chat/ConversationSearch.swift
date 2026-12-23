@@ -19,12 +19,13 @@ enum ConversationSearch {
         for query: String,
         in messages: [KimiChatMessage],
         titles: [UUID: String] = [:],
-        limit: Int = 50
+        limit: Int = 50,
+        generatedTitles: [UUID: String] = [:]
     ) -> [ConversationSearchResult] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return [] }
 
-        // 只为搜索结果准备标题：自动标题按会话聚合，自定义标题优先。
+        // 只为搜索结果准备兜底标题：与列表一致走「手动 titles → generatedTitles → 首条摘要」。
         let autoTitles = Dictionary(
             uniqueKeysWithValues: ConversationLog
                 .summaries(from: messages, limit: .max)
@@ -38,6 +39,7 @@ enum ConversationSearch {
                     messageID: message.id,
                     conversationID: message.conversationID,
                     conversationTitle: titles[message.conversationID]
+                        ?? generatedTitles[message.conversationID]
                         ?? autoTitles[message.conversationID]
                         ?? "（只有回答）",
                     role: message.role,
