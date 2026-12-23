@@ -33,19 +33,33 @@ struct KimiRESTClientFilesTests {
         )
     }
 
-    @Test("listFiles 单冒号 /fs:list、默认 body 与绝对 path、basePath")
+    @Test("listFiles 单冒号 /fs:list、默认 body 与真实 wire basePath 锚点（会话 cwd）")
     func listFilesRules() async throws {
         let transport = FakeKimiHTTPTransport()
         await transport.setHandler { req in
+            if req.method == "GET", req.url.path == "/api/v1/sessions/s1" {
+                return FakeKimiHTTP.ok(FakeKimiHTTP.sessionJSON(id: "s1", cwd: "/abs"))
+            }
             #expect(req.method == "POST")
             #expect(req.url.path == "/api/v1/sessions/s1/fs:list")
             let body = try #require(req.bodyDict)
             #expect(body["follow_gitignore"] as? Bool == true)
             #expect(body["include_git_status"] as? Bool == true)
+            let target = body["path"] as? String
+            if target == "." {
+                return FakeKimiHTTP.ok([
+                    "items": [
+                        ["path": "a.swift", "name": "a.swift", "kind": "file", "size": 120],
+                    ],
+                    "truncated": false,
+                ])
+            }
+            #expect(target == "/abs/dir")
+            // 真实 KAP wire：item.path 相对会话 cwd（/abs），含子目录前缀 dir/
             return FakeKimiHTTP.ok([
                 "items": [
-                    ["path": "src/a.swift", "name": "a.swift", "kind": "file", "size": 120],
-                    ["path": "sub", "name": "sub", "kind": "directory", "is_directory": true],
+                    ["path": "dir/src/a.swift", "name": "a.swift", "kind": "file", "size": 120],
+                    ["path": "dir/sub", "name": "sub", "kind": "directory", "is_directory": true],
                 ],
                 "truncated": true,
             ])
@@ -55,14 +69,16 @@ struct KimiRESTClientFilesTests {
         #expect(page.truncated)
         #expect(page.items.count == 2)
         #expect(page.items.last?.isDir == true)
-        #expect(page.basePath == "/abs/dir")
+        #expect(page.basePath == "/abs")
         var lastBody = try #require(await transport.lastRequest()?.bodyDict)
         #expect(lastBody["path"] as? String == "/abs/dir")
+        #expect(page.absolutePath(for: "dir/src/a.swift") == "/abs/dir/src/a.swift")
 
-        _ = try await client.listFiles(sessionID: "s1")
+        let defaultPage = try await client.listFiles(sessionID: "s1")
         lastBody = try #require(await transport.lastRequest()?.bodyDict)
         #expect(lastBody["path"] as? String == ".")
-        #expect(page.absolutePath(for: "src/a.swift") == "/abs/dir/src/a.swift")
+        #expect(defaultPage.basePath == "/abs")
+        #expect(defaultPage.absolutePath(for: defaultPage.items[0].path) == "/abs/a.swift")
     }
 
     @Test("readFile 会话 fs:read 优先（length 上限 10MiB）")
@@ -161,6 +177,14 @@ struct KimiRESTClientFilesTests {
             if req.url.path == "/api/v1/sessions/s1" {
                 return FakeKimiHTTP.ok(FakeKimiHTTP.sessionJSON(id: "s1", workspaceId: "wd_9", cwd: "/proj"))
             }
+            if req.url.path == "/api/v1/workspaces" {
+                return FakeKimiHTTP.ok([
+                    "items": [
+                        ["id": "wd_9", "root": "/proj", "kind": "managed"],
+                        ["id": "wd_fail", "root": "/fail-root", "kind": "managed"],
+                    ],
+                ])
+            }
             if req.url.path == "/api/v1/workspace/fs:suggest" {
                 let body = try #require(req.bodyDict)
                 #expect(body["stream"] as? Bool == false)
@@ -188,10 +212,11 @@ struct KimiRESTClientFilesTests {
         // sessionID -> 解析 workspace_id 走 /workspace/fs:suggest
         let sidHits = try await client.suggestFiles(sessionID: "s1", workspace: nil, query: "a")
         #expect(sidHits.first?.name == "a.swift")
+        #expect(sidHits.first?.path == "/proj/a.swift")
 
-        // suggest endpointUnavailable -> 回退 fs:search
+        // suggest endpointUnavailable -> 回退 fs:search（workspace_id 解析 root 后拼成绝对路径）
         let fallbackHits = try await client.suggestFiles(workspace: "wd_fail", query: "a")
-        #expect(fallbackHits.first?.path == "fallback.swift")
+        #expect(fallbackHits.first?.path == "/fail-root/fallback.swift")
     }
 
     @Test("grepFiles / gitStatus / fileDiff / fileStat / fileSize 单冒号与错误码")
@@ -456,7 +481,7 @@ struct KimiRESTClientFilesTests {
         await client.deleteUploadedFile(fileID: "up-1")
     }
 
-    @Test("agentsMDFile 读字节 SHA-256 revision、404 missing 与 fs:home 回退")
+    @Test("agentsMDFile 读字节 SHA-256 revision；meta.homeDir 缺失抛 unsupportedCapability 不回退 /fs:home")
     func agentsMDRead() async throws {
         let text = "全局规则：使用中文回复\n"
         let bytes = Data(text.utf8)
@@ -464,16 +489,8 @@ struct KimiRESTClientFilesTests {
 
         let transport = FakeKimiHTTPTransport()
         await transport.setHandler { req in
-            if req.url.path == "/api/v1/fs:home" {
-                return FakeKimiHTTP.ok(["home": "/Users/other", "recent_roots": []])
-            }
+            #expect(req.url.path != "/api/v1/fs:home")
             #expect(req.url.path == "/api/v1/fs:content")
-            if req.queryValue("path") == "/Users/dev/missing.md" {
-                return FakeKimiHTTP.errEnvelope(40409, "not found")
-            }
-            if req.queryValue("path") == "/Users/other/AGENTS.md" {
-                return KimiHTTPResponse(statusCode: 404, headers: [:], body: Data())
-            }
             #expect(req.queryValue("path") == "/Users/dev/AGENTS.md")
             return KimiHTTPResponse(statusCode: 200, headers: ["Content-Type": "text/plain"], body: bytes)
         }
@@ -485,12 +502,24 @@ struct KimiRESTClientFilesTests {
         #expect(r.revision.count == 64)
         #expect(r.revision == r.revision.lowercased())
 
-        // homeDir 缺失回退 /fs:home
-        let noHomeClient = makeClient(homeDir: nil, transport: transport)
-        let rHome = try await noHomeClient.agentsMDFile()
-        #expect(rHome.path == "/Users/other/AGENTS.md")
-        #expect(rHome.content == "")
-        #expect(rHome.revision == "missing")
+        // homeDir 缺失直接抛 unsupportedCapability，不请求 /fs:home（OS $HOME 会触发 40302）
+        let noHomeTransport = FakeKimiHTTPTransport()
+        let noHomeClient = makeClient(homeDir: nil, transport: noHomeTransport)
+        let err = await captureK4Error { try await noHomeClient.agentsMDFile() }
+        #expect((err as? KimiError)?.kind == .unsupportedCapability)
+        #expect((err as? KimiError)?.message == "无法获取服务端 Kimi home 目录，请重连或升级 Kimi Code")
+        #expect(await noHomeTransport.requests().isEmpty)
+
+        // 404 返回 missing revision 分支
+        let missingTransport = FakeKimiHTTPTransport()
+        await missingTransport.setHandler { _ in
+            KimiHTTPResponse(statusCode: 404, headers: [:], body: Data())
+        }
+        let missingClient = makeClient(homeDir: "/Users/dev", transport: missingTransport)
+        let missing = try await missingClient.agentsMDFile()
+        #expect(missing.path == "/Users/dev/AGENTS.md")
+        #expect(missing.content == "")
+        #expect(missing.revision == "missing")
     }
 
     @Test("saveAgentsMD PUT text/plain + revision query，412 抛明确中文冲突提示")

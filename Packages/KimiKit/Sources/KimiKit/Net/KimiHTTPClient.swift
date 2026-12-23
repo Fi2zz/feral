@@ -390,7 +390,22 @@ public actor KimiHTTPClient {
         // 裸中文/空格/字面量 % 也能安全编码（直接写 percentEncodedPath 遇非 ASCII 会触发 fatalError）。
         components.path = fullPath.removingPercentEncoding ?? fullPath
         let combinedQuery = inlineQuery + query
-        components.queryItems = combinedQuery.isEmpty ? nil : combinedQuery
+        if combinedQuery.isEmpty {
+            components.percentEncodedQuery = nil
+        } else {
+            // RFC 3986 unreserved 集合：把字面 `+`、空格、`&`、`=`、`:`、`/` 与非 ASCII 全部 percent-encode，
+            // 避免 Foundation queryItems 不编码 `+` 导致服务端按 form-urlencoded 把 `C++` 解成 `C  `。
+            let queryAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            func encodeQueryPart(_ raw: String) -> String {
+                raw.addingPercentEncoding(withAllowedCharacters: queryAllowed) ?? raw
+            }
+            let encodedItems = combinedQuery.map { item -> String in
+                let name = encodeQueryPart(item.name)
+                guard let value = item.value else { return name }
+                return name + "=" + encodeQueryPart(value)
+            }
+            components.percentEncodedQuery = encodedItems.joined(separator: "&")
+        }
 
         guard let url = components.url, url.host != nil else {
             throw KimiError(code: nil, message: "Kimi 请求地址无效。", httpStatus: 0, kind: .other)

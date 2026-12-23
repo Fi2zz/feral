@@ -274,7 +274,7 @@ struct KimiRESTClientSessionsTests {
         _ = try await c2.createSession(directory: "/work/dir2")
     }
 
-    @Test("createSession >=2.8 workspace_root 规则、workspaces 匹配与 tower_mode 剥离")
+    @Test("createSession >=2.8 workspace_root 规则、精确 root 匹配 workspace_id 与 tower_mode 剥离")
     func createSession28AndWorktree() async throws {
         let transport = FakeKimiHTTPTransport()
         await transport.setHandler { req in
@@ -290,18 +290,25 @@ struct KimiRESTClientSessionsTests {
             #expect(req.url.path == "/api/v1/sessions")
             #expect(req.method == "POST")
             let body = try #require(req.bodyDict)
-            #expect(body["workspace_root"] as? String == "/proj/sub")
+            let dir = body["workspace_root"] as? String
+            if dir == "/proj/sub" {
+                // 子目录非精确 root：只传 workspace_root，不自动补祖先 workspace_id
+                #expect(body["workspace_id"] == nil)
+                #expect(body["cwd"] == nil)
+                let agentConfig = try #require(body["agent_config"] as? [String: Any])
+                #expect(agentConfig["model"] as? String == "kimi-k2")
+                #expect(agentConfig["plan_mode"] as? Bool == true)
+                #expect(agentConfig["tower_mode"] == nil)
+                let wt = try #require(body["worktree"] as? [String: Any])
+                #expect(wt["source_branch"] as? String == "main")
+                #expect(wt["include_local_changes"] as? Bool == true)
+                #expect(wt["use_remote"] as? Bool == false)
+                return FakeKimiHTTP.ok(FakeKimiHTTP.sessionJSON(id: "wt-s"))
+            }
+            #expect(dir == "/proj")
+            // 精确相等 ws.root == "/proj" 时自动补 workspace_id，同 root 优先 managed
             #expect(body["workspace_id"] as? String == "wd_man")
-            #expect(body["cwd"] == nil)
-            let agentConfig = try #require(body["agent_config"] as? [String: Any])
-            #expect(agentConfig["model"] as? String == "kimi-k2")
-            #expect(agentConfig["plan_mode"] as? Bool == true)
-            #expect(agentConfig["tower_mode"] == nil)
-            let wt = try #require(body["worktree"] as? [String: Any])
-            #expect(wt["source_branch"] as? String == "main")
-            #expect(wt["include_local_changes"] as? Bool == true)
-            #expect(wt["use_remote"] as? Bool == false)
-            return FakeKimiHTTP.ok(FakeKimiHTTP.sessionJSON(id: "wt-s"))
+            return FakeKimiHTTP.ok(FakeKimiHTTP.sessionJSON(id: "exact-s"))
         }
         let client = makeClient(version: "2.9.0", transport: transport)
         let s = try await client.createSession(
@@ -311,10 +318,16 @@ struct KimiRESTClientSessionsTests {
             worktree: KimiWorktreeRequest(sourceBranch: "main", includeLocalChanges: true, useRemote: false)
         )
         #expect(s.id == "wt-s")
-        #expect(await transport.requests().count == 2)
+        _ = try await client.createSession(directory: "/proj")
+        #expect(await transport.requests().count == 4) // 两次 GET /workspaces + 两次 POST /sessions
 
         let t2 = FakeKimiHTTPTransport()
         await t2.setHandler { req in
+            if req.url.path == "/api/v1/workspaces" {
+                return FakeKimiHTTP.ok([
+                    "items": [["id": "wd_given", "root": "/dir", "kind": "managed"]],
+                ])
+            }
             #expect(req.url.path == "/api/v1/sessions")
             let body = try #require(req.bodyDict)
             #expect(body["workspace_id"] as? String == "wd_given")
@@ -323,7 +336,7 @@ struct KimiRESTClientSessionsTests {
         }
         let c2 = makeClient(version: "2.11.0", transport: t2)
         _ = try await c2.createSession(workspaceID: "wd_given", directory: "/dir")
-        #expect(await t2.requests().count == 1)
+        #expect(await t2.requests().count == 2)
 
         let t3 = FakeKimiHTTPTransport()
         let c3 = makeClient(version: "2.8.5", transport: t3)

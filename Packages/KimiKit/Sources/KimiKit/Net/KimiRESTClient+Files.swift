@@ -25,14 +25,62 @@ extension KimiRESTClient {
             "sort": sort,
             "include_git_status": includeGitStatus,
         ]
+        let cwd = await sessionCWD(for: scope.sessionID)
         var page: KimiFileListPage = try await httpClient.envelope(
             KimiFileListPage.self,
             "/api/v1/sessions/\(Self.encodePathSegment(scope.sessionID))/fs:list",
             method: "POST",
             body: Self.jsonData(body)
         )
-        page.basePath = targetPath
+        page.basePath = await listAnchorBasePath(
+            cwd: cwd,
+            targetPath: targetPath,
+            directoryFallback: directory
+        )
         return page
+    }
+
+    /// 计算服务端 `item.path` 的真正锚点根：
+    /// - 目标为相对路径或位于会话 cwd 内：锚点根为会话 cwd（`item.path` 相对 cwd 且含子目录前缀）；
+    /// - 目标绝对路径在会话 cwd 外：锚点根为包含它的 workspace root / additionalDir（最深匹配根）；
+    /// - 拿不到会话 cwd 等兜底场景：退回目标绝对路径或原始目标串。
+    private func listAnchorBasePath(
+        cwd: String?,
+        targetPath: String,
+        directoryFallback: String?
+    ) async -> String? {
+        if !targetPath.hasPrefix("/") {
+            if let cwd { return cwd }
+            if let dir = Self.nonBlank(directoryFallback), dir.hasPrefix("/") {
+                return Self.normalizedDirectoryPath(dir)
+            }
+            return targetPath
+        }
+
+        let target = Self.normalizedDirectoryPath(targetPath)
+        if let cwd, (target == cwd || target.hasPrefix(cwd == "/" ? "/" : cwd + "/")) {
+            return cwd
+        }
+
+        if let workspaces = try? await workspaces() {
+            var roots: [String] = []
+            for ws in workspaces {
+                let candidates = [ws.root] + (ws.additionalDirs ?? [])
+                for candidate in candidates where candidate.hasPrefix("/") {
+                    let normalized = Self.normalizedDirectoryPath(candidate)
+                    if !normalized.isEmpty, !roots.contains(normalized) {
+                        roots.append(normalized)
+                    }
+                }
+            }
+            let containing = roots.filter { root in
+                (target == root) || target.hasPrefix(root == "/" ? "/" : root + "/")
+            }
+            if let deepest = containing.max(by: { $0.count < $1.count }) {
+                return deepest
+            }
+        }
+        return target
     }
 
     public func readFile(
@@ -59,15 +107,24 @@ extension KimiRESTClient {
                 body: Self.jsonData(body)
             )
         } catch let error as KimiError where Self.shouldFallbackGlobalFSRead(error) {
+            let fallbackPath: String
+            if path.hasPrefix("/") {
+                fallbackPath = path
+            } else if let cwd = await sessionCWD(for: scope.sessionID), cwd.hasPrefix("/") {
+                fallbackPath = Self.joinPath(cwd, relative: path)
+            } else {
+                // 拼不出绝对路径时抛原始 error，不拿相对 path 撞 /fs:content 的 40001 覆盖原错误
+                throw error
+            }
             let rangeEnd = effectiveOffset + effectiveLength - 1
             let response = try await httpClient.raw(
                 "/api/v1/fs:content",
-                query: [URLQueryItem(name: "path", value: path)],
+                query: [URLQueryItem(name: "path", value: fallbackPath)],
                 headers: ["Range": "bytes=\(effectiveOffset)-\(rangeEnd)"],
                 allowedStatuses: [200, 206]
             )
             return Self.makeFileReadResult(
-                path: path,
+                path: fallbackPath,
                 response: response,
                 offset: effectiveOffset,
                 maxLength: effectiveLength
@@ -87,25 +144,36 @@ extension KimiRESTClient {
         offset: Int,
         maxLength: Int
     ) -> KimiFileReadResult {
-        var slice = response.body
-        let serverReturnedMore = slice.count > maxLength
-        if serverReturnedMore {
-            slice = Data(slice.prefix(maxLength))
-        }
+        let slice: Data
+        let serverReturnedMore: Bool
+        let totalSize: Int64
+        let endOffsetExclusive: Int64
 
-        let totalSize: Int64 = {
-            if let contentRange = response.value(forHeader: "content-range") {
-                // 形如 "bytes 10-13/100"
-                if let slash = contentRange.lastIndex(of: "/") {
-                    let tail = String(contentRange[contentRange.index(after: slash)...])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let total = Int64(tail) { return total }
+        if response.statusCode == 200 {
+            // HTTP 200（非 206）说明服务端没按 Range 返回、给的是全量字节：客户端先 dropFirst(offset) 再 prefix(maxLength)
+            let bodyCount = response.body.count
+            let startIndex = min(max(0, offset), bodyCount)
+            let remaining = response.body.dropFirst(startIndex)
+            serverReturnedMore = remaining.count > maxLength
+            slice = Data(remaining.prefix(maxLength))
+            totalSize = Int64(bodyCount)
+            endOffsetExclusive = Int64(startIndex + slice.count)
+        } else {
+            serverReturnedMore = response.body.count > maxLength
+            slice = serverReturnedMore ? Data(response.body.prefix(maxLength)) : response.body
+            endOffsetExclusive = Int64(max(0, offset)) + Int64(slice.count)
+            totalSize = {
+                if let contentRange = response.value(forHeader: "content-range") {
+                    // 形如 "bytes 10-13/100"
+                    if let slash = contentRange.lastIndex(of: "/") {
+                        let tail = String(contentRange[contentRange.index(after: slash)...])
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let total = Int64(tail) { return total }
+                    }
                 }
-            }
-            return Int64(response.body.count)
-        }()
-
-        let endOffsetExclusive = Int64(offset) + Int64(slice.count)
+                return Int64(response.body.count)
+            }()
+        }
         let truncated = serverReturnedMore || totalSize > endOffsetExclusive
         let mimeHeader = response.value(forHeader: "content-type") ?? ""
         let mime = mimeHeader.split(separator: ";", maxSplits: 1).first.map {
@@ -166,7 +234,18 @@ extension KimiRESTClient {
             method: "POST",
             body: Self.jsonData(body)
         )
-        return payload.items
+        let root: String?
+        let hasRelativePath = payload.items.contains { !$0.path.hasPrefix("/") }
+        if !hasRelativePath {
+            root = nil
+        } else if let sid = sessionID.flatMap({ Self.nonBlank($0) }) {
+            root = await sessionCWD(for: sid)
+        } else if let ws = Self.nonBlank(workspace) {
+            root = await workspaceSearchRoot(ws)
+        } else {
+            root = nil
+        }
+        return Self.resolveSearchHitPaths(payload.items, root: root)
     }
 
     public func suggestFiles(
@@ -200,7 +279,20 @@ extension KimiRESTClient {
                     method: "POST",
                     body: Self.jsonData(body)
                 )
-                return payload.items
+                let root: String?
+                let hasRelativePath = payload.items.contains { !$0.path.hasPrefix("/") }
+                if !hasRelativePath {
+                    root = nil
+                } else if ws.hasPrefix("/") {
+                    root = Self.normalizedDirectoryPath(ws)
+                } else if let wsRoot = await workspaceSearchRoot(ws) {
+                    root = wsRoot
+                } else if let sid {
+                    root = await sessionCWD(for: sid)
+                } else {
+                    root = nil
+                }
+                return Self.resolveSearchHitPaths(payload.items, root: root)
             } catch let error as KimiError where error.kind == .endpointUnavailable {
                 // Spec §9.2：suggest 路由 404 不存在时回退 fs:search
                 return try await searchFiles(
@@ -216,6 +308,38 @@ extension KimiRESTClient {
             return try await searchFiles(sessionID: sid, workspace: nil, query: query, limit: limit)
         }
         throw KimiError(code: nil, message: "文件补全需要 sessionID 或 workspace。", kind: .other)
+    }
+
+    /// 解析 `workspace` 参数（绝对目录路径直接规范化；workspace_id 查 `workspaces()` 拿其 root）作为搜索根。
+    private func workspaceSearchRoot(_ workspace: String) async -> String? {
+        if workspace.hasPrefix("/") {
+            return Self.normalizedDirectoryPath(workspace)
+        }
+        guard let list = try? await workspaces(),
+              let ws = list.first(where: { $0.id == workspace }),
+              let root = Self.nonBlank(ws.root), root.hasPrefix("/")
+        else { return nil }
+        return Self.normalizedDirectoryPath(root)
+    }
+
+    /// 把相对（或带 `./` 前缀）的 `path` 拼上搜索根绝对路径；`path` 已是 `/` 开头则保持原样。同步填充非 Codable `absolutePath`。
+    private nonisolated static func resolveSearchHitPaths(
+        _ items: [KimiFileSearchHit],
+        root: String?
+    ) -> [KimiFileSearchHit] {
+        items.map { item in
+            var hit = item
+            if item.path.hasPrefix("/") {
+                hit.absolutePath = item.path
+            } else if let root = Self.nonBlank(root) {
+                let resolved = Self.joinPath(root, relative: item.path)
+                hit.path = resolved
+                hit.absolutePath = resolved
+            } else {
+                hit.absolutePath = nil
+            }
+            return hit
+        }
     }
 
     public func grepFiles(
@@ -280,15 +404,21 @@ extension KimiRESTClient {
         )
     }
 
+    /// `fs:stat`：服务端返回的 `entry.path` 为相对会话 cwd 的 `toRel`；此处尽量归一成以 `/` 开头的绝对路径
+    /// （仅当会话 cwd 获取失败时才保留原始相对 path）。
     public func fileStat(sessionID: String, path: String) async throws -> KimiFileEntry? {
         let scope = Self.splitSessionScope(sessionID)
         do {
-            return try await httpClient.envelope(
+            var entry: KimiFileEntry = try await httpClient.envelope(
                 KimiFileEntry.self,
                 "/api/v1/sessions/\(Self.encodePathSegment(scope.sessionID))/fs:stat",
                 method: "POST",
                 body: Self.jsonData(["path": path])
             )
+            if !entry.path.hasPrefix("/"), let cwd = await sessionCWD(for: scope.sessionID) {
+                entry.path = Self.joinPath(cwd, relative: entry.path)
+            }
+            return entry
         } catch let error as KimiError where error.code == 40409 {
             return nil
         }
@@ -429,20 +559,20 @@ extension KimiRESTClient {
 
         do {
             let output = try FileHandle(forWritingTo: tempURL)
+            defer { try? output.close() }
             let header = "--\(boundary)\r\n"
                 + "Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n"
                 + "Content-Type: \(mediaType)\r\n\r\n"
             try output.write(contentsOf: Data(header.utf8))
 
             let input = try FileHandle(forReadingFrom: fileURL)
+            defer { try? input.close() }
             while let chunk = try input.read(upToCount: 256 * 1024), !chunk.isEmpty {
                 try autoreleasepool {
                     try output.write(contentsOf: chunk)
                 }
             }
-            try input.close()
             try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
-            try output.close()
         } catch {
             throw KimiError(code: nil, message: "读取待上传文件失败：\(error.localizedDescription)", kind: .other)
         }
@@ -467,17 +597,14 @@ extension KimiRESTClient {
     // MARK: - 全局 AGENTS.md
 
     public func agentsMDFile() async throws -> (path: String, content: String, revision: String) {
-        var home = Self.nonBlank(meta?.homeDir)
-        if home == nil, meta == nil, let fetched = try? await info() {
-            home = Self.nonBlank(fetched.homeDir)
-        }
-        if home == nil {
-            if let payload = try? await httpClient.envelope(HomePayload.self, "/api/v1/fs:home") {
-                home = Self.nonBlank(payload.home)
-            }
-        }
-        guard let homeDir = home else {
-            throw Self.unsupportedError(minVersion: "2.8.0", feature: "无法获取电脑 home_dir，请升级 Kimi Code")
+        // 不用 /fs:home 回退：那是 OS $HOME 而非 Kimi home，写 AGENTS.md 会触发 40302。
+        guard let homeDir = Self.nonBlank(meta?.homeDir) else {
+            throw KimiError(
+                code: nil,
+                message: "无法获取服务端 Kimi home 目录，请重连或升级 Kimi Code",
+                httpStatus: 0,
+                kind: .unsupportedCapability
+            )
         }
         let filePath = homeDir.hasSuffix("/") ? homeDir + "AGENTS.md" : homeDir + "/AGENTS.md"
         let response = try await httpClient.raw(
@@ -652,14 +779,5 @@ private struct PathOnlyPayload: Decodable {
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.path = c.decodeStrictString(forKey: .path) ?? ""
-    }
-}
-
-private struct HomePayload: Decodable {
-    var home: String
-    private enum CodingKeys: String, CodingKey { case home }
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.home = c.decodeStrictString(forKey: .home) ?? ""
     }
 }

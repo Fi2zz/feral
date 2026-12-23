@@ -77,10 +77,14 @@ extension KimiRESTClient {
 
     public func session(id: String) async throws -> KimiSession {
         let rootID = Self.splitSessionScope(id).sessionID
-        return try await httpClient.envelope(
+        let session: KimiSession = try await httpClient.envelope(
             KimiSession.self,
             "/api/v1/sessions/\(Self.encodePathSegment(rootID))"
         )
+        if let cwd = Self.nonBlank(session.cwd), cwd.hasPrefix("/") {
+            sessionCWDCache[rootID] = Self.normalizedDirectoryPath(cwd)
+        }
+        return session
     }
 
     public func searchSessions(query: String) async throws -> [KimiSession] {
@@ -141,16 +145,25 @@ extension KimiRESTClient {
         let cleanWorkspaceID = Self.nonBlank(workspaceID)
 
         if currentGates.canUseWorkspaceRoot {
+            let dirNormalized = Self.normalizedDirectoryPath(directory)
             if let cleanWorkspaceID {
+                // 显式 workspaceID：仅当 directory 规范化后等于该 ws.root 时才同时传 workspace_root，
+                // 否则只传 workspace_id（会话落在 workspace root），避免非 git 子目录/跨仓库触发 40001。
                 body["workspace_id"] = cleanWorkspaceID
-                if !directory.isEmpty { body["workspace_root"] = directory }
+                if !directory.isEmpty,
+                   await isWorkspaceRoot(cleanWorkspaceID, normalizedDirectory: dirNormalized) {
+                    body["workspace_root"] = directory
+                }
             } else {
-                if !directory.isEmpty, directory != "/" {
-                    if let matched = await bestWorkspaceID(for: directory) {
+                if !directory.isEmpty {
+                    body["workspace_root"] = directory
+                    // 自动模式只在 ws.root == directory 精确相等时补 workspace_id，不自动补祖先 workspace_id；
+                    // 非精确相等只传 workspace_root 让服务端 resolveImplicit 自行归组。
+                    if dirNormalized != "/", dirNormalized != "",
+                       let matched = await exactWorkspaceID(for: dirNormalized) {
                         body["workspace_id"] = matched
                     }
                 }
-                if !directory.isEmpty { body["workspace_root"] = directory }
             }
         } else {
             if let cleanWorkspaceID { body["workspace_id"] = cleanWorkspaceID }
@@ -180,28 +193,38 @@ extension KimiRESTClient {
             body["worktree"] = worktree.bodyObject
         }
 
-        return try await httpClient.envelope(
+        let created: KimiSession = try await httpClient.envelope(
             KimiSession.self,
             "/api/v1/sessions",
             method: "POST",
             body: Self.jsonData(body)
         )
+        if let cwd = Self.nonBlank(created.cwd), cwd.hasPrefix("/"), !created.id.isEmpty {
+            sessionCWDCache[created.id] = Self.normalizedDirectoryPath(cwd)
+        }
+        return created
     }
 
-    private func bestWorkspaceID(for directory: String) async -> String? {
+    private func isWorkspaceRoot(_ workspaceID: String, normalizedDirectory: String) async -> Bool {
+        guard !normalizedDirectory.isEmpty else { return false }
+        guard let list = try? await workspaces(),
+              let ws = list.first(where: { $0.id == workspaceID }) else { return false }
+        let root = Self.normalizedDirectoryPath(ws.root)
+        return !root.isEmpty && root == normalizedDirectory
+    }
+
+    private func exactWorkspaceID(for normalizedDirectory: String) async -> String? {
+        guard !normalizedDirectory.isEmpty else { return nil }
         guard let list = try? await workspaces() else { return nil }
         let candidates = list.filter { ws -> Bool in
-            let root = ws.root
-            guard !root.isEmpty else { return false }
-            if directory == root { return true }
-            let prefix = root.hasSuffix("/") ? root : root + "/"
-            return directory.hasPrefix(prefix)
+            let root = Self.normalizedDirectoryPath(ws.root)
+            return !root.isEmpty && root == normalizedDirectory
         }
         let ranked = candidates.sorted { a, b in
             let aManaged = a.kind == "managed" ? 0 : 1
             let bManaged = b.kind == "managed" ? 0 : 1
             if aManaged != bManaged { return aManaged < bManaged }
-            return a.root.count > b.root.count
+            return a.id < b.id
         }
         return Self.nonBlank(ranked.first?.id)
     }

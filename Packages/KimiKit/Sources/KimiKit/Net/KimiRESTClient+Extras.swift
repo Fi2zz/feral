@@ -144,7 +144,8 @@ extension KimiRESTClient {
     // MARK: - Worktree
 
     public func worktreeBranches(workspaceID: String) async throws -> KimiGitBranches {
-        try await httpClient.envelope(
+        try requireGate(gates.canUseWorktree, minVersion: "2.9.0", feature: "worktree 操作")
+        return try await httpClient.envelope(
             KimiGitBranches.self,
             "/api/v1/workspaces/\(Self.encodePathSegment(workspaceID))/git/branches"
         )
@@ -175,6 +176,7 @@ extension KimiRESTClient {
     }
 
     public func worktreeInspect(paths: [String]) async throws -> [KimiWorktreeInspection] {
+        try requireGate(gates.canUseWorktree, minVersion: "2.9.0", feature: "worktree 操作")
         guard !paths.isEmpty else { return [] }
         let payload: WorktreeInspectPayload = try await httpClient.envelope(
             WorktreeInspectPayload.self,
@@ -186,6 +188,7 @@ extension KimiRESTClient {
     }
 
     public func worktreeList() async throws -> [KimiWorktreeInfo] {
+        try requireGate(gates.canUseWorktree, minVersion: "2.9.0", feature: "worktree 操作")
         let page: ItemsPage<KimiWorktreeInfo> = try await httpClient.envelope(
             ItemsPage<KimiWorktreeInfo>.self,
             "/api/v1/worktrees"
@@ -195,7 +198,8 @@ extension KimiRESTClient {
 
     @discardableResult
     public func worktreeRemove(path: String, deleteBranch: Bool = false) async throws -> KimiWorktreeRemoveResult {
-        try await httpClient.envelope(
+        try requireGate(gates.canUseWorktree, minVersion: "2.9.0", feature: "worktree 操作")
+        return try await httpClient.envelope(
             KimiWorktreeRemoveResult.self,
             "/api/v1/worktrees:remove",
             method: "POST",

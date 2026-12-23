@@ -76,7 +76,7 @@ public struct KimiFileListPage: Codable, Equatable, Sendable {
     public var items: [KimiFileEntry]
     public var truncated: Bool
     public var childrenByPath: [String: [KimiFileEntry]]?
-    /// 客户端补充的本次请求根路径（非服务端字段）：当服务端 `item.path` 为相对路径时用于归一成绝对路径。
+    /// 客户端补充的服务端 `item.path` 锚点根绝对路径（非 wire 字段）：会话 cwd 内的目标锚定会话 cwd，外部目标锚定其所属 root。
     public var basePath: String?
 
     public init(
@@ -101,13 +101,31 @@ public struct KimiFileListPage: Codable, Equatable, Sendable {
         )
     }
 
-    /// 将服务端返回的路径归一为绝对路径（已是 `/` 开头原样返回；否则拼到 `basePath`）。
+    /// `entry.path` 相对 `basePath`（锚点根），若为 `/` 开头则原样返回；相对路径去掉 `./` 前缀、合并 `//` 后拼到 `basePath`。
     public func absolutePath(for entryPath: String) -> String {
         if entryPath.hasPrefix("/") { return entryPath }
-        guard let basePath, !basePath.isEmpty else { return entryPath }
-        if entryPath.isEmpty || entryPath == "." { return basePath }
-        let cleanBase = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
-        return cleanBase + "/" + entryPath
+        var rel = entryPath
+        while rel.hasPrefix("./") { rel.removeFirst(2) }
+        guard let basePath, !basePath.isEmpty else { return rel }
+        var cleanBase = basePath
+        while cleanBase.contains("//") {
+            cleanBase = cleanBase.replacingOccurrences(of: "//", with: "/")
+        }
+        while cleanBase.count > 1 && cleanBase.hasSuffix("/") {
+            cleanBase.removeLast()
+        }
+        if rel.isEmpty || rel == "." {
+            return cleanBase.isEmpty ? "/" : cleanBase
+        }
+        let prefix = cleanBase == "/" ? "" : cleanBase
+        var joined = prefix + "/" + rel
+        while joined.contains("//") {
+            joined = joined.replacingOccurrences(of: "//", with: "/")
+        }
+        while joined.hasPrefix("./") {
+            joined.removeFirst(2)
+        }
+        return joined
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -182,19 +200,23 @@ public struct KimiFileSearchHit: Codable, Equatable, Sendable {
     public var kind: String
     public var score: Double
     public var matchPositions: [Int]
+    /// 客户端补充的绝对路径（非 wire 字段，不进 CodingKeys）：K4 搜索根可确定时与 `path` 同步填为 `/` 开头绝对路径。
+    public var absolutePath: String?
 
     public init(
         path: String = "",
         name: String = "",
         kind: String = "",
         score: Double = 0,
-        matchPositions: [Int] = []
+        matchPositions: [Int] = [],
+        absolutePath: String? = nil
     ) {
         self.path = path
         self.name = name
         self.kind = kind
         self.score = score
         self.matchPositions = matchPositions
+        self.absolutePath = absolutePath
     }
 
     public init(from decoder: any Decoder) throws {
@@ -204,7 +226,8 @@ public struct KimiFileSearchHit: Codable, Equatable, Sendable {
             name: c.decodeStrictString(forKey: .name) ?? "",
             kind: c.decodeStrictString(forKey: .kind) ?? "",
             score: c.decodeLenientDouble(forKey: .score) ?? 0,
-            matchPositions: (try? c.decode([Int].self, forKey: .matchPositions)) ?? []
+            matchPositions: (try? c.decode([Int].self, forKey: .matchPositions)) ?? [],
+            absolutePath: nil
         )
     }
 

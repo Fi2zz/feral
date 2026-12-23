@@ -38,7 +38,7 @@ extension KimiRESTClient {
         case .post:
             usePut = false
         case .put:
-            usePut = true
+            usePut = !putRouteUnavailableByFallback
         case .none:
             usePut = gates.canUsePutPrompt && !putRouteUnavailableByFallback
         }
@@ -121,6 +121,7 @@ extension KimiRESTClient {
 
     // MARK: - 队列
 
+    /// KAP 该接口固定返回 main 的 active/queued，非子代理队列（忽略 `agentID` 参数，始终请求会话主队列 `/prompts`）。
     public func queueInfo(
         sessionID: String,
         agentID: String = "main"
@@ -162,6 +163,7 @@ extension KimiRESTClient {
         promptIDs: [String],
         ignoreMissing: Bool = true
     ) async throws {
+        guard !promptIDs.isEmpty else { return }
         try requireGate(gates.canUseQueueFrames, minVersion: "2.10.1", feature: "队列插话")
         let rootID = Self.splitSessionScope(sessionID).sessionID
         do {

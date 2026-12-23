@@ -10,6 +10,8 @@ public actor KimiRESTClient {
     var putRouteUnavailableByFallback = false
     /// `/url-metadata` 曾返回 endpointUnavailable（per-client 负缓存，不再重发）。
     var urlMetadataEndpointMissing = false
+    /// 会话 `cwd` 缓存（key 为纯根 sessionID），避免每次 list/stat/read 回退重复 GET /sessions/{id}。
+    var sessionCWDCache: [String: String] = [:]
 
     public init(http: KimiHTTPClient, initialMeta: KimiMeta? = nil) {
         self.httpClient = http
@@ -62,6 +64,45 @@ public actor KimiRESTClient {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 规范化目录路径：合并连续 `//`、去掉末尾 `/`（保留根 `/`），不改动首尾空格等合法文件名字符。
+    nonisolated static func normalizedDirectoryPath(_ raw: String) -> String {
+        var s = raw
+        while s.contains("//") {
+            s = s.replacingOccurrences(of: "//", with: "/")
+        }
+        while s.count > 1 && s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    /// 把相对 `relative`（可带 `./` 前缀或 `/` 分隔）拼到绝对目录 `base` 下并规范化。
+    nonisolated static func joinPath(_ base: String, relative: String) -> String {
+        let cleanBase = normalizedDirectoryPath(base)
+        var rel = relative
+        while rel.hasPrefix("./") { rel.removeFirst(2) }
+        while rel.hasPrefix("/") { rel.removeFirst() }
+        if rel.isEmpty || rel == "." {
+            return cleanBase.isEmpty ? "/" : cleanBase
+        }
+        let prefix = cleanBase == "/" ? "" : cleanBase
+        return normalizedDirectoryPath(prefix + "/" + rel)
+    }
+
+    /// 读取会话 `cwd`（优先 actor 缓存，缺失时 GET /sessions/{id} 并回填缓存）；拿不到绝对 cwd 返回 nil，不抛错。
+    func sessionCWD(for sessionID: String) async -> String? {
+        let rootID = Self.splitSessionScope(sessionID).sessionID
+        if let cached = Self.nonBlank(sessionCWDCache[rootID]), cached.hasPrefix("/") {
+            return Self.normalizedDirectoryPath(cached)
+        }
+        guard let fetched = try? await session(id: rootID) else { return nil }
+        let raw = Self.nonBlank(fetched.cwd) ?? Self.nonBlank(fetched.workspaceRoot)
+        guard let raw, raw.hasPrefix("/") else { return nil }
+        let normalized = Self.normalizedDirectoryPath(raw)
+        sessionCWDCache[rootID] = normalized
+        return normalized
     }
 
     nonisolated static func jsonData(_ object: Any) throws -> Data {
