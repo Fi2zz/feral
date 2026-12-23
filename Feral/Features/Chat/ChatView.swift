@@ -167,6 +167,23 @@ struct ChatView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        if let linkSummary = store.linkFetchSummary {
+            HStack(spacing: 6) {
+                Image(systemName: "link")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(linkSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.secondary.opacity(0.1), in: .capsule)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityIdentifier("chat.linkFetchSummary")
+        }
         if let status = store.compactionStatusText {
             HStack(spacing: 6) {
                 if status != "已预约整理上下文" {

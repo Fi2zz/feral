@@ -33,6 +33,8 @@ final class ChatStore {
     private(set) var contextSummary: ChatContextSummary?
     /// 上下文整理状态文案：「整理上下文…」或「已预约整理上下文」，空闲且无预约时为 nil。
     private(set) var compactionStatusText: String?
+    /// 链接正文自动预读状态胶囊文案（读取中/已附带/失败轻提示），发送完成或下一轮开始自动清理。
+    private(set) var linkFetchSummary: String?
     /// 当前会话里还没说过话。
     var conversationIsEmpty: Bool { messages.isEmpty }
 
@@ -76,6 +78,8 @@ final class ChatStore {
     private var pendingCompactionInstruction: String?
     private var hasPendingCompaction = false
     private static let maxOverflowRetries = 2
+    /// 链接正文读取器；生产默认 WebPageReader，测试注入 fake reader 避免真实网络。
+    private let webPageReader: any WebPageFetching
 
     private struct PendingTurn {
         let text: String
@@ -93,11 +97,13 @@ final class ChatStore {
         ) async throws -> AsyncThrowingStream<LlmStreamEvent, Error>)? = nil,
         defaults: UserDefaults = .standard,
         conversationStore: ConversationIDStore = .chat,
-        compactionRunner: (@MainActor (String, String, UUID) async throws -> String)? = nil
+        compactionRunner: (@MainActor (String, String, UUID) async throws -> String)? = nil,
+        webPageReader: (any WebPageFetching)? = nil
     ) {
         self.modelContext = modelContext
         self.runtime = runtime
         self.conversationStore = conversationStore
+        self.webPageReader = webPageReader ?? WebPageReader()
         self.search = search ?? { query, sessionID in
             try await runtime.search(query, sessionID: sessionID)
         }
@@ -300,6 +306,7 @@ final class ChatStore {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty, !isSending else { return }
         isSending = true
+        linkFetchSummary = nil
         interruptedForBackground = false
 
         let run = runGeneration
@@ -372,6 +379,21 @@ final class ChatStore {
             searchEnabled: searchEnabled
         )
 
+        // 链接自动预读：最多 2 个去重后的 http(s) 非图片直链 URL，与搜索意图判断并行启动；
+        // 无 URL 的普通寒暄零开销跳过，单个链接失败不阻塞发送、不写 failure 气泡。
+        let prefetchURLs = Self.extractLinkURLs(from: text, limit: 2)
+        if prefetchURLs.isEmpty {
+            linkFetchSummary = nil
+        } else {
+            linkFetchSummary = prefetchURLs.count == 1
+                ? "正在读取链接正文…"
+                : "正在读取 \(prefetchURLs.count) 个链接正文…"
+        }
+        async let prefetchedLinkPages: [FetchedPage] = Self.fetchLinkPages(
+            urls: prefetchURLs,
+            reader: webPageReader
+        )
+
         var searchBundle = SearchBundle.empty
         var shouldSearchNow = false
         if searchEnabled, !isAgentEnabled, !text.isEmpty {
@@ -422,11 +444,38 @@ final class ChatStore {
             return
         }
 
+        // 汇总并行预读的链接正文（与搜索返回的 pages 按 URL 去重合并，继续走 C1 共用的 pages: 注入）。
+        let linkPages = await prefetchedLinkPages
+        guard run == runGeneration else { return }
+        if _Concurrency.Task.isCancelled || interruptedForBackground {
+            clearStreamingState(run: run)
+            return
+        }
+
+        if !prefetchURLs.isEmpty {
+            if linkPages.isEmpty {
+                linkFetchSummary = "链接正文读取失败，将基于问题本身回答"
+            } else if linkPages.count < prefetchURLs.count {
+                linkFetchSummary = "已附带 \(linkPages.count) 篇链接正文，部分链接读取失败"
+            } else {
+                linkFetchSummary = "已附带 \(linkPages.count) 篇链接正文"
+            }
+        } else {
+            linkFetchSummary = nil
+        }
+
+        var mergedPages: [FetchedPage] = []
+        var seenPageURLs = Set<String>()
+        for page in linkPages + searchBundle.pages where seenPageURLs.insert(page.url).inserted {
+            mergedPages.append(page)
+        }
+        let includesSearchResults = !searchBundle.isEmpty || !mergedPages.isEmpty
+
         let prompt = Self.prompt(
             for: text,
             attachments: attachments,
             searchResults: searchBundle.hits,
-            pages: searchBundle.pages
+            pages: mergedPages
         )
         // 日期/时区 reminder 只在内存拼到末尾 user 正文前，不写库，也不动 system 与历史前缀缓存。
         let requestQuestion = ContextCompactor.attachingDateTimeReminder(to: prompt)
@@ -438,7 +487,7 @@ final class ChatStore {
                 history: history,
                 question: requestQuestion,
                 images: images,
-                includesSearchResults: !searchBundle.isEmpty,
+                includesSearchResults: includesSearchResults,
                 run: run,
                 turnConversationID: turnConversationID
             )
@@ -447,7 +496,7 @@ final class ChatStore {
                 history: history,
                 question: requestQuestion,
                 images: images,
-                includesSearchResults: !searchBundle.isEmpty,
+                includesSearchResults: includesSearchResults,
                 run: run,
                 turnConversationID: turnConversationID
             )
@@ -481,6 +530,7 @@ final class ChatStore {
     func stop() {
         pendingTurn = nil
         isSearching = false
+        linkFetchSummary = nil
         questionBroker.cancel()
         runtime.cancelAgent()
         inFlight?.cancel()
@@ -493,6 +543,7 @@ final class ChatStore {
         hasPendingCompaction = false
         pendingCompactionInstruction = nil
         compactionStatusText = nil
+        linkFetchSummary = nil
         isSending = false
         isSearching = false
         questionBroker.cancel()
@@ -793,6 +844,7 @@ final class ChatStore {
         guard run == runGeneration else { return }
         isSending = false
         isSearching = false
+        linkFetchSummary = nil
         beginStreaming()
         // 后台中断时请求刚结束、前台可能已经恢复；让出一次 runloop 再决定是否重发。
         if pendingTurn != nil {
@@ -1006,6 +1058,95 @@ final class ChatStore {
     /// 失败也作为一条系统侧消息落库，翻历史能看到；它不会进 `recentTurns`。
     private func recordFailure(_ reason: String, in turnConversationID: UUID? = nil) {
         record(role: .failure, content: reason, in: turnConversationID)
+    }
+
+    // MARK: - 链接正文自动预读
+
+    /// 从用户原文提取最多 `limit` 个 http(s):// URL：按出现顺序去重，排除 `.png/.jpg/.jpeg/.gif/.webp` 图片直链。
+    /// 普通寒暄不含 `http` 时第一行即返回，零正则开销。
+    static func extractLinkURLs(from text: String, limit: Int = 2) -> [String] {
+        guard limit > 0, !text.isEmpty else { return [] }
+        guard text.range(of: "http", options: .caseInsensitive) != nil else { return [] }
+
+        let pattern = #"https?://[^\s<>"'`，。；！？、【】「」『』]+"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length))
+
+        var urls: [String] = []
+        var seen = Set<String>()
+        for match in matches {
+            guard urls.count < limit else { break }
+            guard match.range.location != NSNotFound else { continue }
+            // 与 LinkDetector 一致：紧贴标识符/字母数字内的匹配（如 abchttps://...）不算独立链接。
+            if match.range.location > 0 {
+                let prev = nsText.substring(with: NSRange(location: match.range.location - 1, length: 1))
+                if prev.rangeOfCharacter(from: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))) != nil {
+                    continue
+                }
+            }
+            let raw = nsText.substring(with: match.range)
+            let cleaned = cleanExtractedURL(raw)
+            guard !cleaned.isEmpty, !seen.contains(cleaned) else { continue }
+
+            guard let components = URLComponents(string: cleaned),
+                  let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = components.host, !host.isEmpty else { continue }
+
+            let ext = (components.path as NSString).pathExtension.lowercased()
+            if ["png", "jpg", "jpeg", "gif", "webp"].contains(ext) { continue }
+
+            seen.insert(cleaned)
+            urls.append(cleaned)
+        }
+        return urls
+    }
+
+    private static func cleanExtractedURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trailing: Set<Character> = Set(".,;:!?，。；：！？、\"'”’》）".map { $0 })
+        while let last = s.last {
+            if trailing.contains(last) {
+                s.removeLast()
+            } else if last == ")", s.filter({ $0 == ")" }).count > s.filter({ $0 == "(" }).count {
+                s.removeLast()
+            } else if last == "]", s.filter({ $0 == "]" }).count > s.filter({ $0 == "[" }).count {
+                s.removeLast()
+            } else {
+                break
+            }
+        }
+        return s
+    }
+
+    /// 并发抓取若干链接正文，失败的单个 URL 返回 nil 跳过，结果保持原 URL 顺序。
+    nonisolated private static func fetchLinkPages(
+        urls: [String],
+        reader: any WebPageFetching
+    ) async -> [FetchedPage] {
+        guard !urls.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, FetchedPage?).self, returning: [FetchedPage].self) { group in
+            for (index, url) in urls.enumerated() {
+                group.addTask {
+                    do {
+                        let page = try await reader.fetch(url: url, maxCharacters: 12_000)
+                        return (index, page.fetchedPage)
+                    } catch {
+                        return (index, nil)
+                    }
+                }
+            }
+            var collected: [(Int, FetchedPage?)] = []
+            collected.reserveCapacity(urls.count)
+            for await item in group {
+                collected.append(item)
+            }
+            return collected
+                .sorted { $0.0 < $1.0 }
+                .compactMap(\.1)
+        }
     }
 
     /// 实际发给模型的 user 文本：用户原话 + 文本附件 + 搜索结果 + 抓回的正文。
