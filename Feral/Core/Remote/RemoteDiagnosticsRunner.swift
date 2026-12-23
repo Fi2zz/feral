@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 
 struct OCProbeResult {
     var address: String
@@ -39,22 +40,38 @@ nonisolated enum RemoteDiagnosticsRunner {
         return values.map(\.1)
     }
 
+    @MainActor
     static func kimiInputs(
         store: RemoteMonitorStore
     ) async -> (
-        meta: Result<RemoteServerInfo, any Error>,
+        meta: Result<KimiMeta, any Error>,
         rttMS: TimeInterval?,
         devices: Result<KimiDeviceList, any Error>,
-        live: KimiLiveStatus
+        live: KimiLiveStatus,
+        authStatus: Result<KimiAuthServerStatus, any Error>?
     ) {
-        let metaTask = Task {
-            await timedMeta {
-                try await store.diagnosticsAPI.info(server: store.server, url: store.server.url)
+        let api = store.diagnosticsAPI
+        let bridge = api as? KimiBridgeClient
+        let metaTask: Task<(Result<KimiMeta, any Error>, TimeInterval?), Never> = Task {
+            if let bridge {
+                let start = Date()
+                let result = await bridge.fetchMetaResult()
+                let rtt: TimeInterval? = {
+                    if case .success = result { return Date().timeIntervalSince(start) * 1_000 }
+                    return nil
+                }()
+                return (result, rtt)
+            }
+            return await timedMeta {
+                try await api.info(server: store.server, url: store.server.url)
             }
         }
         let deviceTask: Task<Result<KimiDeviceList, any Error>, Never> = Task {
             do { return .success(try await KimiDeviceClient().devices()) }
             catch { return .failure(error) }
+        }
+        let authTask: Task<Result<KimiAuthServerStatus, any Error>?, Never>? = bridge.map { bridge in
+            Task { await bridge.authStatusResult() }
         }
         let live = await store.kimiLiveStatusSnapshot()
             ?? KimiLiveStatus(
@@ -64,16 +81,22 @@ nonisolated enum RemoteDiagnosticsRunner {
             )
         let (meta, rtt) = await metaTask.value
         let devices = await deviceTask.value
-        return (meta, rtt, devices, live)
+        let authStatus = await authTask?.value
+        return (meta, rtt, devices, live, authStatus)
     }
 
     private static func timedMeta(
         _ operation: @escaping () async throws -> RemoteServerInfo
-    ) async -> (Result<RemoteServerInfo, any Error>, TimeInterval?) {
+    ) async -> (Result<KimiMeta, any Error>, TimeInterval?) {
         let start = Date()
         do {
             let info = try await withTimeout(operation)
-            return (.success(info), Date().timeIntervalSince(start) * 1000)
+            let meta = KimiMeta(
+                product: info.product, serverVersion: info.version,
+                kimiAgentProtocolVersion: info.kapVersion,
+                capabilities: info.capabilities
+            )
+            return (.success(meta), Date().timeIntervalSince(start) * 1000)
         } catch { return (.failure(error), nil) }
     }
 

@@ -117,13 +117,17 @@ struct RemoteDiagnosticsView: View {
             if let ms = inputs.rttMS {
                 rttSamples = RemoteRTTHistory.recording(ms, in: rttSamples, for: "kimi-meta")
             }
-            kimiLayers = KimiLayerBuilder.build(
+            var layers = KimiLayerBuilder.build(
                 metaResult: inputs.meta,
                 rttSamples: rttSamples["kimi-meta"] ?? [],
                 devicesResult: inputs.devices,
                 deviceID: store.server.deviceID,
                 live: inputs.live
             )
+            if let authStatus = inputs.authStatus {
+                layers.append(KimiLayerBuilder.modelAccountLayer(authStatusResult: authStatus))
+            }
+            kimiLayers = layers
         }
         running = false
     }

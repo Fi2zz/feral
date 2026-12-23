@@ -59,6 +59,12 @@ private final class DirectKimiURLStub: URLProtocol, @unchecked Sendable {
 private final class FailingOpenTransport: KimiTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var opens = 0
+    private var seenHeaders: [[String: String]] = []
+    private let failure: any Error
+
+    init(error: any Error = URLError(.networkConnectionLost)) {
+        self.failure = error
+    }
 
     var openCount: Int {
         lock.lock()
@@ -66,11 +72,18 @@ private final class FailingOpenTransport: KimiTransport, @unchecked Sendable {
         return opens
     }
 
+    var allHeaders: [[String: String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return seenHeaders
+    }
+
     func open(url: URL, headers: [String: String]) async throws {
         lock.lock()
         opens += 1
+        seenHeaders.append(headers)
         lock.unlock()
-        throw URLError(.userAuthenticationRequired)
+        throw failure
     }
 
     func frames() -> AsyncThrowingStream<String, Error> {
@@ -179,45 +192,75 @@ struct KimiDirectConnectionTests {
         #expect(authHTTP.calls == 0)
     }
 
-    @Test("直连 WS 使用 wss origin 与隧道 token；握手失败不重刷 OAuth 且不标 401")
+    @Test("直连 WS 使用 wss origin 与隧道 token；握手失败不重刷 OAuth、外层流不误标 401")
     func directLiveUsesTunnelToken() async throws {
         let transport = FakeKimiTransport()
-        let live = KimiLive(
+        let client = KimiClient(
             server: directServer(),
             auth: auth(httpCalls: TestKimiAuthHTTP()),
+            session: DirectKimiURLStub.session(),
             transport: transport,
-            clientID: "client-direct"
+            liveConfiguration: KimiLiveConfiguration(reconnectBaseDelay: 0.2, reconnectJitterMax: 0)
         )
-        let stream = live.events()
-        let collector = Task { () -> [RemoteEvent] in
-            var events: [RemoteEvent] = []
-            for try await event in stream { events.append(event) }
-            return events
-        }
+        let recorder = RemoteEventRecorder()
+        let consumer = consumeRemoteEvents(client.events(server: server()), into: recorder)
         try await Task.sleep(for: .milliseconds(120))
-        #expect(transport.openURL?.absoluteString
-                == "wss://node.example.opentunnel.xyz/api/v1/ws?client_id=client-direct")
+
+        #expect(transport.openURL?.scheme == "wss")
+        #expect(transport.openURL?.host == "node.example.opentunnel.xyz")
+        #expect(transport.openURL?.path == "/api/v1/ws")
+        let queryItems = URLComponents(
+            url: try #require(transport.openURL), resolvingAgainstBaseURL: false
+        )?.queryItems
+        #expect(queryItems?.first(where: { $0.name == "client_id" })?.value?.isEmpty == false)
         #expect(transport.openHeaders["Authorization"] == "Bearer tunnel-token")
-        collector.cancel()
-        await live.stop()
+        #expect(recorder.events.contains(.connected))
+
+        consumer.cancel()
+        await client.stopLive()
 
         let failing = FailingOpenTransport()
-        let failingLive = KimiLive(
+        let authHTTP = TestKimiAuthHTTP()
+        let failingClient = KimiClient(
             server: directServer(),
-            auth: auth(httpCalls: TestKimiAuthHTTP()),
+            auth: auth(httpCalls: authHTTP),
+            session: DirectKimiURLStub.session(),
             transport: failing,
-            clientID: "client-direct"
+            liveConfiguration: KimiLiveConfiguration(
+                reconnectBaseDelay: 0.2, reconnectJitterMax: 0
+            )
         )
-        var caught: RemoteError?
-        do {
-            for try await _ in failingLive.events() {}
-        } catch let error as RemoteError {
-            caught = error
-        }
-        #expect(caught?.statusCode != 401)
-        #expect(caught?.message == "Kimi 直连事件流连接失败。")
-        #expect(failing.openCount == 1)
+        let failingRecorder = RemoteEventRecorder()
+        consumeRemoteEvents(failingClient.events(server: server()), into: failingRecorder)
+        try await Task.sleep(for: .milliseconds(250))
+
+        #expect(failing.openCount >= 1)
+        #expect(authHTTP.calls == 0, "直连握手失败绝不调用云端 OAuth 刷新")
+        #expect(failing.allHeaders.allSatisfy { $0["Authorization"] == "Bearer tunnel-token" })
+        #expect(failingRecorder.error == nil, "直连普通网络失败不误抛手机 OAuth 401 且外层流保持打开")
+        await failingClient.stopLive()
+
+        // 直连 401 类失败：不触发云端 OAuth refresh（authHTTP 仍为 0），按 K8 契约外层流以 401 结束让 store 走未授权态
+        let auth401 = FailingOpenTransport(error: URLError(.userAuthenticationRequired))
+        let authHTTP2 = TestKimiAuthHTTP()
+        let client401 = KimiClient(
+            server: directServer(),
+            auth: auth(httpCalls: authHTTP2),
+            session: DirectKimiURLStub.session(),
+            transport: auth401,
+            liveConfiguration: KimiLiveConfiguration(
+                reconnectBaseDelay: 0.2, reconnectJitterMax: 0
+            )
+        )
+        let recorder401 = RemoteEventRecorder()
+        consumeRemoteEvents(client401.events(server: server()), into: recorder401)
+        _ = await eventuallySync(timeoutMs: 2_000) { recorder401.error != nil }
+        #expect(authHTTP2.calls == 0)
+        #expect((recorder401.error as? RemoteError)?.statusCode == 401)
+        await client401.stopLive()
     }
+
+    private func server() -> RemoteServer { directServer() }
 
     @Test("KimiDirectLink 解析 fragment token、拒绝非 origin 地址并生成稳定 id")
     func directLinkParsing() throws {

@@ -12,9 +12,25 @@ private final class InMemoryKimiCredentialStore: KimiCredentialStore, @unchecked
 }
 
 private final class FakeKimiAuthHTTP: KimiAuthHTTP, @unchecked Sendable {
-    var responses: [String: Data] = [:]
-    var error: (any Error)?
-    private(set) var calls: [(path: String, fields: [String: String], headers: [String: String])] = []
+    private let lock = NSLock()
+    private var responsesStorage: [String: Data] = [:]
+    private var errorStorage: (any Error)?
+    private var callsStorage: [(path: String, fields: [String: String], headers: [String: String])] = []
+
+    var responses: [String: Data] {
+        get { lock.lock(); defer { lock.unlock() }; return responsesStorage }
+        set { lock.lock(); defer { lock.unlock() }; responsesStorage = newValue }
+    }
+
+    var error: (any Error)? {
+        get { lock.lock(); defer { lock.unlock() }; return errorStorage }
+        set { lock.lock(); defer { lock.unlock() }; errorStorage = newValue }
+    }
+
+    var calls: [(path: String, fields: [String: String], headers: [String: String])] {
+        lock.lock(); defer { lock.unlock() }
+        return callsStorage
+    }
 
     func postForm(
         path: String,
@@ -22,15 +38,21 @@ private final class FakeKimiAuthHTTP: KimiAuthHTTP, @unchecked Sendable {
         headers: [String: String],
         allowErrorStatus: Bool
     ) async throws -> Data {
-        calls.append((path, fields, headers))
+        lock.lock()
+        callsStorage.append((path, fields, headers))
+        let error = errorStorage
+        let response = responsesStorage[path] ?? Data()
+        lock.unlock()
         if let error { throw error }
-        return responses[path] ?? Data()
+        return response
     }
 
     func reset() {
-        calls = []
-        error = nil
-        responses = [:]
+        lock.lock()
+        callsStorage = []
+        errorStorage = nil
+        responsesStorage = [:]
+        lock.unlock()
     }
 }
 
@@ -43,7 +65,8 @@ struct KimiAuthTests {
             refreshToken: refresh,
             accessToken: "a1",
             expiresAt: expiresAt ?? now.addingTimeInterval(3_600),
-            tokenType: "Bearer"
+            tokenType: "Bearer",
+            region: "mainland"
         )
     }
 
@@ -55,7 +78,8 @@ struct KimiAuthTests {
             http: http,
             credentials: store,
             deviceID: "device-1",
-            now: { [now] in now }
+            now: { [now] in now },
+            userDefaults: UserDefaults(suiteName: "KimiAuthTests.\(UUID().uuidString)")!
         )
     }
 

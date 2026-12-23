@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 import Testing
 
 @testable import Feral
@@ -12,7 +13,10 @@ struct KimiUploadAndAttachmentTests {
             credentials: TestKimiCredentialStore(testKimiCredential()),
             deviceID: "test-device"
         )
-        return KimiClient(server: testKimiServer(), auth: auth, session: MockRemoteServer.session())
+        return KimiClient(
+            server: testKimiServer(), auth: auth,
+            session: MockRemoteServer.session(), transport: FakeKimiTransport()
+        )
     }
 
     private func tempFile() throws -> URL {
@@ -132,11 +136,21 @@ struct KimiUploadAndAttachmentTests {
 
     @Test("fs:list 已带目录前缀的相对 path 不重复拼接")
     func fsListPathNormalization() async throws {
-        MockRemoteServer.json(#"{"code":0,"data":{"items":[{"path":"src/a.swift","name":"a.swift","kind":"file"}]}}"#)
-        let listing = try await client().listDirectory(
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/sessions/s1") {
+                return (200, Data(#"{"code":0,"data":{"id":"s1","cwd":"/repo","title":"A"}}"#.utf8))
+            }
+            return (200, Data(#"{"code":0,"data":{"items":[{"path":"src/a.swift","name":"a.swift","kind":"file"}],"truncated":false}}"#.utf8))
+        }
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+        let listing = try await client.listDirectory(
             server: testKimiServer(), directory: "/repo", path: "/repo/src"
         )
         #expect(listing.entries.first?.path == "/repo/src/a.swift")
+        #expect(MockRemoteServer.lastRequest?.url?.path.hasSuffix("/fs:list") == true)
     }
 
     @Test("历史非图片附件生成 fileID chip 并保留 promptIDs")
@@ -148,8 +162,8 @@ struct KimiUploadAndAttachmentTests {
            "attachments":[{"kind":"file","file_id":"f9","name":"a.pdf","media_type":"application/pdf"}]}
         ]}
         """#
-        let turn = try JSONDecoder().decode(KimiTurnDTO.self, from: Data(json.utf8))
-        let message = try #require(KimiMapping.messages(turn: turn, sessionID: "s1").first)
+        let turn = try JSONDecoder().decode(KimiKit.KimiTurn.self, from: Data(json.utf8))
+        let message = try #require(KimiBridgeMapper.messages(from: [turn], rootSessionID: "s1").first)
         #expect(message.promptIDs == ["msg_1"])
         #expect(message.files.first?.fileID == "f9")
         #expect(message.files.first?.name == "a.pdf")

@@ -45,9 +45,9 @@ struct KimiInteractionTests {
                       "tool_input_display":{"kind":"command","command":"npm test"}}},
           {"interaction_id":"i2","session_id":"s1","agent_id":"main",
            "created_at":"2026-12-09T01:00:00.000Z","tool_call_id":"t2","kind":"question",
-           "request":{"questions":[{"id":"q_0","question":"选哪个？","header":"方案",
-             "options":[{"id":"opt_0_0","label":"A"},{"id":"opt_0_1","label":"B"}],
-             "multi_select":false,"allow_other":true}]}}
+           "request":{"questions":[{"id":"q_0","question":"选哪个？","header":"方案","body":"正文说明",
+             "options":[{"id":"opt_0_0","label":"A","description":"选项 A 说明"},{"id":"opt_0_1","label":"B"}],
+             "multi_select":false,"allow_other":true,"other_label":"自己写"}]}}
         ]}}
         """#)
 
@@ -58,10 +58,14 @@ struct KimiInteractionTests {
         #expect(pending.permissions.first?.action.contains("Bash") == true)
         #expect(pending.permissions.first?.resources.contains("npm test") == true)
         #expect(pending.forms.map(\.id) == ["i2"])
+        #expect(pending.forms.first?.title == "选哪个？")
         let field = try #require(pending.forms.first?.fields.first)
         #expect(field.key == "q_0")
-        #expect(field.title == "方案")
+        #expect(field.title == "选哪个？")
+        #expect(field.description == "正文说明")
+        #expect(field.otherLabel == "自己写")
         #expect(field.options?.map(\.value) == ["opt_0_0", "opt_0_1"])
+        #expect(field.options?.first?.description == "选项 A 说明")
         #expect(field.custom == true)
     }
 

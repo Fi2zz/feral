@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 
 /// 服务端 SSE 事件。未知类型由解码层折叠成 `.ignored`，不打断事件流。
 nonisolated enum RemoteEvent: Equatable, Sendable {
@@ -35,6 +36,39 @@ nonisolated enum RemoteEvent: Equatable, Sendable {
     case agentState(sessionID: String, model: String?, thinking: String?, permissionMode: String?)
     case swarmModeUpdated(sessionID: String, enabled: Bool, revision: Int?)
     case ignored
+    case inboxReplaced(sessionID: String, items: [RemoteInboxItem])
+    case todoUpdated(sessionID: String, agentID: String, items: [KimiTodoItem])
+    case goalUpdated(sessionID: String, goal: KimiGoal?)
+    case kimiProfileUpdated(
+        sessionID: String,
+        model: String?,
+        thinking: String?,
+        permissionMode: String?,
+        planMode: Bool?,
+        compacting: Bool,
+        pendingCompactionPromptID: String?,
+        pendingCompactionInstruction: String?,
+        towerMode: Bool?,
+        missingModel: String?,
+        profileRevision: Int?,
+        agentStatus: String?
+    )
+    case turnRetryUpdated(sessionID: String, attempt: Int?, maxAttempts: Int?, delayMs: Int?, message: String?)
+    case kimiNotice(sessionID: String, level: String, title: String, detail: String?, code: String?)
+    case turnOutcome(
+        sessionID: String,
+        turnID: String?,
+        outcome: String,
+        endReason: String?,
+        errorMessage: String?,
+        continuation: String?,
+        kind: String
+    )
+    case turnsRemoved(sessionID: String, turnIDs: [String])
+    case interactionsChanged(sessionID: String, removedIDs: [String], hasPendingHint: Bool)
+    case kimiAgentEnded(sessionID: String, agentID: String)
+    case sessionUpserted(RemoteSession)
+    case modelsInvalidated
 }
 
 nonisolated enum RemoteEventDecoder {

@@ -365,7 +365,7 @@ struct RemotePairingView: View {
             case .invalid:
                 kimiConnection.cancel()
                 kimiError = KimiRemoteQR.invalidMessage
-            case let .connect(deviceID):
+            case let .connect(deviceID, _):
                 connectKimiScanned(deviceID: deviceID)
             case .waitForLogin:
                 clearKimiErrors()

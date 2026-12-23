@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 import Testing
 
 @testable import Feral
@@ -108,8 +109,8 @@ struct KimiSwarmCommandTests {
     @Test("refs 乱序时按 1-based swarm_index 对齐任务项，mergeSubagent 同步实时摘要")
     func alignsSummariesBySwarmIndex() {
         let refs = [
-            KimiAgentRefDTO(agentID: "m2", role: "member", swarmIndex: 2),
-            KimiAgentRefDTO(agentID: "m1", role: "member", swarmIndex: 1),
+            KimiAgentRef(agentId: "m2", role: "member", swarmIndex: 2),
+            KimiAgentRef(agentId: "m1", role: "member", swarmIndex: 1),
         ]
         let layout = KimiSubagentSupport.swarmLayout(
             refs: refs, sessionID: "s1", input: .object(["items": .array([.string("任务A"), .string("任务B")])])

@@ -15,7 +15,8 @@ struct KimiSubagentLiveFlowTests {
 
     private func client() -> KimiClient {
         KimiClient(
-            server: testKimiServer(), auth: auth(), session: MockRemoteServer.session()
+            server: testKimiServer(), auth: auth(),
+            session: MockRemoteServer.session(), transport: FakeKimiTransport()
         )
     }
 
@@ -31,25 +32,28 @@ struct KimiSubagentLiveFlowTests {
         }
     }
 
-    @Test("发现 agent_refs 后增量订阅新 agent，增量失败不中断主连接且不重试")
+    @Test("发现 agent_refs 后增量订阅新 agent，增量被永久拒绝不影响主会话 ack 且桥不重复发现订阅")
     func subscribesDiscoveredAgents() async throws {
-        let transport = FakeKimiTransport()
-        let live = KimiLive(
-            server: testKimiServer(), auth: auth(), transport: transport, clientID: "client-1"
-        )
-        let stream = live.events()
-        let consumer = _Concurrency.Task {
-            do { for try await _ in stream {} } catch {}
-        }
-        await live.focus(sessionID: "s1")
-        try await _Concurrency.Task.sleep(for: .milliseconds(100))
-        let mainBatches = sentSubscribes(transport, containing: "main")
-        if let mainRequestID = mainBatches.last?["request_id"] as? String {
-            transport.push(#"{"type":"response","request_id":"\#(mainRequestID)","code":0}"#)
-        }
-        try await _Concurrency.Task.sleep(for: .milliseconds(60))
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
 
-        transport.push(#"""
+        // 确认 main 初始批次 ack
+        var mainRequestID: String?
+        for _ in 0..<100 where mainRequestID == nil {
+            mainRequestID = mainSubscribeRequestID(harness.transport)
+            if mainRequestID == nil { try await _Concurrency.Task.sleep(for: .milliseconds(10)) }
+        }
+        let mainID = try #require(mainRequestID)
+        harness.push(#"{"type":"response","request_id":"\#(mainID)","code":0}"#)
+        var acked = false
+        for _ in 0..<100 where !acked {
+            acked = await harness.client.liveStatusSnapshot().subscriptionAcknowledged
+            if !acked { try await _Concurrency.Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(acked)
+
+        harness.push(#"""
         {"type":"item.started","session_id":"s1","agent_id":"main","turn_id":"t1",
          "item":{"type":"tool_call","item_id":"tc1","step_index":0,"name":"Agent","status":"running",
                  "display":{"kind":"agent_call","agent_name":"explore","prompt":"查代码"}}}
@@ -58,27 +62,39 @@ struct KimiSubagentLiveFlowTests {
         {"type":"item.updated","session_id":"s1","agent_id":"main","turn_id":"t1","item_id":"tc1",
          "set":{"agent_refs":[{"agent_id":"child-1","role":"child"}]}}
         """#
-        transport.push(update)
-        try await _Concurrency.Task.sleep(for: .milliseconds(120))
+        harness.push(update)
 
-        let batches = sentSubscribes(transport, containing: "child-1")
-        #expect(batches.count == 1)
-        #expect(Set(batches.first?["agent_ids"] as? [String] ?? []) == ["main", "child-1"])
-        guard let requestID = batches.first?["request_id"] as? String else {
-            Issue.record("缺少 request_id"); consumer.cancel(); return
+        let gotBatch = await harness.waitFor {
+            sentSubscribes(harness.transport, containing: "child-1").count >= 1
         }
-        transport.push(#"{"type":"response","request_id":"\#(requestID)","code":40001,"msg":"bad agent"}"#)
+        #expect(gotBatch)
+        let batches = sentSubscribes(harness.transport, containing: "child-1")
+        #expect(batches.count == 1)
+        // K5 增量订阅只带本次新增 agent_id（区别于旧版每次带全量）
+        #expect(Set(batches.first?["agent_ids"] as? [String] ?? []) == ["child-1"])
+
+        let requestID = try #require(batches.first?["request_id"] as? String)
+        harness.push(#"{"type":"response","request_id":"\#(requestID)","code":40001,"msg":"bad agent"}"#)
         try await _Concurrency.Task.sleep(for: .milliseconds(80))
 
-        let snapshot = await live.statusSnapshot()
+        let snapshot = await harness.client.liveStatusSnapshot()
         #expect(snapshot.subscriptionAcknowledged)
-        #expect(snapshot.lastError == nil)
+        #expect(!harness.recorder.finished, "增量 agent 永久拒绝不应中断外层流")
 
-        transport.push(update)
+        harness.push(update)
         try await _Concurrency.Task.sleep(for: .milliseconds(100))
-        #expect(sentSubscribes(transport, containing: "child-1").count == 1)
-        consumer.cancel()
-        await live.stop()
+        #expect(sentSubscribes(harness.transport, containing: "child-1").count == 1)
+    }
+
+    private func mainSubscribeRequestID(_ transport: FakeKimiTransport) -> String? {
+        transport.sent.reversed().compactMap { text -> String? in
+            guard let data = text.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  object["type"] as? String == "subscribe",
+                  let ids = object["agent_ids"] as? [String], ids.contains("main")
+            else { return nil }
+            return object["request_id"] as? String
+        }.first
     }
 
     @Test("子 key messagesPage 请求对应 agent 的 turns 接口")
@@ -99,7 +115,7 @@ struct KimiSubagentLiveFlowTests {
         #expect(page.messages.map(\.text) == ["处理中"])
     }
 
-    @Test("子 key interrupt 带 agent_id 停止子代理，根 session 仍发空 body")
+    @Test("子 key interrupt 带 agent_id 停止子代理，根 session 发空 agent_id body")
     func childInterrupt() async throws {
         MockRemoteServer.respond { request in
             #expect(request.url?.path.hasSuffix("/api/v1/sessions/s1:cancel") == true)
@@ -112,6 +128,11 @@ struct KimiSubagentLiveFlowTests {
         #expect(json?["agent_id"] as? String == "child-1")
 
         try await client().interrupt(server: testKimiServer(), sessionID: "s1")
-        #expect(MockRemoteServer.body(of: MockRemoteServer.lastRequest) == nil)
+        let rootBody = MockRemoteServer.body(of: MockRemoteServer.lastRequest)
+        if let rootBody, !rootBody.isEmpty {
+            let rootJSON = (try? JSONSerialization.jsonObject(with: rootBody)) as? [String: Any]
+            #expect(rootJSON?.isEmpty == true)
+            #expect(rootJSON?["agent_id"] == nil)
+        }
     }
 }

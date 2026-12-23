@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 
 /// 远程电脑的协议类型。旧钥匙串数据没有这个字段，按 OpenCode 解码。
 nonisolated enum RemoteProvider: String, Codable, Sendable {
@@ -13,13 +14,31 @@ nonisolated struct RemoteCapabilities: Equatable, Sendable {
     var mcpToggle: Bool
     var globalTextSearch: Bool
     var subagentSessions: Bool
+    var localUnread: Bool
+
+    init(
+        readReceipts: Bool,
+        agentSwitching: Bool,
+        mcpToggle: Bool,
+        globalTextSearch: Bool,
+        subagentSessions: Bool,
+        localUnread: Bool = false
+    ) {
+        self.readReceipts = readReceipts
+        self.agentSwitching = agentSwitching
+        self.mcpToggle = mcpToggle
+        self.globalTextSearch = globalTextSearch
+        self.subagentSessions = subagentSessions
+        self.localUnread = localUnread
+    }
 
     static let openCode = Self(
         readReceipts: true,
         agentSwitching: true,
         mcpToggle: true,
         globalTextSearch: true,
-        subagentSessions: true
+        subagentSessions: true,
+        localUnread: false
     )
 
     static let kimiCode = Self(
@@ -27,7 +46,8 @@ nonisolated struct RemoteCapabilities: Equatable, Sendable {
         agentSwitching: false,
         mcpToggle: false,
         globalTextSearch: false,
-        subagentSessions: true
+        subagentSessions: true,
+        localUnread: true
     )
 
     static func forProvider(_ provider: RemoteProvider) -> Self {
@@ -35,6 +55,14 @@ nonisolated struct RemoteCapabilities: Equatable, Sendable {
         case .opencode: .openCode
         case .kimiCode: .kimiCode
         }
+    }
+
+    func applyingKimiGates(_ gates: KimiKit.KimiGates?) -> RemoteCapabilities {
+        var copy = self
+        copy.mcpToggle = gates?.canUseMCPEntries ?? false
+        copy.localUnread = true
+        copy.agentSwitching = false
+        return copy
     }
 }
 
@@ -212,6 +240,16 @@ nonisolated struct RemoteServerInfo: Decodable, Equatable, Sendable {
     var product: String? = nil
     var kapVersion: String? = nil
     var capabilities: KimiCapabilities? = nil
+    var experimentalFlags: [String: Bool]? = nil
+    var homeDir: String? = nil
+
+    var kimiGates: KimiKit.KimiGates {
+        KimiKit.KimiGates(
+            capabilities: capabilities,
+            serverVersion: version,
+            experimentalFlags: experimentalFlags ?? [:]
+        )
+    }
 
     /// 带 token 的已配对 server 只可能是同一台；无 token 的手动地址要求地址列表有交集。
     func identifies(_ server: RemoteServer) -> Bool {
@@ -279,6 +317,16 @@ nonisolated struct RemoteSession: Hashable, Identifiable, Sendable, Codable {
     var agent: String? = nil
     var cost: Double? = nil
     var parentID: String?
+    var activity: String? = nil
+    var pendingInteraction: String? = nil
+    var lastTurnOutcome: String? = nil
+    var lastPrompt: String? = nil
+    var worktreeStatus: String? = nil
+    var worktreeBranch: String? = nil
+    var worktreePath: String? = nil
+    var worktreeFailureSummary: String? = nil
+
+    var isBackgroundBusy: Bool { activity == "background" }
 
     var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -339,17 +387,18 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
     /// 这台电脑给该模型提供的思考强度（OpenCode 的 reasoning variants）。
     /// 空数组表示该模型不支持调节。
     var variants: [String] = []
+    var explicitID: String? = nil
 
-    var id: String { "\(providerID)/\(modelID)" }
+    var id: String { explicitID ?? "\(providerID)/\(modelID)" }
 
     /// 会话里的 model ref 可能带 provider 前缀，和 `id` / `modelID` 不一致。
     func matches(_ ref: String?) -> Bool {
         guard let ref, !ref.isEmpty else { return false }
-        return ref == modelID || ref == id || ref == catalogID
+        return ref == modelID || ref == id || ref == catalogID || ref == explicitID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case providerID, modelID, name, catalogID, contextLimit, variants
+        case providerID, modelID, name, catalogID, contextLimit, variants, explicitID
     }
 
     init(
@@ -358,7 +407,8 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
         name: String,
         catalogID: String? = nil,
         contextLimit: Int? = nil,
-        variants: [String] = []
+        variants: [String] = [],
+        explicitID: String? = nil
     ) {
         self.providerID = providerID
         self.modelID = modelID
@@ -366,6 +416,7 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
         self.catalogID = catalogID
         self.contextLimit = contextLimit
         self.variants = variants
+        self.explicitID = explicitID
     }
 
     /// 旧缓存没有 variants 字段，按空数组读，避免整份目录解码失败。
@@ -377,6 +428,7 @@ nonisolated struct RemoteModelInfo: Codable, Equatable, Identifiable, Sendable {
         catalogID = try container.decodeIfPresent(String.self, forKey: .catalogID)
         contextLimit = try container.decodeIfPresent(Int.self, forKey: .contextLimit)
         variants = try container.decodeIfPresent([String].self, forKey: .variants) ?? []
+        explicitID = try container.decodeIfPresent(String.self, forKey: .explicitID)
     }
 }
 
@@ -385,6 +437,19 @@ nonisolated struct RemoteContextUsage: Equatable, Sendable {
     var tokens: Int
     var modelProviderID: String?
     var modelID: String?
+    var maxTokens: Int? = nil
+
+    init(
+        tokens: Int,
+        modelProviderID: String? = nil,
+        modelID: String? = nil,
+        maxTokens: Int? = nil
+    ) {
+        self.tokens = tokens
+        self.modelProviderID = modelProviderID
+        self.modelID = modelID
+        self.maxTokens = maxTokens
+    }
 }
 
 nonisolated struct RemoteMessagesPage: Equatable, Sendable {
@@ -480,6 +545,20 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     var subagentItemSummaries: [String] = []
     /// 本轮实际写入/修改的文件；只读工具不填，用于文档卡片识别。
     var changedFiles: [String] = []
+    var errorText: String? = nil
+    var stage: String? = nil
+    var media: [KimiToolMediaItem] = []
+    var note: String? = nil
+    var mcpOAuthURL: String? = nil
+    var displayKind: String? = nil
+    var writeContent: String? = nil
+    var skillName: String? = nil
+    var skillArgs: String? = nil
+    var todoItems: [KimiTodoItem]? = nil
+    var planMarkdown: String? = nil
+    var planReviewState: String? = nil
+    var progressTitle: String? = nil
+    var fieldsJSON: String? = nil
 
     var isSubagentCall: Bool {
         let name = name.lowercased()
@@ -563,6 +642,18 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
     /// 服务端时间戳（毫秒）。一轮回答由多条 assistant 消息组成，用它们算总耗时。
     var createdMilliseconds: Double? = nil
     var completedMilliseconds: Double? = nil
+    var sourceTurnID: String? = nil
+    var turnNumber: Int? = nil
+    var ordinal: Int? = nil
+    var kindHint: String? = nil
+    var badges: [String] = []
+    var skillBadge: String? = nil
+    var progressTitle: String? = nil
+    var severity: String? = nil
+    var previewText: String? = nil
+    var summaryMarkdown: String? = nil
+    var tokenUsageText: String? = nil
+    var canUndo: Bool = false
 
     init(
         id: String,
@@ -578,7 +669,19 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
         durationMilliseconds: Int64? = nil,
         createdMilliseconds: Double? = nil,
         completedMilliseconds: Double? = nil,
-        promptIDs: [String] = []
+        promptIDs: [String] = [],
+        sourceTurnID: String? = nil,
+        turnNumber: Int? = nil,
+        ordinal: Int? = nil,
+        kindHint: String? = nil,
+        badges: [String] = [],
+        skillBadge: String? = nil,
+        progressTitle: String? = nil,
+        severity: String? = nil,
+        previewText: String? = nil,
+        summaryMarkdown: String? = nil,
+        tokenUsageText: String? = nil,
+        canUndo: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -594,6 +697,18 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
         self.createdMilliseconds = createdMilliseconds
         self.completedMilliseconds = completedMilliseconds
         self.promptIDs = promptIDs
+        self.sourceTurnID = sourceTurnID
+        self.turnNumber = turnNumber
+        self.ordinal = ordinal
+        self.kindHint = kindHint
+        self.badges = badges
+        self.skillBadge = skillBadge
+        self.progressTitle = progressTitle
+        self.severity = severity
+        self.previewText = previewText
+        self.summaryMarkdown = summaryMarkdown
+        self.tokenUsageText = tokenUsageText
+        self.canUndo = canUndo
     }
 }
 
@@ -758,11 +873,11 @@ nonisolated enum RemoteActivitySummary {
             .command
         case "edit", "write", "patch", "multiedit", "apply_patch", "str_replace", "create":
             .edit
-        case "read", "view", "cat", "open":
+        case "read", "view", "cat", "open", "readmediafile", "read_media_file":
             .read
-        case "grep", "glob", "list", "ls", "search", "find":
+        case "grep", "glob", "list", "ls", "search", "find", "websearch", "web_search":
             .search
-        case "webfetch", "fetch", "curl", "http":
+        case "webfetch", "fetch", "curl", "http", "fetchurl", "web_fetch", "fetch_url":
             .fetch
         default:
             .other
@@ -831,6 +946,7 @@ nonisolated struct RemotePromptReceipt: Equatable, Sendable {
     var promptID: String
     var userMessageID: String?
     var status: RemotePromptStatus
+    var wasAborted: Bool = false
 }
 
 nonisolated struct RemotePromptRequest {
@@ -863,6 +979,18 @@ nonisolated struct RemoteInboxItem: Equatable, Identifiable, Sendable, Codable {
     var text: String
     var delivery: RemoteDelivery
     var isCompaction: Bool
+    var promptID: String? = nil
+}
+
+nonisolated struct RemotePlanOption: Equatable, Identifiable, Sendable {
+    var label: String
+    var detail: String? = nil
+    var id: String { label }
+
+    init(label: String, detail: String? = nil) {
+        self.label = label
+        self.detail = detail
+    }
 }
 
 nonisolated struct RemotePermissionRequest: Equatable, Identifiable, Sendable {
@@ -872,6 +1000,21 @@ nonisolated struct RemotePermissionRequest: Equatable, Identifiable, Sendable {
     var resources: [String]
     var save: [String]?
     var diff: String? = nil
+    var sourceAgentID: String? = nil
+    var displayKind: String? = nil
+    var writeContent: String? = nil
+    var commandCWD: String? = nil
+    var planMarkdown: String? = nil
+    var planOptions: [RemotePlanOption]? = nil
+    var approvalRisk: String? = nil
+    var approvalReason: String? = nil
+    var expiresAt: Date? = nil
+    var goalObjective: String? = nil
+    var goalCriterion: String? = nil
+    var isGoalStart: Bool = false
+    var supportsSessionScope: Bool = true
+    var dangerWarnings: [String] = []
+    var originalToolInput: String? = nil
 }
 
 nonisolated struct RemoteFormOption: Equatable, Identifiable, Sendable {
@@ -899,6 +1042,8 @@ nonisolated struct RemoteFormField: Equatable, Identifiable, Sendable {
     var options: [RemoteFormOption]?
     var custom: Bool?
     var defaultValue: RemoteFormValue?
+    var otherLabel: String? = nil
+    var otherDescription: String? = nil
     var id: String { key }
 }
 
@@ -974,20 +1119,31 @@ nonisolated struct RemoteError: LocalizedError, Equatable, Sendable {
     var code: Int?
     var urlErrorCode: Int?
     var endpointUnavailable: Bool
+    var detailsJSON: String?
+    var errorDataJSON: String?
 
     var errorDescription: String? { message }
+
+    var isInteractionGone: Bool {
+        if let code { return [40902, 40404, 41001, 41002].contains(code) }
+        return statusCode == 409 || statusCode == 410
+    }
 
     init(
         _ message: String,
         statusCode: Int? = nil,
         code: Int? = nil,
         urlErrorCode: Int? = nil,
-        endpointUnavailable: Bool = false
+        endpointUnavailable: Bool = false,
+        detailsJSON: String? = nil,
+        errorDataJSON: String? = nil
     ) {
         self.message = message
         self.statusCode = statusCode
         self.code = code
         self.urlErrorCode = urlErrorCode
         self.endpointUnavailable = endpointUnavailable
+        self.detailsJSON = detailsJSON
+        self.errorDataJSON = errorDataJSON
     }
 }

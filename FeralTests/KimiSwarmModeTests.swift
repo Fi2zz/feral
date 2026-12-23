@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 import Testing
 
 @testable import Feral
@@ -14,15 +15,33 @@ struct KimiSwarmModeTests {
         )
     }
 
-    @Test("agent 帧解析 swarm_mode 与 profile_revision")
-    func agentFrameCarriesSwarmMode() {
-        var router = KimiFrameRouter()
-        router.focus("s1")
-        let events = router.handle(#"""
+    @Test("agent 帧经桥接解析 swarm_mode 与 profile_revision")
+    func agentFrameCarriesSwarmMode() async throws {
+        let transport = FakeKimiTransport()
+        let client = KimiClient(
+            server: testKimiServer(), auth: auth(), session: MockRemoteServer.session(),
+            transport: transport
+        )
+        let recorder = RemoteEventRecorder()
+        let consumer = consumeRemoteEvents(client.events(server: testKimiServer()), into: recorder)
+        defer {
+            consumer.cancel()
+            _Concurrency.Task { await client.stopLive() }
+        }
+        await client.focusSession("s1")
+        for _ in 0..<100 where transport.openCount < 1 {
+            try await _Concurrency.Task.sleep(for: .milliseconds(10))
+        }
+        transport.push(#"""
         {"type":"agent","session_id":"s1","agent_id":"main","model":"k2","swarm_mode":true,"profile_revision":4}
         """#)
-        #expect(events.count == 2)
-        #expect(events.last == .swarmModeUpdated(sessionID: "s1", enabled: true, revision: 4))
+        let ok = await eventuallySync {
+            recorder.events.contains(.swarmModeUpdated(sessionID: "s1", enabled: true, revision: 4))
+        }
+        #expect(ok)
+        #expect(recorder.events.contains(.agentState(
+            sessionID: "s1", model: "k2", thinking: nil, permissionMode: nil
+        )))
     }
 
     @Test("setSwarmMode 发 profile agent_config.swarm_mode 并读取返回状态")
@@ -106,7 +125,7 @@ struct KimiSwarmModeTests {
 
     @Test("AgentSwarm 多个 member refs 展开为独立成员卡且 phase/任务互不串扰")
     func swarmMemberCards() throws {
-        let item = try JSONDecoder().decode(KimiItemDTO.self, from: Data(#"""
+        let item = try JSONDecoder().decode(KimiItem.self, from: Data(#"""
         {"type":"tool_call","item_id":"sw1","step_index":0,"name":"AgentSwarm","status":"ended",
          "outcome":"completed","input":{"description":"调研","items":["查登录","查支付"]},
          "display":{"kind":"agent_call","agent_name":"swarm (2 subagents)","prompt":"调研"},
@@ -115,7 +134,8 @@ struct KimiSwarmModeTests {
            {"agent_id":"m2","role":"member","swarm_index":2}
          ]}
         """#.utf8))
-        let tool = KimiMapping.tool(from: item, sessionID: "s1")
+        let vm = KimiToolPresenter.viewModel(from: item, sessionID: "s1")
+        let tool = KimiBridgeMapper.tool(from: vm, rootSessionID: "s1", sourceItem: item)
         #expect(tool.subagentSessionIDs == ["s1::m1", "s1::m2"])
 
         let cards = RemoteSubagentPresenter.cards(

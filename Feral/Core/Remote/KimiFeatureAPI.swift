@@ -1,0 +1,191 @@
+import Foundation
+import KimiKit
+
+/// `KimiFeatureAPI.updateProfile` 返回类型（K4 包内 `KimiProfileResult`：`session`/`agent` 均可选）。
+typealias KimiProfileUpdateResult = KimiKit.KimiProfileResult
+
+/// Kimi 专属高级能力门面。由 `KimiBridgeClient` 实现；调用方通过 `api.kimiFeature` 获取。
+/// 所有协议返回/参数的 KimiKit 模型均直接来自 `KimiKit`（View 侧 `import KimiKit` 即可使用）。
+protocol KimiFeatureAPI: Sendable {
+    // 1. 连接与门控信息
+    func kimiGates(server: RemoteServer) async -> KimiKit.KimiGates
+    func kimiMeta(server: RemoteServer) async -> KimiKit.KimiMeta?
+    func liveStatusSnapshot() async -> KimiKit.KimiLiveStatus
+
+    // 2. 会话模式与 profile
+    func updateProfile(
+        server: RemoteServer, sessionID: String, model: String?, thinking: String?,
+        permissionMode: String?, planMode: Bool?, swarmMode: Bool?
+    ) async throws -> KimiProfileUpdateResult
+    func compactSession(
+        server: RemoteServer, sessionID: String, instruction: String?
+    ) async throws -> (acceptedAs: String?, promptID: String)
+    func continueSession(server: RemoteServer, sessionID: String) async throws
+    func undoTurn(server: RemoteServer, sessionID: String, turnID: String) async throws -> [String]
+    func forkSessionAtTurn(
+        server: RemoteServer, sessionID: String, title: String?, turnIndex: Int?
+    ) async throws -> RemoteSession
+    func cancelScheduledCompaction(server: RemoteServer, sessionID: String, promptID: String) async throws
+    func reloadSession(server: RemoteServer, sessionID: String) async throws -> RemoteSession
+    func generateSessionTitle(
+        server: RemoteServer, sessionID: String, force: Bool, source: String
+    ) async throws -> String
+    func setArchivedBatch(
+        server: RemoteServer, ids: [String], archived: Bool
+    ) async throws -> (succeeded: Int, failed: Int)
+
+    // 3. 队列高级操作
+    func moveQueueItem(
+        server: RemoteServer, sessionID: String, promptID: String, beforePromptID: String?
+    ) async throws
+    func steerQueuedPrompts(server: RemoteServer, sessionID: String, promptIDs: [String]) async throws
+    func abortQueueItem(server: RemoteServer, sessionID: String, promptID: String) async throws
+
+    // 4. 交互审批扩展
+    func replyApprovalBody(
+        server: RemoteServer, sessionID: String, interactionID: String, body: [String: Any]
+    ) async throws
+    func replyQuestionRaw(
+        server: RemoteServer, sessionID: String, interactionID: String, body: [String: Any]
+    ) async throws
+    func replyPermissionFull(
+        server: RemoteServer, sessionID: String, requestID: String,
+        decision: RemotePermissionDecision, message: String?, cancelled: Bool
+    ) async throws
+
+    // 5. Goal 控制
+    func createGoal(
+        server: RemoteServer, sessionID: String, objective: String, initialPromptText: String?
+    ) async throws
+    func controlGoal(server: RemoteServer, sessionID: String, action: String) async throws
+    func editGoal(server: RemoteServer, sessionID: String, objective: String) async throws
+
+    // 6. 技能与工具
+    func listSkills(
+        server: RemoteServer, sessionID: String?, workspaceID: String?
+    ) async throws -> [KimiSkill]
+    func activateSkill(
+        server: RemoteServer, sessionID: String, skill: KimiSkill, args: String?, promptID: String?
+    ) async throws -> String
+    func sessionTools(server: RemoteServer, sessionID: String) async throws -> [KimiAgentToolInfo]
+
+    // 7. 子代理补充与旁路 :btw
+    func promptSubagent(
+        server: RemoteServer, sessionID: String, agentID: String, text: String, messageID: String
+    ) async throws -> RemotePromptReceipt
+    func startBtw(server: RemoteServer, sessionID: String) async throws -> String
+    func closeAgent(server: RemoteServer, sessionID: String, agentID: String) async throws
+    func addLiveAgents(server: RemoteServer, sessionID: String, agentIDs: [String]) async
+    func removeLiveAgents(server: RemoteServer, sessionID: String, agentIDs: [String]) async
+    func subagentTurnsMessages(
+        server: RemoteServer, sessionID: String, agentID: String, beforeOrdinal: Int?
+    ) async throws -> (messages: [RemoteMessage], nextCursor: String?)
+
+    // 8. 预测下一步建议
+    func predictPrompt(
+        server: RemoteServer, sessionID: String, expectedTurnID: Int
+    ) async throws -> String?
+    func cancelPredictPrompt(server: RemoteServer, sessionID: String, predictionID: String) async
+
+    // 9. 文件、Git、代码搜索与 diff、上下文
+    func gitStatus(server: RemoteServer, sessionID: String, root: String?) async throws -> KimiGitStatus
+    func fileGitDiff(
+        server: RemoteServer, sessionID: String, path: String, root: String?
+    ) async throws -> KimiFileDiff
+    func grepFiles(
+        server: RemoteServer, sessionID: String, pattern: String, regex: Bool, caseSensitive: Bool
+    ) async throws -> KimiGrepResult
+    func fileHistoryChanges(
+        server: RemoteServer, sessionID: String, turnNumber: Int
+    ) async throws -> KimiFileHistoryChanges
+    func fileHistoryTextContent(
+        server: RemoteServer, sessionID: String, turnNumber: Int, path: String, phase: String
+    ) async throws -> (text: String?, isBinary: Bool, isUnavailable: Bool, fileExists: Bool)
+    func contextSummary(
+        server: RemoteServer, sessionID: String, agentID: String?
+    ) async throws -> KimiContextSummary
+    func contextItemsPage(
+        server: RemoteServer, sessionID: String, agentID: String?, roles: [String]?,
+        offset: Int, limit: Int
+    ) async throws -> (items: [KimiContextItemSummary], hasMore: Bool, total: Int)
+    func contextItemDetailText(
+        server: RemoteServer, sessionID: String, itemID: String, agentID: String?
+    ) async throws -> String
+    func sessionWarnings(server: RemoteServer, sessionID: String) async throws -> [String]
+    func downloadFileData(
+        server: RemoteServer, fileID: String, range: String?
+    ) async throws -> (data: Data, mime: String?, filename: String?, etag: String?)
+    func downloadWorkspaceFileData(
+        server: RemoteServer, sessionID: String, relativePath: String, range: String?
+    ) async throws -> (data: Data, statusCode: Int, mime: String?, etag: String?)
+
+    // 10. 设备/用量/账号/设置/管理
+    func authServerStatus(server: RemoteServer) async throws -> KimiAuthServerStatus
+    func urlMetadata(server: RemoteServer, url: String) async throws -> (title: String?, siteName: String?)
+    func uiPreferences(server: RemoteServer) async throws -> (revision: Int, values: [String: JSONValue])
+    func patchUIPreferences(server: RemoteServer, ops: [[String: Any]], clientID: String) async throws -> Int
+    func importableSessions(
+        server: RemoteServer, target: String, query: String?
+    ) async throws -> [KimiSession]
+    func importSessions(server: RemoteServer, ids: [String], target: String) async throws
+    func globalAgentsMD(server: RemoteServer) async throws -> (path: String, content: String, revision: String)
+    func saveGlobalAgentsMD(
+        server: RemoteServer, path: String, content: String, revision: String
+    ) async throws -> String
+    func mcpConfigEntries(server: RemoteServer) async throws -> [KimiMCPServerInfo]
+    func mcpEntries(server: RemoteServer) async throws -> [KimiMCPEntry]
+    func setMCPEntryEnabled(
+        server: RemoteServer, target: [String: Any], name: String, enabled: Bool
+    ) async throws
+    func trustWorkspace(server: RemoteServer, workspaceID: String) async throws
+    func worktreeBranches(server: RemoteServer, workspaceID: String) async throws -> KimiGitBranches
+    func createSessionInWorkspace(
+        server: RemoteServer, workspaceID: String?, directory: String, title: String?,
+        model: String?, thinking: String?, planMode: Bool?, swarmMode: Bool?,
+        worktree: KimiWorktreeRequest?
+    ) async throws -> RemoteSession
+    func worktreeAction(
+        server: RemoteServer, sessionID: String, action: String, useRemote: Bool?, includeLocalChanges: Bool?
+    ) async throws -> RemoteSession
+    func inspectWorktrees(server: RemoteServer, paths: [String]) async throws -> [KimiWorktreeInspection]
+    func deleteSessionWithWorktree(
+        server: RemoteServer, sessionID: String, removeWorktree: Bool, deleteBranch: Bool
+    ) async throws -> String?
+    func quotaCards(
+        server: RemoteServer, pageSize: Int, pageToken: String?
+    ) async throws -> KimiQuotaResetCardsPage
+    func quotaEligibility(server: RemoteServer, cardID: String) async throws -> KimiQuotaCardEligibility
+    func useQuotaCard(server: RemoteServer, cardID: String) async throws -> KimiQuotaResetUseResult
+    func feedbackUpDown(
+        server: RemoteServer, sessionID: String, turnID: String, rating: String, replyID: String?
+    ) async throws -> Int
+    func feedbackCancel(server: RemoteServer, feedbackID: Int) async throws
+    func feedbackDetails(
+        server: RemoteServer, feedbackID: Int, reasons: [String], content: String
+    ) async throws
+    func fetchKAPUsageSnapshot(server: RemoteServer) async throws -> KimiUsageSnapshot
+    func takeoverSession(server: RemoteServer, sessionID: String) async throws
+    func stopSessionWithResult(
+        server: RemoteServer, sessionID: String, includeBackground: Bool
+    ) async throws -> Bool
+
+    // 设备管理（内部强制 currentDeviceID = server.deviceID 且 force: false 保护当前连接）
+    func listManagedDevices(server: RemoteServer) async throws -> KimiDeviceList
+    func renameDevice(server: RemoteServer, id: String, alias: String) async throws
+    func deactivateDevice(server: RemoteServer, id: String) async throws
+    func deleteDevice(server: RemoteServer, id: String) async throws
+}
+
+extension KimiFeatureAPI {
+    func feedbackUpDown(
+        server: RemoteServer, sessionID: String, turnID: String, rating: String
+    ) async throws -> Int {
+        try await feedbackUpDown(
+            server: server, sessionID: sessionID, turnID: turnID, rating: rating, replyID: nil
+        )
+    }
+
+    func quotaCards(server: RemoteServer) async throws -> KimiQuotaResetCardsPage {
+        try await quotaCards(server: server, pageSize: 50, pageToken: nil)
+    }
+}

@@ -46,11 +46,10 @@ extension KimiRESTClient {
         if usePut {
             let encPID = Self.encodePathSegment(request.promptID)
             let putPath = "/api/v1/sessions/\(encSID)/prompts/\(encPID)"
-            var body = try KimiPromptBuilder.promptBody(
-                promptID: request.promptID,
+            var body = try Self.makePromptBody(
+                request: request,
                 input: input,
                 delivery: request.delivery,
-                includeSkillsAndAgent: true,
                 legacyIncludePromptID: false
             )
             if let disabledTools = request.disabledTools {
@@ -96,11 +95,10 @@ extension KimiRESTClient {
         let path = isSteer
             ? "/api/v1/sessions/\(encSID)/steer"
             : "/api/v1/sessions/\(encSID)/prompts"
-        var body = try KimiPromptBuilder.promptBody(
-            promptID: request.promptID,
+        var body = try Self.makePromptBody(
+            request: request,
             input: input,
             delivery: nil,
-            includeSkillsAndAgent: true,
             legacyIncludePromptID: true
         )
         if let disabledTools = request.disabledTools {
@@ -117,6 +115,75 @@ extension KimiRESTClient {
         )
         if receipt.promptID.isEmpty { receipt.promptID = request.promptID }
         return receipt
+    }
+
+    private nonisolated static func makePromptBody(
+        request: KimiPromptSubmission,
+        input: KimiPromptInput,
+        delivery: String?,
+        legacyIncludePromptID: Bool
+    ) throws -> [String: Any] {
+        guard let raw = request.rawContentBlocksData else {
+            return try KimiPromptBuilder.promptBody(
+                promptID: request.promptID,
+                input: input,
+                delivery: delivery,
+                includeSkillsAndAgent: true,
+                legacyIncludePromptID: legacyIncludePromptID
+            )
+        }
+        guard KimiPromptBuilder.isValidPromptID(request.promptID) else {
+            throw KimiError(message: "prompt_id 格式不合法（需为 1–128 位字母、数字、下划线或短横线）")
+        }
+        if let delivery, !["queue", "steer"].contains(delivery) {
+            throw KimiError(message: "delivery 仅支持 queue 或 steer")
+        }
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: raw, options: [])
+        } catch {
+            throw KimiError(
+                code: nil,
+                message: "outbox 消息 content 快照不是合法 JSON。",
+                httpStatus: 0,
+                kind: .invalidResponse
+            )
+        }
+        guard let content = parsed as? [[String: Any]] else {
+            throw KimiError(
+                code: nil,
+                message: "outbox 消息 content 快照不是 content 块数组。",
+                httpStatus: 0,
+                kind: .invalidResponse
+            )
+        }
+
+        var body: [String: Any] = ["content": content]
+        if let delivery { body["delivery"] = delivery }
+        if !input.skills.isEmpty {
+            body["skills"] = input.skills.map { ref -> [String: Any] in
+                var item: [String: Any] = ["name": ref.name]
+                if let path = ref.path { item["path"] = path }
+                if let args = ref.args { item["args"] = args }
+                return item
+            }
+        }
+        if let rawAgent = input.agentID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAgent.isEmpty {
+            let pureAgent: String
+            if rawAgent.contains("::") {
+                if let range = rawAgent.range(of: "::", options: .backwards) {
+                    let tail = String(rawAgent[range.upperBound...])
+                    pureAgent = tail.isEmpty ? "main" : tail
+                } else {
+                    pureAgent = rawAgent
+                }
+            } else {
+                pureAgent = rawAgent
+            }
+            if !pureAgent.isEmpty { body["agent_id"] = pureAgent }
+        }
+        if legacyIncludePromptID { body["prompt_id"] = request.promptID }
+        return body
     }
 
     // MARK: - 队列

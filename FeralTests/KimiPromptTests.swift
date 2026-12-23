@@ -27,7 +27,9 @@ struct KimiPromptTests {
         }}
         """#)
 
-        let receipt = try await client().prompt(
+        let client = client()
+        await client.setMeta(testKimiMeta(version: "2.10.1"))
+        let receipt = try await client.prompt(
             server: testKimiServer(),
             sessionID: "s1",
             text: "看这张图",
@@ -57,7 +59,9 @@ struct KimiPromptTests {
     @Test("插话走 steer")
     func steers() async throws {
         MockRemoteServer.json(#"{"code":0,"msg":"success","data":{"prompt_id":"msg_2","status":"running"}}"#)
-        _ = try await client().prompt(
+        let client = client()
+        await client.setMeta(testKimiMeta(version: "2.10.1"))
+        _ = try await client.prompt(
             server: testKimiServer(), sessionID: "s1", text: "补充",
             images: [], files: [], delivery: .steer, messageID: "msg_2"
         )

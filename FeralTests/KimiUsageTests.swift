@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 import Testing
 
 @testable import Feral
@@ -91,213 +92,114 @@ private let newShapeBody = #"""
 {"usages":{
   "limit_5h":{"used_ratio":0.42,"reset_time":"2026-12-11T15:00:00.000Z"},
   "limit_7d":{"used_ratio":"0.86","reset_time":"2026-12-15T00:00:00Z"},
-  "limit_month_total":{"used_ratio":0.31,"reset_time":"2027-01-01T00:00:00Z"}
+  "limit_month_total":{"used_ratio":0.31,"reset_time":"2027-01-01T00:00:00Z"},
+  "limit_month_code":{"used_ratio":0.22,"reset_time":"2027-01-01T00:00:00Z"}
 }}
 """#
 
-private let legacyBody = #"""
-{"usage":{"limit":"100","remaining":"75","resetTime":"2026-12-15T00:00:00Z"},
- "limits":[{
-   "window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},
-   "detail":{"limit":"100","used":"40","resetTime":"2026-12-11T15:00:00Z"}
- }]}
-"""#
-
-@Suite("Kimi 用量", .serialized)
+/// 纯解码/直连协议矩阵（snake_case、legacy 补窗、坏窗隔离、clamp、错误码映射、嵌套 boosterWallet 等）
+/// 已由包内 `UsageServiceTests` 25 个用例覆盖；本套件专注 Feral 薄桥接 `KimiUsageClient`/`KimiCodeUsage` 与 `KimiSubscriptionSource`。
+@Suite("Kimi 用量桥接与订阅源", .serialized)
 struct KimiUsageTests {
-    private func client() -> KimiUsageClient {
-        KimiUsageClient(session: mockSession(), credential: { _ in "token" })
+    private func client(
+        credential: @escaping KimiUsageClient.CredentialProvider = { _ in "token" },
+        region: KimiRegion? = .mainland
+    ) -> KimiUsageClient {
+        KimiUsageClient(session: mockSession(), credential: credential, region: region)
     }
 
-    @Test("新版 usages 解码")
-    func decodesNewShape() async throws {
+    @Test("桥接 KimiUsageService 直连快照并映射四窗口")
+    func mapsSnapshotWindows() async throws {
         MockKimiUsageURLProtocol.respond(sequence: [(200, newShapeBody)])
-
-        let usage = try await client().fetch(token: "token")
+        let usage = try await client().fetch()
 
         #expect(usage.fiveHour?.usedFraction == 0.42)
         #expect(usage.weekly?.usedFraction == 0.86)
         #expect(usage.monthTotal?.usedFraction == 0.31)
+        #expect(usage.monthCode?.usedFraction == 0.22)
         #expect(usage.fiveHour?.resetsAt != nil)
-        #expect(usage.weekly?.resetsAt != nil)
+        #expect(usage.fiveHour?.clampedFraction == 0.42)
     }
 
-    @Test("旧版 usage 和 limits 解码")
-    func decodesLegacyShape() async throws {
-        MockKimiUsageURLProtocol.respond(sequence: [(200, legacyBody)])
-
-        let usage = try await client().fetch(token: "token")
-
-        #expect(usage.fiveHour?.usedFraction == 0.4)
-        #expect(usage.weekly?.usedFraction == 0.25)
-        #expect(usage.monthTotal == nil)
-    }
-
-    @Test("新版优先，旧版补缺")
-    func prefersNewAndFillsLegacy() async throws {
-        MockKimiUsageURLProtocol.respond(sequence: [(
-            200,
-            #"{"usages":{"limit_5h":{"used_ratio":0.1}},"usage":{"limit":100,"used":25}}"#
-        )])
-
-        let usage = try await client().fetch(token: "token")
-
-        #expect(usage.fiveHour?.usedFraction == 0.1)
-        #expect(usage.weekly?.usedFraction == 0.25)
-    }
-
-    @Test("坏窗口只丢自己")
-    func badWindowDoesNotDropOthers() async throws {
-        MockKimiUsageURLProtocol.respond(sequence: [(
-            200,
-            #"{"usages":{"limit_5h":{"reset_time":"2026-12-11T15:00:00Z"},"limit_7d":{"used_ratio":0.5}}}"#
-        )])
-
-        let usage = try await client().fetch(token: "token")
-
-        #expect(usage.fiveHour == nil)
-        #expect(usage.weekly?.usedFraction == 0.5)
-    }
-
-    @Test("比例裁剪到 0...1")
-    func clampsFraction() async throws {
-        MockKimiUsageURLProtocol.respond(sequence: [(
-            200,
-            #"{"usages":{"limit_5h":{"used_ratio":1.4},"limit_7d":{"used_ratio":-0.2}}}"#
-        )])
-
-        let usage = try await client().fetch(token: "token")
-
-        #expect(usage.fiveHour?.clampedFraction == 1)
-        #expect(usage.weekly?.clampedFraction == 0)
-    }
-
-    @Test("请求头和 URL 正确")
-    func requestShape() async throws {
+    @Test("请求 URL 与请求头正确，global 区使用 api.kimi.ai")
+    func requestShapeAndRegion() async throws {
         MockKimiUsageURLProtocol.respond(sequence: [(200, newShapeBody)])
+        _ = try await client(region: .mainland).fetch()
+        let mainlandReq = try #require(MockKimiUsageURLProtocol.requests.first)
+        #expect(mainlandReq.httpMethod == "GET")
+        #expect(mainlandReq.url?.absoluteString == "https://api.kimi.com/coding/v1/usages")
+        #expect(mainlandReq.value(forHTTPHeaderField: "Authorization") == "Bearer token")
+        #expect(mainlandReq.value(forHTTPHeaderField: "Accept") == "application/json")
+        #expect(mainlandReq.value(forHTTPHeaderField: "User-Agent") == "Feral/0.1.0")
 
-        _ = try await client().fetch(token: "token")
-
-        let request = try #require(MockKimiUsageURLProtocol.requests.first)
-        #expect(request.httpMethod == "GET")
-        #expect(request.url?.absoluteString == "https://api.kimi.com/coding/v1/usages")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer token")
-        #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
-        #expect(request.value(forHTTPHeaderField: "User-Agent") == "Feral/0.1.0")
+        MockKimiUsageURLProtocol.respond(sequence: [(200, newShapeBody)])
+        _ = try await client(region: .global).fetch()
+        #expect(MockKimiUsageURLProtocol.requests.first?.url?.absoluteString
+                == "https://api.kimi.ai/coding/v1/usages")
     }
 
-    @Test("401 后强制刷新一次并重试")
+    @Test("401 后强制刷新一次重试，持续 401 映射 unauthorized")
     func retriesOnceAfter401() async throws {
         MockKimiUsageURLProtocol.respond(sequence: [(401, ""), (200, newShapeBody)])
         let recorder = CredentialRecorder()
-        let client = KimiUsageClient(session: mockSession()) { forceRefresh in
+        let retrying = client { forceRefresh in
             recorder.record(forceRefresh)
             return forceRefresh ? "fresh" : "stale"
         }
-
-        let usage = try await client.fetch()
-
+        let usage = try await retrying.fetch()
         #expect(usage.fiveHour?.usedFraction == 0.42)
         #expect(recorder.calls == [false, true])
         #expect(MockKimiUsageURLProtocol.requests.map {
             $0.value(forHTTPHeaderField: "Authorization")
         } == ["Bearer stale", "Bearer fresh"])
+
+        MockKimiUsageURLProtocol.respond(sequence: [(401, ""), (401, "")])
+        do {
+            _ = try await client { _ in "still-bad" }.fetch()
+            Issue.record("持续 401 应抛 unauthorized")
+        } catch let error as KimiUsageError {
+            #expect(error == .unauthorized)
+        }
     }
 
-    @Test("未登录映射为 notLoggedIn")
+    @Test("未登录映射 notLoggedIn 且不发 HTTP")
     func mapsNotLoggedIn() async {
-        let client = KimiUsageClient(session: mockSession()) { _ in
-            throw KimiAuthError.notLoggedIn
-        }
-
+        MockKimiUsageURLProtocol.respond(sequence: [])
+        let c = client { _ in throw KimiAuthError.notLoggedIn }
         do {
-            _ = try await client.fetch()
-            Issue.record("应当抛错")
+            _ = try await c.fetch()
+            Issue.record("未登录不应成功")
         } catch let error as KimiUsageError {
             #expect(error == .notLoggedIn)
         } catch {
             Issue.record("期望 KimiUsageError，实际 \(error)")
         }
+        #expect(MockKimiUsageURLProtocol.requests.isEmpty)
     }
 
-    @Test("401/403 映射为 unauthorized")
-    func mapsUnauthorized() async throws {
-        for status in [401, 403] {
-            MockKimiUsageURLProtocol.respond(sequence: [(status, "")])
-
-            do {
-                _ = try await client().fetch(token: "token")
-                Issue.record("应当抛错")
-            } catch let error as KimiUsageError {
-                #expect(error == .unauthorized)
-            }
-        }
-    }
-
-    @Test("额度冻结映射为 frozen")
-    func mapsFrozen() async throws {
+    @Test("frozen 与 500 状态映射")
+    func mapsFrozenAndHTTP() async {
         MockKimiUsageURLProtocol.respond(sequence: [(
             403,
             #"{"error":{"message":"access terminated","type":"access_terminated_error"}}"#
         )])
-
         do {
-            _ = try await client().fetch(token: "token")
-            Issue.record("应当抛错")
+            _ = try await client().fetch()
+            Issue.record("冻结应抛错")
         } catch let error as KimiUsageError {
             #expect(error == .frozen)
+        } catch {
+            Issue.record("错误类型不对：\(error)")
         }
-    }
 
-    @Test("404 映射为 unsupported")
-    func mapsUnsupported() async throws {
-        MockKimiUsageURLProtocol.respond(sequence: [(404, "")])
-
-        do {
-            _ = try await client().fetch(token: "token")
-            Issue.record("应当抛错")
-        } catch let error as KimiUsageError {
-            #expect(error == .unsupported)
-        }
-    }
-
-    @Test("其它状态码带上 HTTP 状态")
-    func mapsHTTPStatus() async throws {
         MockKimiUsageURLProtocol.respond(sequence: [(500, "")])
-
         do {
-            _ = try await client().fetch(token: "token")
-            Issue.record("应当抛错")
+            _ = try await client().fetch()
+            Issue.record("500 应抛错")
         } catch let error as KimiUsageError {
             #expect(error == .http(500))
-        }
-    }
-
-    @Test("坏 JSON 映射为 invalidResponse")
-    func mapsInvalidJSON() async throws {
-        MockKimiUsageURLProtocol.respond(sequence: [(200, "not-json")])
-
-        do {
-            _ = try await client().fetch(token: "token")
-            Issue.record("应当抛错")
-        } catch let error as KimiUsageError {
-            #expect(error == .invalidResponse)
-        }
-    }
-
-    @Test("网络错误映射为 transport")
-    func mapsTransport() async throws {
-        MockKimiUsageURLProtocol.fail(URLError(.timedOut))
-
-        do {
-            _ = try await client().fetch(token: "token")
-            Issue.record("应当抛错")
-        } catch let error as KimiUsageError {
-            guard case .transport(let message) = error else {
-                Issue.record("期望 transport，实际 \(error)")
-                return
-            }
-            #expect(!message.isEmpty)
+        } catch {
+            Issue.record("错误类型不对：\(error)")
         }
     }
 
@@ -305,10 +207,7 @@ struct KimiUsageTests {
     func kimiSourceMapsWindows() async throws {
         MockKimiUsageURLProtocol.respond(sequence: [(200, newShapeBody)])
         let source = KimiSubscriptionSource(
-            client: KimiUsageClient(
-                session: mockSession(),
-                credential: { _ in "token" }
-            )
+            client: KimiUsageClient(session: mockSession(), credential: { _ in "token" })
         )
 
         let availability = try await source.loadSubscriptionUsage()
@@ -323,6 +222,7 @@ struct KimiUsageTests {
 
     @Test("Kimi 未登录映射为 unavailable")
     func kimiSourceUnavailable() async throws {
+        MockKimiUsageURLProtocol.respond(sequence: [])
         let source = KimiSubscriptionSource(
             client: KimiUsageClient(
                 session: mockSession(),
@@ -331,5 +231,6 @@ struct KimiUsageTests {
         )
 
         #expect(try await source.loadSubscriptionUsage() == .unavailable)
+        #expect(MockKimiUsageURLProtocol.requests.isEmpty)
     }
 }

@@ -122,7 +122,9 @@ struct RemoteControlView: View {
                                     Spacer()
                                     Text(server.status == "connected"
                                         ? "已启用"
-                                        : server.status == "unknown" ? "状态未知" : "已停用")
+                                        : server.status == "configured"
+                                            ? "已启用（配置）"
+                                            : server.status == "unknown" ? "状态未知" : "已停用")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

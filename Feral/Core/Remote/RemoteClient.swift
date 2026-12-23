@@ -85,6 +85,8 @@ protocol RemoteAPI: Sendable {
 }
 
 extension RemoteAPI {
+    var kimiFeature: (any KimiFeatureAPI)? { self as? (any KimiFeatureAPI) }
+
     func message(
         server: RemoteServer, sessionID: String, messageID: String
     ) async throws -> RemoteMessage? {
@@ -192,7 +194,7 @@ nonisolated enum RemoteAPIFactory {
     static func make(for server: RemoteServer) -> any RemoteAPI {
         switch server.provider {
         case .opencode: RemoteClient()
-        case .kimiCode: KimiClient(server: server)
+        case .kimiCode: KimiBridgeClient(server: server)
         }
     }
 }

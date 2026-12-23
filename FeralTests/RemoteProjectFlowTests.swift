@@ -37,10 +37,10 @@ struct RemoteProjectFlowTests {
         return store
     }
 
-    @Test("Kimi browseDirectories 命中 fs::browse 并解析目录项与上级")
+    @Test("Kimi browseDirectories 命中单冒号 fs:browse 并解析目录项与上级")
     func kimiBrowseDirectories() async throws {
         MockRemoteServer.respond { request in
-            #expect(request.url?.path.hasSuffix("/api/v1/fs::browse") == true)
+            #expect(request.url?.path.hasSuffix("/api/v1/fs:browse") == true)
             return (200, Data(#"{"code":0,"msg":"ok","data":{"path":"/Users/fitz/Apps","parent":"/Users/fitz","entries":[{"name":"demo","path":"/Users/fitz/Apps/demo","is_dir":true}]}}"#.utf8))
         }
         let page = try await kimiClient().browseDirectories(server: testKimiServer(), path: "/Users/fitz/Apps")
@@ -56,7 +56,7 @@ struct RemoteProjectFlowTests {
             let path = request.url?.path ?? ""
             let bodyData = MockRemoteServer.body(of: request) ?? Data()
             let body = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
-            if path.hasSuffix("/api/v1/fs::mkdir") {
+            if path.hasSuffix("/api/v1/fs:mkdir") {
                 #expect(request.httpMethod == "POST")
                 #expect(body?["path"] as? String == "/Users/fitz/Apps/newproj")
                 return (200, Data(#"{"code":0,"msg":"ok","data":{"path":"/Users/fitz/Apps/newproj"}}"#.utf8))

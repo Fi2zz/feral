@@ -92,7 +92,10 @@ struct RemoteConnectionDiagnosticsTests {
             credentials: TestKimiCredentialStore(testKimiCredential()),
             deviceID: "test-device"
         )
-        let client = KimiClient(server: testKimiServer(), auth: auth, session: MockRemoteServer.session())
+        let client = KimiClient(
+            server: testKimiServer(), auth: auth, session: MockRemoteServer.session(),
+            transport: FakeKimiTransport()
+        )
         for body in [
             #"{"code":0,"data":{"product":"other","server_version":"2.9.0","kimi_agent_protocol_version":"1.0"}}"#,
             #"{"code":0,"data":{"product":"kimi-code-cli","server_version":"2.9.0","kimi_agent_protocol_version":"2.0"}}"#,
@@ -115,7 +118,10 @@ struct RemoteConnectionDiagnosticsTests {
         let store = TestKimiCredentialStore(testKimiCredential(
             expiresAt: Date().addingTimeInterval(-10)
         ))
-        let auth = KimiAuthStore(http: http, credentials: store, deviceID: "d")
+        let auth = KimiAuthStore(
+            http: http, credentials: store, deviceID: "d",
+            userDefaults: UserDefaults(suiteName: "KimiDiagTests.\(UUID().uuidString)")!
+        )
         do { _ = try await auth.bearerToken(forceRefresh: true) } catch {}
         #expect(store.credential != nil)
 
@@ -133,7 +139,7 @@ struct RemoteConnectionDiagnosticsTests {
             subscriptionPending: false, subscriptionAcknowledged: true, lastError: nil
         )
         let failed = KimiLayerBuilder.build(
-            metaResult: .failure(RemoteError("offline", urlErrorCode: URLError.Code.timedOut.rawValue)),
+            metaResult: .failure(URLError(.timedOut)),
             rttSamples: [],
             devicesResult: .success(KimiDeviceList(devices: [device], maxDevices: nil)),
             deviceID: "dev-1", live: snapshot
@@ -151,7 +157,7 @@ struct RemoteConnectionDiagnosticsTests {
         #expect(gateFailure[4].detail.contains("2.6.0"))
     }
 
-    @Test("KimiLive 快照在收到帧与订阅确认后才转绿")
+    @Test("Bridge Live 快照在收到帧与订阅确认后才转绿")
     func liveSnapshotEvidence() async throws {
         let transport = FakeKimiTransport()
         let auth = KimiAuthStore(
@@ -159,14 +165,19 @@ struct RemoteConnectionDiagnosticsTests {
             credentials: TestKimiCredentialStore(testKimiCredential()),
             deviceID: "test-device"
         )
-        let live = KimiLive(server: testKimiServer(), auth: auth, transport: transport, clientID: "c")
-        let stream = live.events()
-        let consumer = _Concurrency.Task {
-            do { for try await _ in stream {} } catch {}
+        let client = KimiClient(
+            server: testKimiServer(), auth: auth, session: MockRemoteServer.session(),
+            transport: transport
+        )
+        let recorder = RemoteEventRecorder()
+        let consumer = consumeRemoteEvents(client.events(server: testKimiServer()), into: recorder)
+        await client.focusSession("s1")
+        for _ in 0..<100 where transport.openCount < 1 {
+            try await _Concurrency.Task.sleep(for: .milliseconds(10))
         }
-        await live.focus(sessionID: "s1")
-        try await _Concurrency.Task.sleep(for: .milliseconds(100))
-        let initial = await live.statusSnapshot()
+        try await _Concurrency.Task.sleep(for: .milliseconds(30))
+        let initial = await client.liveStatusSnapshot()
+        #expect(initial.openRequested)
         #expect(initial.lastFrameAt == nil)
         #expect(!initial.subscriptionAcknowledged)
 
@@ -179,12 +190,16 @@ struct RemoteConnectionDiagnosticsTests {
         }.last
         let id = try #require(requestID)
         transport.push("{\"type\":\"response\",\"request_id\":\"\(id)\",\"code\":0}")
-        try await _Concurrency.Task.sleep(for: .milliseconds(100))
-        let after = await live.statusSnapshot()
+
+        var after = await client.liveStatusSnapshot()
+        for _ in 0..<100 where !after.subscriptionAcknowledged {
+            try await _Concurrency.Task.sleep(for: .milliseconds(10))
+            after = await client.liveStatusSnapshot()
+        }
         #expect(after.lastFrameAt != nil)
         #expect(after.subscriptionAcknowledged)
         consumer.cancel()
-        await live.stop()
+        await client.stopLive()
     }
 }
 

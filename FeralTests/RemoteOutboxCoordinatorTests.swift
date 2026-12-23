@@ -271,6 +271,7 @@ struct RemoteOutboxCoordinatorTests {
             deviceID: "test-device"
         )
         let client = KimiClient(server: kimiServer, auth: auth, session: MockRemoteServer.session())
+        await client.setMeta(testKimiMeta(version: "2.10.1"))
         MockRemoteServer.respond { request in
             if request.httpMethod == "PUT" {
                 return (405, Data("Method Not Allowed".utf8))

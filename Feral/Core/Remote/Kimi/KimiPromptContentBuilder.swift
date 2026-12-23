@@ -1,53 +1,43 @@
 import Foundation
+import KimiKit
 
+/// 小桥接 enum：把 Feral 图片/文件模型转成 KAP `content` 数组 JSON Data。
+/// 返回格式与旧版完全一致（`[[String: Any]]` JSON 数组），内部走包内 `KimiPromptBuilder`（含图片 file_id 修复）。
 nonisolated enum KimiPromptContentBuilder {
     static func data(
         text: String, images: [RemoteImage], files: [RemoteFileReference]
     ) throws -> Data {
-        let blocks = try blocks(text: text, images: images, files: files)
-        return try JSONSerialization.data(withJSONObject: blocks)
+        let content = try blocks(text: text, images: images, files: files)
+        return try JSONSerialization.data(withJSONObject: content)
     }
 
     static func blocks(
         text: String, images: [RemoteImage], files: [RemoteFileReference]
     ) throws -> [[String: Any]] {
-        var result: [[String: Any]] = text.isEmpty ? [] : [["type": "text", "text": text]]
-        for image in images {
-            guard let data = image.data else { continue }
-            result.append([
-                "type": "image",
-                "source": [
-                    "kind": "base64", "media_type": image.mime,
-                    "data": data.base64EncodedString(),
-                ],
-            ])
-        }
-        for file in files { result.append(try fileBlock(file)) }
-        return result
-    }
-
-    private static func fileBlock(_ file: RemoteFileReference) throws -> [String: Any] {
-        if let fileID = file.fileID {
-            guard let size = file.byteCount else {
-                throw RemoteError("附件信息不完整，请重新选择附件。")
+        let input = KimiPromptInput(
+            text: text,
+            images: images.map { image in
+                KimiPromptImage(
+                    data: image.data,
+                    fileID: image.remote?.fileID,
+                    mime: image.mime,
+                    name: image.name
+                )
+            },
+            files: files.map { file in
+                KimiPromptFile(
+                    fileID: file.fileID,
+                    path: file.path.isEmpty ? nil : file.path,
+                    name: file.name,
+                    mime: file.mime,
+                    byteCount: file.byteCount.map(Int64.init)
+                )
             }
-            if file.mime.lowercased().hasPrefix("video/") {
-                return [
-                    "type": "video",
-                    "source": ["kind": "file", "file_id": fileID],
-                    "name": file.name,
-                ]
-            }
-            return [
-                "type": "file", "file_id": fileID, "name": file.name,
-                "media_type": file.mime, "size": size,
-            ]
+        )
+        do {
+            return try KimiPromptBuilder.contentBlocks(input: input)
+        } catch {
+            throw KimiBridgeError.map(error, isDirect: false)
         }
-        guard file.path.hasPrefix("/") else {
-            throw RemoteError("文件路径无效，请重新选择文件。")
-        }
-        return [
-            "type": "file", "path": file.path, "name": file.name, "media_type": file.mime,
-        ]
     }
 }

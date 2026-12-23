@@ -15,53 +15,66 @@ struct KimiFilesTasksTests {
             server: testKimiServer(),
             auth: auth,
             session: MockRemoteServer.session(),
-            transport: transport
+            transport: transport ?? FakeKimiTransport()
         )
     }
 
-    @Test("列目录传 workspace 与相对路径，返回绝对路径")
+    @Test("会话级 fs:list 传目录路径并返回绝对路径（含 is_directory 的 symlink）")
     func listsDirectory() async throws {
-        MockRemoteServer.respond { _ in
-            (200, Data(#"""
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/sessions/s1") {
+                return (200, Data(#"{"code":0,"data":{"id":"s1","cwd":"/repo","title":"A"}}"#.utf8))
+            }
+            return (200, Data(#"""
             {"code":0,"msg":"success","data":{"items":[
-              {"path":"a.swift","name":"a.swift","kind":"file"},
-              {"path":"sub","name":"sub","kind":"directory"}
-            ]}}
+              {"path":"src/a.swift","name":"a.swift","kind":"file"},
+              {"path":"src/sub","name":"sub","kind":"directory"},
+              {"path":"src/link","name":"link","kind":"symlink","is_directory":true}
+            ],"truncated":false}}
             """#.utf8))
         }
 
-        let listing = try await client().listDirectory(
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+        let listing = try await client.listDirectory(
             server: testKimiServer(), directory: "/repo", path: "/repo/src"
         )
-        #expect(listing.directory == "/repo")
-        #expect(listing.entries.map(\.path) == ["/repo/src/a.swift", "/repo/src/sub"])
+        #expect(listing.entries.map(\.path) == ["/repo/src/a.swift", "/repo/src/sub", "/repo/src/link"])
         #expect(listing.entries[1].isDirectory)
+        #expect(listing.entries[2].isDirectory)
 
-        let body = try #require(body(of: MockRemoteServer.lastRequest))
+        let request = try #require(MockRemoteServer.lastRequest)
+        #expect(request.url?.path.hasSuffix("/fs:list") == true)
+        let body = try #require(body(of: request))
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect(json["workspace"] as? String == "/repo")
-        #expect(json["path"] as? String == "src")
+        #expect(json["path"] as? String == "/repo/src")
     }
 
-    @Test("目录不是 workspace 时回退到所属 root")
-    func fallsBackToRoot() async throws {
-        var listCalls = 0
+    @Test("fs:list 失败时回退单冒号 fs:browse 目录浏览")
+    func fallsBackToBrowseWhenFsListFails() async throws {
         MockRemoteServer.respond { request in
-            if request.url?.path.hasSuffix("/workspaces") == true {
-                return (200, Data(#"{"code":0,"msg":"success","data":{"items":[{"id":"wd_1","root":"/repo","name":"repo"}]}}"#.utf8))
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/sessions/s1") {
+                return (200, Data(#"{"code":0,"data":{"id":"s1","cwd":"/repo/worktree"}}"#.utf8))
             }
-            listCalls += 1
-            if listCalls == 1 {
-                return (400, Data(#"{"code":40001,"msg":"not a workspace"}"#.utf8))
+            if path.hasSuffix("/fs:list") {
+                return (500, Data(#"{"code":50001,"msg":"boom"}"#.utf8))
             }
-            return (200, Data(#"{"code":0,"msg":"success","data":{"items":[{"path":"README.md","name":"README.md","kind":"file"}]}}"#.utf8))
+            #expect(path.hasSuffix("/api/v1/fs:browse"))
+            return (200, Data(#"{"code":0,"data":{"path":"/repo/worktree","parent":"/repo","entries":[{"path":"/repo/worktree/README.md","is_dir":false}]}}"#.utf8))
         }
 
-        let listing = try await client().listDirectory(
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+        let listing = try await client.listDirectory(
             server: testKimiServer(), directory: "/repo/worktree", path: "/repo/worktree"
         )
-        #expect(listing.directory == "/repo")
         #expect(listing.entries.map(\.path) == ["/repo/worktree/README.md"])
+        #expect(MockRemoteServer.requests.contains { $0.url?.path.hasSuffix("/api/v1/fs:browse") == true })
+        #expect(!MockRemoteServer.requests.contains { $0.url?.path.contains("::") == true })
     }
 
     @Test("读文件前拦住越界路径")
@@ -93,7 +106,8 @@ struct KimiFilesTasksTests {
         let bytes = Data([0x89, 0x50, 0x4E, 0x47])
         MockRemoteServer.respond { _ in (200, bytes) }
 
-        let data = try await client().readFileData(
+        let client = client()
+        let data = try await client.readFileData(
             server: testKimiServer(), directory: "/repo", path: "/repo/assets/a.png"
         )
 
@@ -103,7 +117,7 @@ struct KimiFilesTasksTests {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "path" })?.value
         #expect(query == "/repo/assets/a.png")
-        #expect(client().supportsRawDownload)
+        #expect(client.supportsRawDownload)
     }
 
     @Test("读取二进制文件前拦住越界路径")
@@ -118,47 +132,82 @@ struct KimiFilesTasksTests {
         }
     }
 
-    @Test("任务列表进 shell/job，停止发 task.stop")
+    @Test("任务聚合不被子代理/单条任务帧覆盖，shell 输出 watch 读取与停止走真实 ownerAgentId")
     func tasks() async throws {
         let transport = FakeKimiTransport()
         let client = client(transport: transport)
-        _ = client.events(server: testKimiServer())
+        let recorder = RemoteEventRecorder()
+        let consumer = consumeRemoteEvents(client.events(server: testKimiServer()), into: recorder)
+        defer {
+            consumer.cancel()
+            _Concurrency.Task { await client.stopLive() }
+        }
         await client.focusSession("s1")
-        try await _Concurrency.Task.sleep(for: .milliseconds(100))
+
+        // 等 WS open 完成
+        for _ in 0..<100 where transport.openCount < 1 {
+            try await _Concurrency.Task.sleep(for: .milliseconds(10))
+        }
+        try await _Concurrency.Task.sleep(for: .milliseconds(30))
 
         transport.push(#"""
-        {"type":"task.list","session_id":"s1","tasks":[
+        {"type":"task.list","session_id":"s1","agent_id":"main","tasks":[
           {"task_id":"sh1","kind":"shell","status":"running","command":"npm test"},
-          {"task_id":"bg1","kind":"other","status":"running"}
+          {"task_id":"bg1","kind":"subagent","status":"running","description":"后台调研"},
+          {"task_id":"done1","kind":"shell","status":"completed","command":"ls"}
         ]}
         """#)
-        try await _Concurrency.Task.sleep(for: .milliseconds(100))
 
-        let shells = try await client.runningShells(server: testKimiServer(), directory: "/repo")
+        var shells: [RemoteShell] = []
+        var jobs: [RemoteJob] = []
+        for _ in 0..<200 {
+            shells = try await client.runningShells(server: testKimiServer(), directory: "/repo")
+            jobs = try await client.runningJobs(server: testKimiServer(), sessionID: "s1")
+            if shells.count == 1 && jobs.count == 1 { break }
+            try await _Concurrency.Task.sleep(for: .milliseconds(10))
+        }
         #expect(shells.map(\.id) == ["sh1"])
-        let jobs = try await client.runningJobs(server: testKimiServer(), sessionID: "s1")
         #expect(jobs.map(\.id) == ["bg1"])
 
+        // 单条子代理任务帧 + 增量 main 任务帧不应抹掉已有运行中任务
+        transport.push(#"{"type":"task","session_id":"s1","agent_id":"child-1","task_id":"sub-sh","kind":"shell","status":"running","command":"subcmd"}"#)
+        transport.push(#"{"type":"task","session_id":"s1","agent_id":"main","task_id":"bg2","kind":"subagent","status":"running"}"#)
+        try await _Concurrency.Task.sleep(for: .milliseconds(60))
+        #expect(try await client.runningShells(server: testKimiServer(), directory: "/repo").map(\.id) == ["sh1"])
+        #expect(Set(try await client.runningJobs(server: testKimiServer(), sessionID: "s1").map(\.id)) == ["bg1", "bg2"])
+
+        // shellOutput 触发 task.watch 并读到 task.output 缓冲
+        let outputTask = _Concurrency.Task {
+            try await client.shellOutput(server: testKimiServer(), directory: "/repo", shellID: "sh1")
+        }
+        _ = await waitForSent(transport, needle: #""type":"task.watch""#)
+        transport.push(#"{"type":"task.output","session_id":"s1","agent_id":"main","task_id":"sh1","offset":0,"text":"PASS 1\n"}"#)
+        let output = try await outputTask.value
+        #expect(output.contains("PASS 1"))
+
+        // stopShell 发 task.stop（真实 owner agent main），等 response code 0 返回
         let stop = _Concurrency.Task {
             try await client.stopShell(server: testKimiServer(), directory: "/repo", shellID: "sh1")
         }
-        var stopFrame: String?
-        for _ in 0..<200 {
-            if let frame = transport.sent.last(where: { $0.contains(#""type":"task.stop""#) }) {
-                stopFrame = frame
-                break
-            }
-            try await _Concurrency.Task.sleep(for: .milliseconds(10))
-        }
-        let frame = try #require(stopFrame)
-        let frameData = try #require(frame.data(using: .utf8))
+        let stopFrame = await waitForSent(transport, needle: #""type":"task.stop""#)
+        let rawFrame = try #require(stopFrame)
+        let frameData = try #require(rawFrame.data(using: .utf8))
         let object = try #require(JSONSerialization.jsonObject(with: frameData) as? [String: Any])
+        #expect(object["task_id"] as? String == "sh1")
+        #expect(object["agent_id"] as? String == "main")
         let requestID = try #require(object["request_id"] as? String)
         transport.push(#"{"type":"response","request_id":"\#(requestID)","code":0}"#)
         try await stop.value
-        #expect(transport.sent.contains {
-            $0.contains(#""type":"task.stop""#) && $0.contains(#""task_id":"sh1""#)
-        })
+    }
+
+    private func waitForSent(_ transport: FakeKimiTransport, needle: String) async -> String? {
+        for _ in 0..<200 {
+            if let frame = transport.sent.last(where: { $0.contains(needle) }) {
+                return frame
+            }
+            try? await _Concurrency.Task.sleep(for: .milliseconds(10))
+        }
+        return nil
     }
 
     private func body(of request: URLRequest?) -> Data? {

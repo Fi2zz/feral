@@ -106,6 +106,8 @@ public struct KimiPromptSubmission: Sendable, Equatable {
     public var allowRouteFallback: Bool
     public var disabledTools: [String]?
     public var metadata: [String: JSONValue]?
+    /// Outbox 持久化的 KAP `content` 数组 JSON 快照；非 nil 时直接回放原字节内容块，不重新跑 builder。
+    public var rawContentBlocksData: Data?
 
     public init(
         sessionID: String,
@@ -119,7 +121,8 @@ public struct KimiPromptSubmission: Sendable, Equatable {
         submissionMode: KimiPromptSubmissionMode? = nil,
         allowRouteFallback: Bool = true,
         disabledTools: [String]? = nil,
-        metadata: [String: JSONValue]? = nil
+        metadata: [String: JSONValue]? = nil,
+        rawContentBlocksData: Data? = nil
     ) {
         self.sessionID = sessionID
         self.promptID = promptID
@@ -133,6 +136,7 @@ public struct KimiPromptSubmission: Sendable, Equatable {
         self.allowRouteFallback = allowRouteFallback
         self.disabledTools = disabledTools
         self.metadata = metadata
+        self.rawContentBlocksData = rawContentBlocksData
     }
 }
 

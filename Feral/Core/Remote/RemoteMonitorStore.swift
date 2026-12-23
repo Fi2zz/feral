@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 import Observation
 import UniformTypeIdentifiers
 
@@ -84,6 +85,13 @@ final class RemoteMonitorStore {
     private var historyExhausted = false
     private(set) var contextUsage: RemoteContextUsage?
     private(set) var selectedSessionID: String?
+    private(set) var kimiTodos: [KimiTodoItem] = []
+    private(set) var kimiGoal: KimiGoal? = nil
+    private(set) var kimiPlanMode: Bool? = nil
+    private(set) var kimiCompacting = false
+    private(set) var kimiPendingCompactionPromptID: String? = nil
+    private(set) var kimiRetryMessage: String? = nil
+    private(set) var kimiLastNotice: String? = nil
     private(set) var inbox: [RemoteInboxItem] = []
     private(set) var pendingPermissions: [RemotePermissionRequest] = []
     private(set) var pendingForms: [RemoteFormRequest] = []
@@ -180,8 +188,7 @@ final class RemoteMonitorStore {
     var diagnosticsAPI: any RemoteAPI { api }
 
     func kimiLiveStatusSnapshot() async -> KimiLiveStatus? {
-        guard let client = api as? KimiClient else { return nil }
-        return await client.live.statusSnapshot()
+        await api.kimiFeature?.liveStatusSnapshot()
     }
 
     private func phaseDidChange() {
@@ -279,15 +286,26 @@ final class RemoteMonitorStore {
         return sessions.first { $0.id == selectedSessionID }
     }
 
-    /// 当前上下文用量的模型上限；模型目录还没加载到时为 nil。
+    /// 当前上下文用量的模型上限：优先 WS 帧里的 maxTokens，再非空 modelID 匹配，最后退回当前会话模型。
     var contextLimit: Int? {
         guard let usage = contextUsage else { return nil }
-        let matches: (RemoteModelInfo) -> Bool = {
-            $0.modelID == usage.modelID || $0.catalogID == usage.modelID
+        if let maxTokens = usage.maxTokens, maxTokens > 0 { return maxTokens }
+        if let modelID = usage.modelID, !modelID.isEmpty {
+            let matches: (RemoteModelInfo) -> Bool = { model in
+                model.modelID == modelID
+                    || model.explicitID == modelID
+                    || (model.catalogID != nil && model.catalogID == modelID)
+            }
+            if let limit = (models.first {
+                usage.modelProviderID != nil && $0.providerID == usage.modelProviderID && matches($0)
+            } ?? models.first(where: matches))?.contextLimit, limit > 0 {
+                return limit
+            }
         }
-        // 消息里的 model ref 可能用目录键；先按 provider 找，再退回全局。
-        return (models.first { $0.providerID == usage.modelProviderID && matches($0) }
-            ?? models.first(where: matches))?.contextLimit
+        if let sessionModel = selectedSession?.model, !sessionModel.isEmpty {
+            return models.first(where: { $0.matches(sessionModel) })?.contextLimit
+        }
+        return nil
     }
 
     var isSelectedSessionWorking: Bool {
@@ -391,6 +409,7 @@ final class RemoteMonitorStore {
         cursorInitialized = false
         historyExhausted = false
         contextUsage = nil
+        resetKimiTransientState()
         sendError = nil
     }
 
@@ -444,6 +463,7 @@ final class RemoteMonitorStore {
         cursorInitialized = false
         historyExhausted = false
         contextUsage = nil
+        resetKimiTransientState()
         sendError = nil
         pendingError = nil
         swarmModeEnabled = false
@@ -2015,6 +2035,75 @@ final class RemoteMonitorStore {
         case let .swarmModeUpdated(sessionID, enabled, revision):
             guard sessionID == selectedSessionID, pendingSwarmToken == nil else { return }
             applySwarmMode(enabled, revision: revision)
+        case let .inboxReplaced(sessionID, items):
+            guard sessionID == selectedSessionID else { return }
+            let visible = server.provider == .kimiCode ? items.filter { $0.delivery == .queue } : items
+            inbox = visible
+            cache.saveInbox(visible, sessionID: sessionID)
+        case let .todoUpdated(sessionID, agentID, items):
+            guard sessionID == selectedSessionID, KimiSubagentKey.mainAgentID(agentID) else { return }
+            kimiTodos = items
+        case let .goalUpdated(sessionID, goal):
+            guard sessionID == selectedSessionID else { return }
+            kimiGoal = goal
+        case let .kimiProfileUpdated(sessionID, model, _, _, planMode, compacting, pendingPromptID, _, _, _, _, _):
+            if let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[index].model = model
+            }
+            guard sessionID == selectedSessionID else { return }
+            if planMode != nil { kimiPlanMode = planMode }
+            kimiCompacting = compacting
+            kimiPendingCompactionPromptID = pendingPromptID
+        case let .turnRetryUpdated(sessionID, attempt, _, _, message):
+            guard sessionID == selectedSessionID else { return }
+            kimiRetryMessage = attempt == nil ? nil : (message ?? "正在重试…")
+        case let .kimiNotice(sessionID, level, title, detail, _):
+            guard sessionID == selectedSessionID else { return }
+            let head = title.isEmpty ? level : title
+            kimiLastNotice = detail.flatMap { $0.isEmpty ? nil : "\(head)：\($0)" } ?? head
+        case let .turnOutcome(sessionID, _, outcome, _, _, _, _):
+            guard !outcome.isEmpty, let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+            sessions[index].lastTurnOutcome = outcome
+        case let .turnsRemoved(sessionID, turnIDs):
+            let removeSet = Set(turnIDs)
+            if sessionID == selectedSessionID {
+                messages.removeAll { message in
+                    message.sourceTurnID.map { removeSet.contains($0) } ?? false
+                }
+            } else if var transcript = subagentTranscripts[sessionID] {
+                transcript.messages.removeAll { message in
+                    message.sourceTurnID.map { removeSet.contains($0) } ?? false
+                }
+                subagentTranscripts[sessionID] = transcript
+            }
+        case let .interactionsChanged(_, removedIDs, _):
+            guard !removedIDs.isEmpty else { return }
+            let removeSet = Set(removedIDs)
+            pendingPermissions.removeAll { removeSet.contains($0.id) }
+            pendingForms.removeAll { removeSet.contains($0.id) }
+        case let .kimiAgentEnded(sessionID, agentID):
+            let scopeKey = KimiSubagentKey.scopeKey(sessionID: sessionID, agentID: agentID)
+            activeSessionIDs.remove(scopeKey)
+        case let .sessionUpserted(session):
+            if session.parentID != nil {
+                subagentSessions[session.id] = session
+                parentIDs[session.id] = session.parentID
+                return
+            }
+            if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+                sessions[index] = session
+            } else {
+                sessions.append(session)
+            }
+            parentIDs[session.id] = session.parentID
+            sessions.sort(by: Self.sessionOrder(pinned: pinnedSessionIDs))
+            if session.activity == "turn" {
+                activeSessionIDs.insert(session.id)
+            } else {
+                activeSessionIDs.remove(session.id)
+            }
+        case .modelsInvalidated:
+            Task { [weak self] in await self?.loadControlCatalog() }
         case .ignored:
             break
         }
@@ -2142,9 +2231,21 @@ final class RemoteMonitorStore {
         scheduleSubagentFamilyRefresh(for: sessionID)
     }
 
+    private func resetKimiTransientState() {
+        kimiTodos = []
+        kimiGoal = nil
+        kimiPlanMode = nil
+        kimiCompacting = false
+        kimiPendingCompactionPromptID = nil
+        kimiRetryMessage = nil
+        kimiLastNotice = nil
+    }
+
     /// 最新一页是权威的；已经手动加载的更早消息保留在前面。
     private func mergeDetail(_ fresh: [RemoteMessage]) {
-        messages = Self.mergeMessages(fresh, into: messages)
+        messages = Self.mergeMessages(
+            fresh, into: messages, preserveTrailing: server.provider != .kimiCode
+        )
         applyOutboxToMessages()
     }
 
@@ -2180,7 +2281,9 @@ final class RemoteMonitorStore {
               subagentTranscripts[sessionID]?.isUnavailable != true
         else { return }
         var transcript = subagentTranscripts[sessionID] ?? RemoteSubagentTranscript()
-        transcript.messages = Self.mergeMessages(snapshot, into: transcript.messages)
+        transcript.messages = Self.mergeMessages(
+            snapshot, into: transcript.messages, preserveTrailing: server.provider != .kimiCode
+        )
         transcript.isLoaded = true
         transcript.isLoading = false
         subagentTranscripts[sessionID] = transcript
@@ -2204,8 +2307,22 @@ final class RemoteMonitorStore {
     }
 
     private static func mergeMessages(
-        _ fresh: [RemoteMessage], into existing: [RemoteMessage]
+        _ fresh: [RemoteMessage], into existing: [RemoteMessage],
+        preserveTrailing: Bool = true
     ) -> [RemoteMessage] {
+        if !preserveTrailing {
+            // Kimi：reducer/REST 最新页即权威尾部；只保留明确比 fresh 最早的 ordinal 更老的已加载轮，
+            // 绝不保留尾部幽灵（撤销 / turns.removed / item.removed 后被删消息不复活）。
+            guard !fresh.isEmpty else { return [] }
+            let freshIDs = Set(fresh.map(\.id))
+            let minFreshOrdinal = fresh.compactMap(\.ordinal).min()
+            let older = existing.filter { message in
+                guard !freshIDs.contains(message.id), let ord = message.ordinal,
+                      let minOrd = minFreshOrdinal else { return false }
+                return ord < minOrd
+            }
+            return older + fresh
+        }
         guard !existing.isEmpty else { return fresh }
         let freshIDs = Set(fresh.map(\.id))
         let older = existing.prefix { !freshIDs.contains($0.id) }
@@ -2402,9 +2519,7 @@ final class RemoteMonitorStore {
     }
 
     private static func expiredInteraction(_ error: RemoteError) -> Bool {
-        guard error.statusCode != 409 else { return true }
-        guard let code = error.code else { return false }
-        return [40902, 40404, 41001, 41002].contains(code)
+        error.isInteractionGone
     }
 
     private func report(_ message: String, scope: RemoteErrorScope) {

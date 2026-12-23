@@ -3,7 +3,7 @@ import Testing
 
 @testable import Feral
 
-@Suite("Kimi 子代理帧路由与作用域 key")
+@Suite("Kimi 子代理桥接帧路由与作用域 key")
 struct KimiSubagentRouterTests {
     @Test("子作用域 key 编解码与 main 兼容")
     func scopeKeys() {
@@ -18,98 +18,131 @@ struct KimiSubagentRouterTests {
         #expect(KimiSubagentKey.scopeKey(sessionID: "s1", agentID: "a2") == "s1::a2")
     }
 
-    @Test("Agent 工具先出标题与任务，item.updated 带 agent_refs 后补子会话 key 并发现新 agent")
-    func agentToolLifecycle() throws {
-        var router = KimiFrameRouter()
-        router.focus("s1")
+    @Test("Agent 工具先出短标题，item.updated 带 agent_refs 后补子会话 key 并自动订阅新 agent")
+    func agentToolLifecycle() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+
         let started = #"""
         {"type":"item.started","session_id":"s1","agent_id":"main","turn_id":"t1",
          "item":{"type":"tool_call","item_id":"tc1","step_index":0,"name":"Agent","status":"running",
+                 "input":{"description":"梳理登录","prompt":"完整长任务提示词"},
                  "display":{"kind":"agent_call","agent_name":"explore","prompt":"梳理登录流程"}}}
         """#
-        let first = router.handle(started)
-        guard case let .tool(sessionID, _, _, name, status, _, input, subagent) = first.first else {
-            Issue.record("未产出 tool 事件"); return
+        harness.push(started)
+
+        let firstTool = await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .tool(sid, _, toolID, name, status, _, _, subagent) = event else { return false }
+                return sid == "s1" && toolID == "tc1" && name == "Agent"
+                    && status == .running && subagent?.description == "梳理登录"
+                    && subagent?.sessionID == nil
+            }
         }
-        #expect(sessionID == "s1")
-        #expect(name == "Agent")
-        #expect(status == .running)
-        #expect(input == "梳理登录流程")
-        #expect(subagent?.agent == "explore")
-        #expect(subagent?.description == "梳理登录流程")
-        #expect(subagent?.sessionID == nil)
-        #expect(router.drainDiscoveredAgentIDs().isEmpty)
+        #expect(firstTool)
 
         let updated = #"""
         {"type":"item.updated","session_id":"s1","agent_id":"main","turn_id":"t1","item_id":"tc1",
          "set":{"agent_refs":[{"agent_id":"child-1","role":"child"}]}}
         """#
-        let second = router.handle(updated)
-        guard case let .tool(_, _, _, _, _, _, secondInput, secondInfo) = second.first else {
-            Issue.record("item.updated 未产出 tool 事件"); return
+        harness.push(updated)
+
+        let secondTool = await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .tool(_, _, toolID, _, _, _, _, subagent) = event else { return false }
+                return toolID == "tc1" && subagent?.sessionID == "s1::child-1"
+                    && subagent?.sessionIDs == ["s1::child-1"]
+            }
         }
-        #expect(secondInput == "梳理登录流程")
-        #expect(secondInfo?.sessionID == "s1::child-1")
-        #expect(secondInfo?.agent == "explore")
-        #expect(router.drainDiscoveredAgentIDs() == ["child-1"])
-        #expect(router.drainDiscoveredAgentIDs().isEmpty)
+        #expect(secondTool)
+
+        // 自动向 live 发出订阅 child-1 的增量 subscribe
+        let subscribed = await harness.waitFor {
+            harness.transport.sent.contains { text in
+                guard let data = text.data(using: .utf8),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      object["type"] as? String == "subscribe",
+                      let ids = object["agent_ids"] as? [String]
+                else { return false }
+                return ids.contains("child-1")
+            }
+        }
+        #expect(subscribed)
     }
 
-    @Test("item.updated 的 set.output 合并进工具输出")
-    func toolOutputUpdate() {
-        var router = KimiFrameRouter()
-        router.focus("s1")
-        _ = router.handle(#"""
+    @Test("item.updated 的 set.output 合并进工具输出且 messageID 与 step 一致")
+    func toolOutputUpdate() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+
+        harness.push(#"""
         {"type":"item.started","session_id":"s1","turn_id":"t1",
          "item":{"type":"tool_call","item_id":"b1","step_index":1,"name":"Bash","status":"running",
                  "display":{"kind":"command","command":"make test"}}}
         """#)
-        let events = router.handle(#"""
+        harness.push(#"""
         {"type":"item.updated","session_id":"s1","turn_id":"t1","item_id":"b1",
          "set":{"output":"running tests","status":"running"}}
         """#)
-        guard case let .tool(sessionID, messageID, _, name, _, output, input, _) = events.first else {
-            Issue.record("未产出 output 更新"); return
+
+        let ok = await harness.waitFor {
+            harness.recorder.events.contains { event in
+                guard case let .tool(sid, messageID, toolID, name, _, output, input, _) = event else { return false }
+                return sid == "s1" && messageID == "t1:step:1" && toolID == "b1"
+                    && name == "Bash" && output == "running tests" && input?.contains("make test") == true
+            }
         }
-        #expect(sessionID == "s1")
-        #expect(messageID == "t1:1")
-        #expect(name == "Bash")
-        #expect(output == "running tests")
-        #expect(input?.contains("make test") == true)
+        #expect(ok)
     }
 
-    @Test("子 agent 的 turns/delta/turn 事件走子 key，不污染根会话 context")
-    func childAgentRouting() {
-        var router = KimiFrameRouter()
-        router.focus("s1")
+    @Test("子 agent 的 turns/delta/turn 事件走子 key，不污染根会话 context 与 tasks")
+    func childAgentRouting() async throws {
+        let harness = BridgeLiveHarness()
+        defer { _Concurrency.Task { await harness.stop() } }
+        #expect(await harness.start(focus: "s1"))
+        harness.recorder.clearEvents()
+
         let turns = #"{"type":"turns","session_id":"s1","agent_id":"child-1","has_more":false,"turns":[{"turn_id":"ct1","ordinal":0,"status":"running","items":[{"type":"user_message","item_id":"cu1","step_index":0,"text":"子任务"},{"type":"tool_call","item_id":"cb1","step_index":1,"name":"Bash","status":"running"}]}]}"#
-        let snapshotEvents = router.handle(turns)
-        #expect(snapshotEvents.count == 2)
-        guard case let .snapshot(sessionID, messages, _) = snapshotEvents[0] else {
-            Issue.record("缺少子快照"); return
+        harness.push(turns)
+
+        let gotChildSnapshot = await harness.waitFor {
+            let events = harness.recorder.events
+            let snap = events.contains { e in
+                guard case let .snapshot(sid, messages, _) = e else { return false }
+                return sid == "s1::child-1" && messages.map(\.id) == ["cu1", "ct1:step:1"]
+            }
+            return snap && events.contains(.executionStarted(sessionID: "s1::child-1"))
         }
-        #expect(sessionID == "s1::child-1")
-        #expect(messages.map(\.id) == ["cu1", "ct1:1"])
-        #expect(snapshotEvents[1] == .executionStarted(sessionID: "s1::child-1"))
+        #expect(gotChildSnapshot)
 
-        let delta = router.handle(#"""
-        {"type":"item.delta","session_id":"s1","agent_id":"child-1","turn_id":"ct1",
-         "item_id":"ca1","field":"text","delta":"好"}
-        """#)
-        #expect(delta.isEmpty)
-
-        _ = router.handle(#"""
+        harness.push(#"""
         {"type":"item.started","session_id":"s1","agent_id":"child-1","turn_id":"ct1",
          "item":{"type":"assistant_message","item_id":"ca1","step_index":2,"text":""}}
         """#)
-        #expect(router.handle(#"""
+        harness.push(#"""
         {"type":"item.delta","session_id":"s1","agent_id":"child-1","turn_id":"ct1",
          "item_id":"ca1","field":"text","delta":"好"}
-        """#) == [.textDelta(sessionID: "s1::child-1", messageID: "ct1:2", ordinal: 2, delta: "好")])
-        #expect(router.handle(#"""
-        {"type":"turn.ended","session_id":"s1","agent_id":"child-1","turn_id":"ct1","turn":{"turn_id":"ct1"}}
-        """#) == [.executionEnded(sessionID: "s1::child-1")])
-        #expect(router.handle(#"{"type":"context","session_id":"s1","agent_id":"child-1","context_tokens":9}"#).isEmpty)
+        """#)
+        harness.push(#"{"type":"context","session_id":"s1","agent_id":"child-1","context_tokens":9}"#)
+        harness.push(#"""
+        {"type":"turn.ended","session_id":"s1","agent_id":"child-1","turn_id":"ct1",
+         "turn":{"turn_id":"ct1","kind":"agent","status":"ended"}}
+        """#)
+
+        let routed = await harness.waitFor {
+            harness.recorder.events.contains(
+                .textDelta(sessionID: "s1::child-1", messageID: "ct1:step:2", ordinal: 2, delta: "好")
+            ) && harness.recorder.events.contains(
+                .executionEnded(sessionID: "s1::child-1")
+            )
+        }
+        #expect(routed)
+        #expect(!harness.recorder.events.contains {
+            if case .contextUsage = $0 { return true }
+            return false
+        })
     }
 
     @Test("isSubagentCall 覆盖 Agent 与 AgentSwarm")
