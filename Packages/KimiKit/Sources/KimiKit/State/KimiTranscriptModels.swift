@@ -332,6 +332,11 @@ public struct KimiMessage: Sendable, Equatable, Identifiable {
     public var continuation: String?
     public var durationMs: Double?
     public var answerText: String?
+    /// 该消息所在块完成时间：`turn.status == "ended"` 时保证非 nil
+    /// （`turn.endedAt` → 块内 item 最大 `endedAt` → turn 最大 item `endedAt` → `turn.startedAt` → `createdAt` → epoch 兜底）；running turn 为 nil。
+    public var completedAt: Date?
+    /// 块级流式标记（不改变 `isStreaming` 原有语义）：turn running 且块内仍有未闭合 item 时为 true。
+    public var isBlockStreaming: Bool
 
     public init(
         id: String,
@@ -365,7 +370,9 @@ public struct KimiMessage: Sendable, Equatable, Identifiable {
         promptIDs: [String] = [],
         continuation: String? = nil,
         durationMs: Double? = nil,
-        answerText: String? = nil
+        answerText: String? = nil,
+        completedAt: Date? = nil,
+        isBlockStreaming: Bool = false
     ) {
         self.id = id
         self.turnID = turnID
@@ -399,6 +406,8 @@ public struct KimiMessage: Sendable, Equatable, Identifiable {
         self.continuation = continuation
         self.durationMs = durationMs
         self.answerText = answerText
+        self.completedAt = completedAt
+        self.isBlockStreaming = isBlockStreaming
     }
 
     /// Undo 菜单直接使用的 `turn_id`（等于 `turnID`）。

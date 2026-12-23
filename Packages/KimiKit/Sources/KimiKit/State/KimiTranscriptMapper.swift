@@ -6,15 +6,84 @@ import Foundation
 public enum KimiTranscriptMapper {
     public static func messages(from turns: [KimiTurn]) -> [KimiMessage] {
         var usedIDs: Set<String> = []
+        var usedToolIDs: Set<String> = []
         let orderedTurns = turns.sorted { lhs, rhs in
             if lhs.ordinal != rhs.ordinal { return lhs.ordinal < rhs.ordinal }
             return lhs.turnId < rhs.turnId
         }
         var result: [KimiMessage] = []
         for turn in orderedTurns {
-            result.append(contentsOf: mapTurn(turn, usedIDs: &usedIDs))
+            var rows = mapTurn(turn, usedIDs: &usedIDs)
+            annotate(rows: &rows, turn: turn)
+            deduplicateToolIDs(in: &rows, usedToolIDs: &usedToolIDs)
+            result.append(contentsOf: rows)
         }
         return result
+    }
+
+    /// 为映射结果填充 `completedAt`（ended turn 保证非 nil）与块级 `isBlockStreaming`。
+    private static func annotate(rows: inout [KimiMessage], turn: KimiTurn) {
+        var itemsByID: [String: KimiItem] = [:]
+        for item in turn.items {
+            if let id = item.itemId, !id.isEmpty, itemsByID[id] == nil {
+                itemsByID[id] = item
+            }
+        }
+        let turnMaxItemEnd = turn.items.compactMap(\.endedAt).max()
+        let closedStatuses: Set<String> = [
+            "ended", "completed", "succeeded", "success", "failed", "cancelled", "canceled",
+            "denied", "killed", "timed_out", "lost", "interrupted",
+        ]
+        for idx in rows.indices {
+            let blockItems = rows[idx].itemIDs.compactMap { itemsByID[$0] }
+            if turn.status == "ended" {
+                let blockMaxEnd = blockItems.compactMap(\.endedAt).max()
+                rows[idx].completedAt = turn.endedAt
+                    ?? blockMaxEnd
+                    ?? turnMaxItemEnd
+                    ?? turn.startedAt
+                    ?? rows[idx].createdAt
+                    ?? Date(timeIntervalSince1970: 0)
+            } else {
+                rows[idx].completedAt = nil
+            }
+            if turn.status == "running" {
+                if blockItems.isEmpty {
+                    rows[idx].isBlockStreaming = true
+                } else {
+                    rows[idx].isBlockStreaming = blockItems.contains { item in
+                        if item.endedAt != nil { return false }
+                        guard let rawStatus = item.status?.lowercased(), !rawStatus.isEmpty else { return true }
+                        return !closedStatuses.contains(rawStatus)
+                    }
+                }
+            } else {
+                rows[idx].isBlockStreaming = false
+            }
+        }
+    }
+
+    /// 工具视图模型 id 全局去重：重复 id 追加 `#2` / `#3` 后缀，保证 ForEach 不因重复 id 崩溃。
+    private static func deduplicateToolIDs(in rows: inout [KimiMessage], usedToolIDs: inout Set<String>) {
+        for rowIdx in rows.indices {
+            for toolIdx in rows[rowIdx].toolCalls.indices {
+                let base = rows[rowIdx].toolCalls[toolIdx].id
+                let safeBase = base.isEmpty ? "tool" : base
+                if usedToolIDs.insert(safeBase).inserted {
+                    if safeBase != base { rows[rowIdx].toolCalls[toolIdx].id = safeBase }
+                    continue
+                }
+                var counter = 2
+                while true {
+                    let candidate = "\(safeBase)#\(counter)"
+                    if usedToolIDs.insert(candidate).inserted {
+                        rows[rowIdx].toolCalls[toolIdx].id = candidate
+                        break
+                    }
+                    counter += 1
+                }
+            }
+        }
     }
 
     // MARK: - Segments
@@ -101,12 +170,18 @@ public enum KimiTranscriptMapper {
         }
 
         var rows: [KimiMessage] = []
+        var stepChunkOccurrencesByBaseID: [String: Int] = [:]
         for segment in segments {
             switch segment {
             case let .user(item, index):
                 rows.append(mapUserItem(item, index: index, turn: turn, usedIDs: &usedIDs))
             case let .step(chunk):
-                rows.append(contentsOf: mapStepChunk(chunk, turn: turn, usedIDs: &usedIDs))
+                let baseID = stepBaseID(turn: turn, chunk: chunk)
+                let chunkIndex = stepChunkOccurrencesByBaseID[baseID, default: 0]
+                stepChunkOccurrencesByBaseID[baseID] = chunkIndex + 1
+                rows.append(contentsOf: mapStepChunk(
+                    chunk, turn: turn, baseID: baseID, chunkIndex: chunkIndex, usedIDs: &usedIDs
+                ))
             case let .system(item, index):
                 rows.append(mapSystemItem(item, index: index, turn: turn, usedIDs: &usedIDs))
             case let .notification(item, index):
@@ -155,9 +230,16 @@ public enum KimiTranscriptMapper {
 
     // MARK: - Step chunk
 
+    private static func stepBaseID(turn: KimiTurn, chunk: StepChunk) -> String {
+        let stepKey = chunk.stepIndex.map(String.init) ?? String(turn.ordinal)
+        return "\(turn.turnId):step:\(stepKey)"
+    }
+
     private static func mapStepChunk(
         _ chunk: StepChunk,
         turn: KimiTurn,
+        baseID: String,
+        chunkIndex: Int,
         usedIDs: inout Set<String>
     ) -> [KimiMessage] {
         var reasoning: [String] = []
@@ -215,14 +297,15 @@ public enum KimiTranscriptMapper {
             }
         }
 
-        let stepKey = chunk.stepIndex.map(String.init) ?? String(turn.ordinal)
-        let baseID = "\(turn.turnId):step:\(stepKey)"
+        // 仅当同一 baseID 被拆成多段时加后缀；后缀用 chunk 的结构序号（StepChunk.sequence），
+        // 只取决于 item 顺序与切分位置，不受前段是否仅 NotifyUser 卡影响。
+        let mainBaseID = chunkIndex == 0 ? baseID : "\(baseID)#chunk\(chunk.sequence)"
         let joinedText = textParts.joined(separator: "\n\n")
         var rows: [KimiMessage] = []
 
         if !joinedText.isEmpty || !reasoning.isEmpty || !tools.isEmpty {
             rows.append(KimiMessage(
-                id: uniqueID(baseID, usedIDs: &usedIDs),
+                id: uniqueID(mainBaseID, usedIDs: &usedIDs),
                 turnID: turn.turnId,
                 turnNumber: turn.turnNumber,
                 ordinal: turn.ordinal,
@@ -248,12 +331,15 @@ public enum KimiTranscriptMapper {
         }
 
         for (index, card) in progressCards.enumerated() {
+            let notifyBaseID = index == 0
+                ? "\(turn.turnId):notify:\(chunk.sequence)"
+                : "\(turn.turnId):notify:\(chunk.sequence):\(index)"
             rows.append(KimiMessage(
-                id: uniqueID("\(baseID):notify:\(index)", usedIDs: &usedIDs),
+                id: uniqueID(notifyBaseID, usedIDs: &usedIDs),
                 turnID: turn.turnId,
                 turnNumber: turn.turnNumber,
                 ordinal: turn.ordinal,
-                role: "assistant",
+                role: "system",
                 text: card.message,
                 modelName: nonEmpty(card.model) ?? modelName,
                 createdAt: createdAt ?? turn.startedAt,
@@ -393,9 +479,11 @@ public enum KimiTranscriptMapper {
             )
 
         case "plugin_command":
-            let rawCommand = item.origin?.command ?? ""
-            let text = nonEmpty(item.origin?.args) ?? "/\(rawCommand)"
-            let badgeCommand = nonEmpty(rawCommand) ?? "command"
+            let rawCommand = nonEmpty(item.origin?.command)
+            let text = nonEmpty(item.origin?.args)
+                ?? rawCommand.map { "/\($0)" }
+                ?? "（插件命令）"
+            let badgeCommand = rawCommand ?? "command"
             var badges = ["/\(badgeCommand)"]
             for b in skillsBadges where !badges.contains(b) { badges.append(b) }
             message = KimiMessage(
@@ -594,6 +682,7 @@ public enum KimiTranscriptMapper {
             return arr.map { ($0["name"]?.stringValue, $0["path"]?.stringValue) }
         }()
 
+        var nonImagePosition = 0
         for (offset, att) in attachments.enumerated() {
             if att.kind == "image" {
                 images.append(KimiAttachment(
@@ -606,6 +695,8 @@ public enum KimiTranscriptMapper {
                     ordinal: att.ordinal ?? offset
                 ))
             } else {
+                let filePosition = nonImagePosition
+                nonImagePosition += 1
                 let lowerKind = att.kind.lowercased()
                 let chipKind = lowerKind == "video" ? "video" : (lowerKind == "audio" ? "audio" : "file")
                 let fileID = nonEmpty(att.fileId)
@@ -614,8 +705,8 @@ public enum KimiTranscriptMapper {
                        let hit = metadataPaths.first(where: { $0.name == fileName })?.path {
                         return hit
                     }
-                    if offset < metadataPaths.count {
-                        return metadataPaths[offset].path
+                    if filePosition < metadataPaths.count, let path = metadataPaths[filePosition].path {
+                        return path
                     }
                     if let url = att.url, url.hasPrefix("/") { return url }
                     return nil

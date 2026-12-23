@@ -405,7 +405,7 @@ struct KimiTranscriptMapperTests {
         }
         let cards = messages.filter { $0.kindHint == "notify_user" }
         #expect(cards.count == 1)
-        #expect(cards.first?.role == "assistant")
+        #expect(cards.first?.role == "system")
         #expect(cards.first?.progressTitle == "进度更新")
         #expect(cards.first?.text == "数据库迁移已完成")
         #expect(messages.flatMap(\.toolCalls).contains { $0.name == "Bash" })

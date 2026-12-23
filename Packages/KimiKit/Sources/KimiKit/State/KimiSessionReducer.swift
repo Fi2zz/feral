@@ -58,6 +58,9 @@ public struct KimiAgentStreamReducer: Sendable {
     public private(set) var lastTurnErrorMessage: String?
     public private(set) var lastTurnEndReason: String?
     public private(set) var needsFullPageRefresh: Bool = false
+    /// 最近一次 `turn.ended` 收到的 turn header 副本（供桥接读取 `continuation` / `kind` / `turnID`，
+    /// 不改变 `.turnFinished` 关联值签名）。
+    public private(set) var lastFinishedTurn: KimiTurn?
 
     /// 通过 `item.started` / `item.delta` 收到的流式 item id（用于 ended 持久 id 替换临时 id 防重）。
     private var transientItemIDs: Set<String> = []
@@ -133,9 +136,10 @@ public struct KimiAgentStreamReducer: Sendable {
 
     // MARK: - Snapshot & external sync
 
-    /// REST 首次/最新页加载或 WS `turns` 帧快照语义：
+    /// **仅用于最新页**（WS `turns` 帧或 `beforeOrdinal == nil` 的最新 REST 页）。
     /// 保留本地 `ordinal < pageFirstOrdinal` 的更早轮次，用快照替换所有 `ordinal >= pageFirstOrdinal` 的轮次。
     /// 绝不保留 `ordinal >= pageFirstOrdinal` 但不在快照里的尾部旧轮（根治 undo 幽灵气泡）。
+    /// 加载更早历史页请使用 `mergeOlderPage(turns:hasMore:)`，不要用旧分页调用本方法。
     public mutating func applySnapshot(turns pageTurns: [KimiTurn], hasMore: Bool) {
         self.hasMore = hasMore
         if pageTurns.isEmpty {
@@ -164,6 +168,25 @@ public struct KimiAgentStreamReducer: Sendable {
         merged.sort { $0.ordinal < $1.ordinal }
         turns = merged
         needsFullPageRefresh = false
+    }
+
+    /// 专用于「加载更早历史页」：按 `turnId` 去重把本地没有的轮合并进 `turns` 并按 `ordinal` 排序，
+    /// 只更新更早分页的 `hasMore` 状态，绝不删除或覆盖本地已有的更新轮。
+    public mutating func mergeOlderPage(turns olderTurns: [KimiTurn], hasMore: Bool) {
+        self.hasMore = hasMore
+        guard !olderTurns.isEmpty else { return }
+        var knownIDs = Set(turns.map(\.turnId))
+        var merged = turns
+        for raw in olderTurns {
+            let turn = normalizedItemTurnID(raw)
+            guard knownIDs.insert(turn.turnId).inserted else { continue }
+            merged.append(turn)
+        }
+        merged.sort { lhs, rhs in
+            if lhs.ordinal != rhs.ordinal { return lhs.ordinal < rhs.ordinal }
+            return lhs.turnId < rhs.turnId
+        }
+        turns = merged
     }
 
     public mutating func markPageRefreshed() {
@@ -228,13 +251,20 @@ public struct KimiAgentStreamReducer: Sendable {
 
         case let .turnEnded(_, _, turn):
             upsertTurnHeader(turn, isEnd: true)
-            lastTurnOutcome = turn.outcome
-            lastTurnErrorMessage = turn.error?.message
-            lastTurnEndReason = turn.endReason
-            needsFullPageRefresh = true
+            lastFinishedTurn = turn
+            let isAuxiliaryEnd = turn.kind == "system" || turn.continuation == "turn"
+            if !isAuxiliaryEnd {
+                lastTurnOutcome = turn.outcome
+                lastTurnErrorMessage = turn.error?.message
+                lastTurnEndReason = turn.endReason
+                needsFullPageRefresh = true
+            }
+            // `continuation == "turn"` 表示紧接下一轮连续执行，不得闪结束；
+            // `kind == "system"` 的自结束轮不应影响主会话 working（isMainWorking 已排除 system turn）。
+            let isWorking = turn.continuation == "turn" ? true : isMainWorking
             return [
                 .turnFinished(outcome: turn.outcome, endReason: turn.endReason, errorMessage: turn.error?.message),
-                .executionStateChanged(isWorking: isMainWorking),
+                .executionStateChanged(isWorking: isWorking),
             ]
 
         case let .turnUpdated(_, _, turnID, step, retry):
@@ -315,10 +345,29 @@ public struct KimiAgentStreamReducer: Sendable {
             return [.queueReplaced, .queueItemsCanceled(canceledPromptIDs)]
 
         case let .taskList(_, _, tasks):
-            tasksByID = tasksByID.filter { $0.value.status != "running" }
+            var incomingIDs: Set<String> = []
             for task in tasks where !task.taskId.isEmpty {
                 let owned = task.assigningOwner(agentID, sessionID: sessionID)
-                tasksByID[owned.taskId] = owned
+                incomingIDs.insert(owned.taskId)
+                if let local = tasksByID[owned.taskId], local.status != "running", owned.status == "running" {
+                    // 旧 task.list 快照的 running 不得把本地已 ended 的任务回退成 running
+                    var preserved = local
+                    if preserved.startedAt == nil { preserved.startedAt = owned.startedAt }
+                    tasksByID[owned.taskId] = preserved
+                } else {
+                    tasksByID[owned.taskId] = owned
+                }
+            }
+            // 从 task.list 中消失的原本 running 任务：标记为 ended 并归入 recentEndedTasks，
+            // 防闪烁、防丢失、不留永久 running 僵尸。
+            let vanishedIDs = tasksByID.compactMap { id, value -> String? in
+                (value.status == "running" && !incomingIDs.contains(id)) ? id : nil
+            }
+            for id in vanishedIDs {
+                guard var task = tasksByID[id] else { continue }
+                task.status = "ended"
+                if task.outcome == nil { task.outcome = "lost" }
+                tasksByID[id] = task
             }
             return [.tasksChanged]
 
@@ -420,19 +469,25 @@ public struct KimiAgentStreamReducer: Sendable {
             matchIndex = items.firstIndex { $0.itemId == itemID }
         }
 
-        // 流式临时 item_id 与 ended 持久 item_id 不同但 stepIndex 相同：替换同类型流式 item 防重复块
-        if matchIndex == nil,
-           item.type == "assistant_message" || item.type == "reasoning",
-           let stepIndex = item.stepIndex {
-            matchIndex = items.firstIndex { existing in
-                guard existing.type == item.type, existing.stepIndex == stepIndex else { return false }
-                if let eid = existing.itemId, !eid.isEmpty {
-                    return transientItemIDs.contains(eid)
+        if matchIndex == nil {
+            if isEnd {
+                // ended 临时/旧 id 与持久 id 不一致（含缺 stepIndex、旧项来自快照、tool_call 临时 id）：
+                // 仅当同类型候选唯一且满足强判据时替换，避免「旧半截 + 新全量」双份与永远 running 工具卡。
+                matchIndex = endedReplacementCandidate(for: item, in: items)
+            } else if item.type == "assistant_message" || item.type == "reasoning",
+                      let stepIndex = item.stepIndex {
+                // 流式 itemStarted 同 stepIndex 临时 id 去重（保留原行为）
+                matchIndex = items.firstIndex { existing in
+                    guard existing.type == item.type, existing.stepIndex == stepIndex else { return false }
+                    if let eid = existing.itemId, !eid.isEmpty {
+                        return transientItemIDs.contains(eid)
+                    }
+                    return true
                 }
-                return true
             }
         }
 
+        let didAppend = matchIndex == nil
         var merged = item
         if merged.turnId == nil { merged.turnId = turnID }
 
@@ -461,9 +516,13 @@ public struct KimiAgentStreamReducer: Sendable {
 
         turns[tIdx].items = items
 
-        if isEnd, item.type != "tool_call" {
-            // system / notification / user_message 等非 delta 类型 ended 后防抖补拉最新页
-            needsFullPageRefresh = true
+        if isEnd {
+            // 普通 assistant_message / reasoning / tool_call 的 ended 已带全文，无需整页刷新；
+            // system / notification / user_message 或任何未匹配追加兜底才防抖补拉最新页。
+            let nonDeltaTypes: Set<String> = ["system", "notification", "user_message"]
+            if didAppend || nonDeltaTypes.contains(item.type) {
+                needsFullPageRefresh = true
+            }
         }
         return [.itemsChanged]
     }
@@ -576,9 +635,51 @@ public struct KimiAgentStreamReducer: Sendable {
                 agentState.pendingCompaction = pending
             }
         } else {
-            // KAP agent 帧为全量替换客户端副本（model 缺失即置 nil）
+            // KAP agent 帧为全量替换客户端副本（model 缺失即置 nil）；
+            // incoming 缺少 profile_revision 时保留旧 revision，避免防乱序门失效。
+            let previousRevision = agentState.profileRevision
             agentState = state
+            if agentState.profileRevision == nil {
+                agentState.profileRevision = previousRevision
+            }
         }
+    }
+
+    /// `itemEnded` 找不到精确 `itemId` 时的同类型候选替换判定。
+    /// 强判据（满足其一）：候选项未结束（outcome==nil 且 status 非终态，或 tool_call 仍 running 且同 name）、
+    /// 旧文本非空且是新文本前缀、旧 itemId 看似临时格式（含 `:` 或仍在 transientItemIDs 中）。
+    /// 双方均带 stepIndex 且不同则排除该候选；最终仅当候选唯一（numberOfMatches == 1）才替换。
+    private func endedReplacementCandidate(for item: KimiItem, in items: [KimiItem]) -> Int? {
+        guard ["assistant_message", "reasoning", "tool_call"].contains(item.type) else { return nil }
+        let newText = item.text ?? ""
+        let matches = items.indices.filter { idx in
+            let existing = items[idx]
+            guard existing.type == item.type else { return false }
+            if let lhs = existing.stepIndex, let rhs = item.stepIndex, lhs != rhs { return false }
+
+            if item.type == "tool_call" {
+                guard existing.name == item.name else { return false }
+                return !isClosedItem(existing)
+            }
+
+            let oldText = existing.text ?? ""
+            let isExtension = !oldText.isEmpty && !newText.isEmpty && newText.hasPrefix(oldText)
+            let oldID = existing.itemId ?? ""
+            let looksTransientID = !oldID.isEmpty
+                && (oldID.contains(":") || transientItemIDs.contains(oldID))
+            return !isClosedItem(existing) || isExtension || looksTransientID
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private func isClosedItem(_ item: KimiItem) -> Bool {
+        if item.outcome != nil { return true }
+        guard let rawStatus = item.status?.lowercased(), !rawStatus.isEmpty else { return false }
+        let closedStatuses: Set<String> = [
+            "ended", "completed", "succeeded", "success", "failed", "cancelled", "canceled",
+            "denied", "killed", "timed_out", "lost", "interrupted",
+        ]
+        return closedStatuses.contains(rawStatus)
     }
 
     private mutating func applyInteraction(_ interaction: KimiInteraction) -> [KimiStreamEffect] {

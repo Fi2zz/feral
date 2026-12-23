@@ -3,7 +3,7 @@ import Foundation
 /// 工具调用（`tool_call` item）的展示模型构建器：聚合 display / input / outcome / error / media / fields。
 public enum KimiToolPresenter {
     public static let failedOutcomes: Set<String> = [
-        "failed", "cancelled", "canceled", "denied", "killed", "timed_out", "lost",
+        "failed", "cancelled", "canceled", "denied", "killed", "timed_out", "lost", "interrupted",
     ]
 
     public static let fileMutationOperations: Set<String> = [
@@ -221,26 +221,39 @@ public enum KimiToolPresenter {
     }
 
     public static func status(for item: KimiItem) -> String {
-        let outcome = item.outcome?.lowercased()
-        let status = item.status?.lowercased()
+        let outcome = item.outcome?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let status = item.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let stage = item.stage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+        // 1. 显式 interrupted 优先于 failedOutcomes（后者也包含 interrupted 供外部集合查询）
         if outcome == "interrupted" || status == "interrupted" {
             return "interrupted"
         }
+        // 2. 显式失败状态 / 失败 outcome
         if let outcome, failedOutcomes.contains(outcome) {
             return "failed"
         }
-        if item.stage == "awaiting_approval" {
+        if let status, failedOutcomes.contains(status) {
+            return "failed"
+        }
+        // 3. 显式成功 outcome（附带 error 对象时仍按成功容错）
+        if let outcome, ["completed", "success", "succeeded"].contains(outcome) {
+            return "succeeded"
+        }
+        // 4. 等待审批
+        if stage == "awaiting_approval" {
             return "awaiting_approval"
         }
-        if let outcome, ["completed", "success", "succeeded"].contains(outcome) {
-            // 显式完成但带 error 对象时（罕见容错）仍按完成展示，除非 status 明确 failed
-            return status == "failed" ? "failed" : "succeeded"
+        // 5. 明确 error 字段（K1 解码：errorText/errorInfo 只来自 wire 的 error，不来自 output/note）
+        if item.errorInfo != nil || nonBlank(item.errorText) != nil {
+            return "failed"
         }
-        if status == "ended" || status == "completed" {
-            if item.errorInfo != nil || item.errorText != nil {
-                return "failed"
-            }
+        // 6. 活跃 running 判断：status running/executing，或 stage executing 且无 outcome
+        if status == "running" || status == "executing" || (stage == "executing" && outcome == nil) {
+            return "running"
+        }
+        // 7. ended/completed 且无错误 → succeeded
+        if status == "ended" || status == "completed" || status == "succeeded" || status == "success" {
             return "succeeded"
         }
         return "running"
