@@ -779,10 +779,12 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
                     byteCount: file.byteCount.map(Int64.init)
                 )
             },
+            skills: request.skills,
             delivery: request.delivery?.rawValue,
             agentID: scope.agent != "main" ? scope.agent : nil,
             submissionMode: mode,
             allowRouteFallback: request.allowRouteFallback,
+            metadata: request.metadata,
             rawContentBlocksData: request.contentData
         )
         let receipt = try await bridgeCall { try await rest.prompt(submission) }

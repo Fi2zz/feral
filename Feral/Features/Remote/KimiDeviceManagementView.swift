@@ -5,6 +5,17 @@ import SwiftUI
 struct KimiDeviceManagementView: View {
     let currentDeviceID: String?
     let onSelectServer: (RemoteServer) -> Void
+    let onDevicesChanged: () -> Void
+
+    init(
+        currentDeviceID: String?,
+        onSelectServer: @escaping (RemoteServer) -> Void,
+        onDevicesChanged: @escaping () -> Void = {}
+    ) {
+        self.currentDeviceID = currentDeviceID
+        self.onSelectServer = onSelectServer
+        self.onDevicesChanged = onDevicesChanged
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var store = KimiDeviceStore()
@@ -77,7 +88,7 @@ struct KimiDeviceManagementView: View {
                 renamingDevice = nil
                 _Concurrency.Task {
                     let ok = await store.renameDevice(deviceID: device.deviceID, alias: alias)
-                    if !ok { errorText = store.actionError }
+                    if ok { onDevicesChanged() } else { errorText = store.actionError }
                 }
             }
         } message: {
@@ -92,7 +103,7 @@ struct KimiDeviceManagementView: View {
                     let ok = await store.removeDevice(
                         deviceID: device.deviceID, currentDeviceID: currentDeviceID
                     )
-                    if !ok { errorText = store.actionError }
+                    if ok { onDevicesChanged() } else { errorText = store.actionError }
                 }
             }
             Button("取消", role: .cancel) { removingDevice = nil }
@@ -108,7 +119,7 @@ struct KimiDeviceManagementView: View {
                     let ok = await store.deactivateDevice(
                         deviceID: device.deviceID, currentDeviceID: currentDeviceID
                     )
-                    if !ok { errorText = store.actionError }
+                    if ok { onDevicesChanged() } else { errorText = store.actionError }
                 }
             }
             Button("取消", role: .cancel) { deactivatingDevice = nil }
@@ -179,6 +190,7 @@ struct KimiDeviceManagementView: View {
         do {
             let server = try device.savedServer(relayOrigin: region.relayOrigin)
             onSelectServer(server)
+            onDevicesChanged()
             dismiss()
         } catch {
             errorText = "保存到钥匙串失败：\(error.localizedDescription)"

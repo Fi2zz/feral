@@ -1,11 +1,10 @@
 import Foundation
+import KimiKit
 import Observation
 
 nonisolated protocol KimiDeviceLoading: Sendable {
     func devices() async throws -> KimiDeviceList
 }
-
-extension KimiDeviceClient: KimiDeviceLoading {}
 
 @MainActor
 @Observable
@@ -23,6 +22,8 @@ final class KimiDeviceStore {
     private let renameDeviceAction: (String, String) async throws -> Void
     private let deleteDeviceAction: (String) async throws -> Void
     private let deactivateDeviceAction: (String) async throws -> Void
+    private let currentDeviceContext: () -> KimiDeviceCurrentContext
+    private let activeRelayOriginProvider: () -> URL?
     private(set) var devices: [KimiDevice] = []
     private(set) var phase: Phase = .idle
     private(set) var actionError: String?
@@ -38,22 +39,75 @@ final class KimiDeviceStore {
         saveServers: @escaping ([RemoteServer]) throws -> Void = {
             try RemoteServerStore().save($0)
         },
-        renameDevice: @escaping (String, String) async throws -> Void = { id, alias in
-            try await KimiDeviceClient().rename(id: id, alias: alias)
-        },
-        deleteDevice: @escaping (String) async throws -> Void = { id in
-            try await KimiDeviceClient().delete(id: id)
-        },
-        deactivateDevice: @escaping (String) async throws -> Void = { id in
-            try await KimiDeviceClient().deactivate(id: id)
-        }
+        renameDevice: ((String, String) async throws -> Void)? = nil,
+        deleteDevice: ((String) async throws -> Void)? = nil,
+        deactivateDevice: ((String) async throws -> Void)? = nil,
+        currentDeviceContext: (() -> KimiDeviceCurrentContext)? = nil,
+        activeRelayOriginProvider: (() -> URL?)? = nil,
+        kimiClientProvider: ((RemoteServer) -> any KimiFeatureAPI)? = nil
     ) {
         self.client = client
         self.loadServers = loadServers
         self.saveServers = saveServers
-        self.renameDeviceAction = renameDevice
-        self.deleteDeviceAction = deleteDevice
-        self.deactivateDeviceAction = deactivateDevice
+
+        let serversLoader = loadServers
+        let contextProvider: () -> KimiDeviceCurrentContext = currentDeviceContext ?? {
+            let key = "feral.remote.currentComputerID"
+            let currentID = UserDefaults.standard.string(forKey: key)
+            let servers = serversLoader()
+            guard let currentID,
+                  let server = servers.first(where: { $0.id == currentID }),
+                  server.provider == .kimiCode
+            else {
+                return KimiDeviceCurrentContext()
+            }
+            return KimiDeviceCurrentContext(
+                deviceID: server.deviceID, hasCurrentKimiConnection: true
+            )
+        }
+        self.currentDeviceContext = contextProvider
+        let relayProvider: () -> URL? = activeRelayOriginProvider ?? {
+            let raw = UserDefaults.standard.string(forKey: KimiAuthStore.regionDefaultsKey)
+            let region = raw.flatMap(KimiRegion.init(rawValue:)) ?? .mainland
+            return URL(string: region.relayOrigin)
+        }
+        self.activeRelayOriginProvider = relayProvider
+        let makeKimiClient: (RemoteServer) -> any KimiFeatureAPI = kimiClientProvider ?? { server in
+            KimiBridgeClient(server: server) as any KimiFeatureAPI
+        }
+
+        self.renameDeviceAction = renameDevice ?? { id, alias in
+            let context = contextProvider()
+            if let server = Self.preferredKimiServer(
+                servers: serversLoader(), currentDeviceID: context.deviceID
+            ) {
+                try await makeKimiClient(server).renameDevice(
+                    server: server, id: id, alias: alias
+                )
+            } else {
+                try await KimiDeviceClient().rename(id: id, alias: alias)
+            }
+        }
+        self.deleteDeviceAction = deleteDevice ?? { id in
+            let context = contextProvider()
+            if let server = Self.preferredKimiServer(
+                servers: serversLoader(), currentDeviceID: context.deviceID
+            ) {
+                try await makeKimiClient(server).deleteDevice(server: server, id: id)
+            } else {
+                try await KimiDeviceClient().delete(id: id)
+            }
+        }
+        self.deactivateDeviceAction = deactivateDevice ?? { id in
+            let context = contextProvider()
+            if let server = Self.preferredKimiServer(
+                servers: serversLoader(), currentDeviceID: context.deviceID
+            ) {
+                try await makeKimiClient(server).deactivateDevice(server: server, id: id)
+            } else {
+                try await KimiDeviceClient().deactivate(id: id)
+            }
+        }
     }
 
     func load() async {
@@ -129,7 +183,7 @@ final class KimiDeviceStore {
 
     @discardableResult
     func removeDevice(deviceID: String, currentDeviceID: String?) async -> Bool {
-        guard KimiDeviceAdminPolicy.canRemove(deviceID: deviceID, currentDeviceID: currentDeviceID) else {
+        guard canAdminTarget(deviceID: deviceID, explicitCurrentDeviceID: currentDeviceID) else {
             actionError = KimiDeviceAdminPolicy.currentDeviceProtectedMessage
             return false
         }
@@ -140,6 +194,7 @@ final class KimiDeviceStore {
         do {
             try await deleteDeviceAction(deviceID)
             devices.removeAll { $0.deviceID == deviceID }
+            removeSavedServer(deviceID: deviceID)
             syncSavedServers()
             await load()
             return true
@@ -151,7 +206,7 @@ final class KimiDeviceStore {
 
     @discardableResult
     func deactivateDevice(deviceID: String, currentDeviceID: String?) async -> Bool {
-        guard KimiDeviceAdminPolicy.canRemove(deviceID: deviceID, currentDeviceID: currentDeviceID) else {
+        guard canAdminTarget(deviceID: deviceID, explicitCurrentDeviceID: currentDeviceID) else {
             actionError = KimiDeviceAdminPolicy.currentDeviceProtectedMessage
             return false
         }
@@ -179,7 +234,51 @@ final class KimiDeviceStore {
             ?? error.localizedDescription
     }
 
-    /// relay 设备列表是权威来源：改名跟着更新，被移除的设备从钥匙串里清掉。
+    // MARK: - 当前设备保护 / KAP 路由
+
+    private func canAdminTarget(deviceID: String, explicitCurrentDeviceID: String?) -> Bool {
+        let explicit = explicitCurrentDeviceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !explicit.isEmpty {
+            return KimiDeviceAdminPolicy.canRemove(
+                deviceID: deviceID, currentDeviceID: explicit, hasCurrentKimiConnection: true
+            )
+        }
+        let context = currentDeviceContext()
+        let resolved = context.deviceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return KimiDeviceAdminPolicy.canRemove(
+            deviceID: deviceID,
+            currentDeviceID: resolved.isEmpty ? nil : resolved,
+            hasCurrentKimiConnection: context.hasCurrentKimiConnection
+        )
+    }
+
+    private nonisolated static func preferredKimiServer(
+        servers: [RemoteServer], currentDeviceID: String?
+    ) -> RemoteServer? {
+        let kimiServers = servers.filter { $0.provider == .kimiCode }
+        guard !kimiServers.isEmpty else { return nil }
+        let current = currentDeviceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !current.isEmpty,
+           let match = kimiServers.first(where: { $0.deviceID == current }) {
+            return match
+        }
+        return kimiServers.first(where: { $0.deviceID != nil }) ?? kimiServers.first
+    }
+
+    private func removeSavedServer(deviceID: String) {
+        let saved = loadServers()
+        let updated = saved.filter { server in
+            !(server.provider == .kimiCode && server.deviceID == deviceID)
+        }
+        guard updated.count != saved.count else { return }
+        try? saveServers(updated)
+    }
+
+    /// relay 设备列表是权威来源：改名跟着更新；仅清理同区非当前且明确已不存在的设备，
+    /// 跨区 server 与当前连接 Kimi server 一律保留，避免切换 Global/Mainland 或列表不完整时误删。
     private func syncSavedServers() {
         let saved = loadServers()
         guard !saved.isEmpty else { return }
@@ -187,17 +286,26 @@ final class KimiDeviceStore {
             devices.map { ($0.deviceID, $0.alias) },
             uniquingKeysWith: { _, last in last }
         )
+        let context = currentDeviceContext()
+        let activeHost = activeRelayOriginProvider()?.host?.lowercased()
         var updated: [RemoteServer] = []
         var changed = false
         for var server in saved {
             if server.provider == .kimiCode, let deviceID = server.deviceID {
-                guard let alias = aliases[deviceID] else {
-                    changed = true
-                    continue
-                }
-                if server.name != alias {
-                    server.name = alias
-                    changed = true
+                if let alias = aliases[deviceID] {
+                    if server.name != alias {
+                        server.name = alias
+                        changed = true
+                    }
+                } else {
+                    let preserveCurrent = context.hasCurrentKimiConnection
+                        && (context.deviceID == nil || context.deviceID == deviceID)
+                    let sameRegion = activeHost != nil
+                        && URL(string: server.url)?.host?.lowercased() == activeHost
+                    if !preserveCurrent && sameRegion {
+                        changed = true
+                        continue
+                    }
                 }
             }
             updated.append(server)

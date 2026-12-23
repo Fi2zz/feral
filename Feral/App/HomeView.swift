@@ -98,14 +98,17 @@ struct HomeView: View {
                 onSelectComputer: computer.select,
                 onRemoveComputer: computer.remove,
                 onAddComputer: computer.add,
-                onRefreshComputers: computer.refreshStatuses,
+                onRefreshComputers: computer.reloadComputers,
                 store: store
             )
         }
         .sheet(isPresented: $isRepairing, onDismiss: {
             if let store = computer.store { _Concurrency.Task { await store.retry() } }
         }) {
-            RemotePairingView(initialProvider: computer.currentComputer?.provider ?? .opencode) { server in
+            RemotePairingView(
+                initialProvider: computer.currentComputer?.provider ?? .opencode,
+                onDevicesChanged: computer.reloadComputers
+            ) { server in
                 isRepairing = false
                 computer.add(server)
             }

@@ -693,7 +693,7 @@ struct RemoteKimiSlashAndSkillTests {
         await client.stopLive()
     }
 
-    @Test("/undo 拦截调 :undo、本地移除 turns 并把原文放回草稿回调")
+    @Test("/undo 先弹确认候选（仅 canUndo=true），确认后调 :undo、移除 turns 并回填草稿")
     func undoSlashRestoresDraft() async throws {
         let undoBodies = K11Box<[[String: Any]]>([])
         let promptCalls = K11Box(0)
@@ -713,8 +713,9 @@ struct RemoteKimiSlashAndSkillTests {
         defer { store.disconnect() }
         defer { Task { await client.stopLive() } }
         store.handle(.snapshot(sessionID: "s1", messages: [
-            RemoteMessage(id: "u1", role: .user, text: "旧问", sourceTurnID: "t1", ordinal: 0),
+            RemoteMessage(id: "u1", role: .user, text: "旧问", sourceTurnID: "t1", ordinal: 0, canUndo: true),
             RemoteMessage(id: "u2", role: .user, text: "要撤销的原文", sourceTurnID: "t2", ordinal: 1, canUndo: true),
+            RemoteMessage(id: "steer", role: .user, text: "插话", sourceTurnID: "t3", ordinal: 2),
             RemoteMessage(id: "a2", role: .assistant, text: "答", sourceTurnID: "t2", ordinal: 1),
         ], hasMore: false))
 
@@ -723,11 +724,17 @@ struct RemoteKimiSlashAndSkillTests {
             RemoteSendDraft(sessionID: "s1", text: "/undo"),
             onDraftText: { appendedDraft = $0 }
         )
-        #expect(undoBodies.value.last?["turn_id"] as? String == "t2")
+        #expect(undoBodies.value.isEmpty, "/undo 必须经确认后才发 :undo")
         #expect(promptCalls.value == 0)
+        #expect(store.outbox.isEmpty)
+        #expect(store.pendingUndoMessage?.id == "u2")
+        let pending = try #require(store.pendingUndoMessage)
+        #expect(await store.undoFromMessage(pending, onDraftText: { appendedDraft = $0 }))
+        #expect(undoBodies.value.last?["turn_id"] as? String == "t2")
         #expect(appendedDraft == "要撤销的原文")
         #expect(!store.messages.contains { $0.sourceTurnID == "t2" })
-        #expect(store.messages.map(\.id) == ["u1"])
+        #expect(store.messages.map(\.id).contains("u1"))
+        #expect(!store.messages.map(\.id).contains("u2"))
         #expect(store.outbox.isEmpty)
         await client.stopLive()
     }

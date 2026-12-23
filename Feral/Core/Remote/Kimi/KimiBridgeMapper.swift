@@ -433,18 +433,19 @@ nonisolated enum KimiBridgeMapper {
         return nil
     }
 
-    private static func isNotifyProgressItem(_ item: KimiItem) -> Bool {
-        guard item.name?.lowercased() == "notifyuser" else { return false }
-        if item.outcome?.lowercased() == "failed" || item.status?.lowercased() == "failed"
-            || item.outcome?.lowercased() == "interrupted" || item.status?.lowercased() == "interrupted" {
-            return false
-        }
-        let message = KimiScope.nonBlank(item.input?["message"]?.stringValue)
-            ?? KimiScope.nonBlank(item.input?["body"]?.stringValue)
-        guard message != nil else { return false }
+    /// 与包内 `KimiTranscriptMapper.shouldRenderNotifyProgress` 判定一致：
+    /// NotifyUser 有可见 message、非 failed/interrupted，且输出为空/回执或工具成功。
+    static func isNotifyProgressItem(_ item: KimiItem) -> Bool {
+        let vm = KimiToolPresenter.viewModel(from: item)
+        guard vm.notifyUserMessage != nil,
+              vm.status != "failed",
+              vm.status != "interrupted"
+        else { return false }
         let trimmedOutput = item.output?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedOutput == nil || trimmedOutput?.isEmpty == true
+        let receiptOrEmptyOrNormal = trimmedOutput == nil
+            || trimmedOutput?.isEmpty == true
             || trimmedOutput == KimiToolPresenter.notifyUserReceipt
-            || item.outcome == "completed" || item.status == "ended"
+            || vm.status == "succeeded"
+        return receiptOrEmptyOrNormal
     }
 }

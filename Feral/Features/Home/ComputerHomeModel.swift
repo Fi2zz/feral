@@ -8,13 +8,25 @@ import Observation
 final class ComputerHomeModel {
     private static let currentComputerKey = "feral.remote.currentComputerID"
 
+    private let serverStore: RemoteServerStore
+    private let defaults: UserDefaults
     private(set) var computers: [RemoteServer] = []
-    private(set) var currentComputerID: String? =
-        UserDefaults.standard.string(forKey: ComputerHomeModel.currentComputerKey)
+    private(set) var currentComputerID: String?
     private(set) var store: RemoteMonitorStore?
-    let statusStore = RemoteComputerStatusStore()
+    let statusStore: RemoteComputerStatusStore
 
     var path: [RemoteSession] = []
+
+    init(
+        serverStore: RemoteServerStore = RemoteServerStore(),
+        defaults: UserDefaults = .standard,
+        statusStore: RemoteComputerStatusStore? = nil
+    ) {
+        self.serverStore = serverStore
+        self.defaults = defaults
+        self.statusStore = statusStore ?? RemoteComputerStatusStore()
+        self.currentComputerID = defaults.string(forKey: Self.currentComputerKey)
+    }
 
     var currentComputer: RemoteServer? {
         ComputerSelection.current(computers: computers, id: currentComputerID)
@@ -27,10 +39,16 @@ final class ComputerHomeModel {
     }
 
     func select(_ server: RemoteServer) {
+        load()
+        if !computers.contains(where: { $0.id == server.id }) {
+            // Keychain 刚写入或读取失败时仍保证选中项可见，避免 currentComputer 回退到旧首项。
+            computers.append(server)
+        }
         currentComputerID = server.id
         persistCurrentComputer()
         path = []
         prepareStore()
+        refreshStatuses()
     }
 
     func add(_ server: RemoteServer) {
@@ -41,7 +59,7 @@ final class ComputerHomeModel {
 
     func remove(_ server: RemoteServer) {
         do {
-            _ = try RemoteServerStore().remove(id: server.id)
+            _ = try serverStore.remove(id: server.id)
         } catch {
             // 配对信息没删掉就留着缓存，免得电脑还在列表里、缓存却没了。
             return
@@ -49,6 +67,17 @@ final class ComputerHomeModel {
         RemoteCache(serverID: server.id).clear()
         load()
         path = []
+        prepareStore()
+        refreshStatuses()
+    }
+
+    /// 重新读取 Keychain 中的电脑列表并同步当前 store（设备管理改名/移除/停用/切换后调用）。
+    func reloadComputers() {
+        load()
+        if !computers.contains(where: { $0.id == currentComputerID ?? "" }) {
+            currentComputerID = computers.first?.id
+            persistCurrentComputer()
+        }
         prepareStore()
         refreshStatuses()
     }
@@ -61,7 +90,7 @@ final class ComputerHomeModel {
 
     private func load() {
         do {
-            computers = try RemoteServerStore().load()
+            computers = try serverStore.load()
             reconcileCurrentComputer()
         } catch {
             // 保留上一次的列表与选择；一次钥匙串读取失败不等于没有电脑。
@@ -78,9 +107,9 @@ final class ComputerHomeModel {
 
     private func persistCurrentComputer() {
         if let currentComputerID {
-            UserDefaults.standard.set(currentComputerID, forKey: Self.currentComputerKey)
+            defaults.set(currentComputerID, forKey: Self.currentComputerKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.currentComputerKey)
+            defaults.removeObject(forKey: Self.currentComputerKey)
         }
     }
 

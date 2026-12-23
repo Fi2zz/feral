@@ -35,6 +35,16 @@ nonisolated struct KimiDeviceAliasError: Error, Equatable, Sendable, LocalizedEr
     var errorDescription: String? { message }
 }
 
+nonisolated struct KimiDeviceCurrentContext: Equatable, Sendable {
+    var deviceID: String?
+    var hasCurrentKimiConnection: Bool
+
+    init(deviceID: String? = nil, hasCurrentKimiConnection: Bool = false) {
+        self.deviceID = deviceID
+        self.hasCurrentKimiConnection = hasCurrentKimiConnection
+    }
+}
+
 nonisolated enum KimiDeviceAdminPolicy {
     static let aliasError = "名称长度需在 1–50 个字符之间"
     static let currentDeviceProtectedMessage = "当前连接中的电脑不可直接移除，以免断开连接"
@@ -47,12 +57,37 @@ nonisolated enum KimiDeviceAdminPolicy {
         return .success(trimmed)
     }
 
-    static func canRemove(deviceID: String?, currentDeviceID: String?) -> Bool {
+    /// fail-closed：已知存在当前 Kimi 连接但保护值缺失时拒绝操作，绝不放行。
+    static func canRemove(
+        deviceID: String?,
+        currentDeviceID: String?,
+        hasCurrentKimiConnection: Bool = false
+    ) -> Bool {
         let target = deviceID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !target.isEmpty else { return false }
         let current = currentDeviceID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !current.isEmpty else { return true }
+        if current.isEmpty {
+            return !hasCurrentKimiConnection
+        }
         return target != current
+    }
+
+    static func resolvedCurrentDeviceID(
+        currentComputerID: String?, servers: [RemoteServer]
+    ) -> String? {
+        resolvedCurrentDeviceID(
+            currentComputerID: currentComputerID, primary: servers, fallback: []
+        )
+    }
+
+    static func resolvedCurrentDeviceID(
+        currentComputerID: String?, primary: [RemoteServer], fallback: [RemoteServer]
+    ) -> String? {
+        guard let currentComputerID else { return nil }
+        let server = primary.first(where: { $0.id == currentComputerID })
+            ?? fallback.first(where: { $0.id == currentComputerID })
+        guard let server, server.provider == .kimiCode else { return nil }
+        return server.deviceID
     }
 }
 
@@ -323,6 +358,14 @@ nonisolated enum KimiMCPSupport {
 }
 
 // MARK: - Item 4: AGENTS.md
+
+nonisolated struct KimiAgentsMDDocument: Equatable, Sendable {
+    var path = ""
+    var content = ""
+    var revision = ""
+
+    static let empty = KimiAgentsMDDocument()
+}
 
 nonisolated enum KimiAgentsMDSupport {
     static let conflictMessage = "文件在电脑上已被其它进程修改"

@@ -586,6 +586,17 @@ struct RemoteMonitorStoreKimiK9StopTests {
         #expect(store.stoppingSessionIDs.isEmpty)
         #expect(store.sendError != "停止结果未知，请确认会话状态后重试。")
         #expect(cancelRequests == 1)
+        store.disconnect()
+        var stopped = false
+        for _ in 0..<200 {
+            let open = await client.liveStatusSnapshot().openRequested
+            if open == false {
+                stopped = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(stopped, "disconnect() 应自行停止 live，不再依赖测试手工 stopLive")
         await client.stopLive()
     }
 }

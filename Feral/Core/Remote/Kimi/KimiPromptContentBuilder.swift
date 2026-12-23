@@ -5,14 +5,16 @@ import KimiKit
 /// 返回格式与旧版完全一致（`[[String: Any]]` JSON 数组），内部走包内 `KimiPromptBuilder`（含图片 file_id 修复）。
 nonisolated enum KimiPromptContentBuilder {
     static func data(
-        text: String, images: [RemoteImage], files: [RemoteFileReference]
+        text: String, images: [RemoteImage], files: [RemoteFileReference],
+        skills: [KimiSkillRef] = []
     ) throws -> Data {
-        let content = try blocks(text: text, images: images, files: files)
+        let content = try blocks(text: text, images: images, files: files, skills: skills)
         return try JSONSerialization.data(withJSONObject: content)
     }
 
     static func blocks(
-        text: String, images: [RemoteImage], files: [RemoteFileReference]
+        text: String, images: [RemoteImage], files: [RemoteFileReference],
+        skills: [KimiSkillRef] = []
     ) throws -> [[String: Any]] {
         let input = KimiPromptInput(
             text: text,
@@ -32,7 +34,8 @@ nonisolated enum KimiPromptContentBuilder {
                     mime: file.mime,
                     byteCount: file.byteCount.map(Int64.init)
                 )
-            }
+            },
+            skills: skills
         )
         do {
             return try KimiPromptBuilder.contentBlocks(input: input)

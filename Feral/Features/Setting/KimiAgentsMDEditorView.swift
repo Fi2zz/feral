@@ -9,9 +9,7 @@ struct KimiAgentsMDEditorView: View {
     @State private var servers: [RemoteServer] = []
     @State private var selectedServerID: String?
     @State private var client: KimiBridgeClient?
-    @State private var path = ""
-    @State private var content = ""
-    @State private var revision = ""
+    @State private var document = KimiAgentsMDDocument()
     @State private var isLoading = false
     @State private var isSaving = false
     @State private var saved = false
@@ -67,7 +65,7 @@ struct KimiAgentsMDEditorView: View {
                         || isLoading
                         || isSaving
                         || !KimiAgentsMDSupport.canSave(
-                            content: content, revision: revision, saving: isSaving
+                            content: document.content, revision: document.revision, saving: isSaving
                         )
                 )
                 .accessibilityIdentifier("kimi.agents.save")
@@ -80,7 +78,7 @@ struct KimiAgentsMDEditorView: View {
                 _Concurrency.Task { await loadSelected() }
             }
             Button(KimiAgentsMDSupport.overwriteTitle) {
-                let text = pendingOverwriteContent ?? content
+                let text = pendingOverwriteContent ?? document.content
                 pendingOverwriteContent = nil
                 _Concurrency.Task { await forceOverwrite(text) }
             }
@@ -101,10 +99,12 @@ struct KimiAgentsMDEditorView: View {
                 .pickerStyle(.menu)
                 .padding(.horizontal, 16)
                 .onChange(of: selectedServerID) { _, _ in
+                    document = .empty
+                    errorText = nil
                     _Concurrency.Task { await loadSelected() }
                 }
             }
-            if let path = path.nilIfEmpty {
+            if let path = document.path.nilIfEmpty {
                 Text(path)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -118,7 +118,7 @@ struct KimiAgentsMDEditorView: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal, 16)
             }
-            if isLoading && content.isEmpty {
+            if isLoading && document.content.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("正在读取 AGENTS.md…")
@@ -127,7 +127,7 @@ struct KimiAgentsMDEditorView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                TextEditor(text: $content)
+                TextEditor(text: $document.content)
                     .font(.system(.body, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -181,27 +181,34 @@ struct KimiAgentsMDEditorView: View {
     private func loadSelected() async {
         guard let server = selectedServer else {
             client = nil
+            document = .empty
             return
         }
         let bridge = KimiBridgeClient(server: server)
         client = bridge
+        document = .empty
         isLoading = true
         errorText = nil
         saved = false
         defer { isLoading = false }
         do {
             let result = try await bridge.globalAgentsMD(server: server)
-            path = result.path
-            content = result.content
-            revision = result.revision
+            guard selectedServerID == server.id else { return }
+            document = KimiAgentsMDDocument(
+                path: result.path, content: result.content, revision: result.revision
+            )
         } catch {
+            guard selectedServerID == server.id else { return }
+            document = .empty
             errorText = KimiAgentsMDSupport.errorMessage(error)
         }
     }
 
     private func save() async {
         guard let server = selectedServer, let bridge = client else { return }
-        guard KimiAgentsMDSupport.canSave(content: content, revision: revision, saving: isSaving) else {
+        guard KimiAgentsMDSupport.canSave(
+            content: document.content, revision: document.revision, saving: isSaving
+        ) else {
             return
         }
         isSaving = true
@@ -210,13 +217,15 @@ struct KimiAgentsMDEditorView: View {
         defer { isSaving = false }
         do {
             let newRevision = try await bridge.saveGlobalAgentsMD(
-                server: server, path: path, content: content, revision: revision
+                server: server, path: document.path,
+                content: document.content, revision: document.revision
             )
-            revision = newRevision
+            guard selectedServerID == server.id else { return }
+            document.revision = newRevision
             markSaved()
         } catch {
             if KimiAgentsMDSupport.isConflict(error) {
-                pendingOverwriteContent = content
+                pendingOverwriteContent = document.content
                 showingConflict = true
             } else {
                 errorText = KimiAgentsMDSupport.errorMessage(error)
@@ -232,12 +241,13 @@ struct KimiAgentsMDEditorView: View {
         defer { isSaving = false }
         do {
             let latest = try await bridge.globalAgentsMD(server: server)
-            path = latest.path
             let newRevision = try await bridge.saveGlobalAgentsMD(
                 server: server, path: latest.path, content: text, revision: latest.revision
             )
-            content = text
-            revision = newRevision
+            guard selectedServerID == server.id else { return }
+            document = KimiAgentsMDDocument(
+                path: latest.path, content: text, revision: newRevision
+            )
             markSaved()
         } catch {
             if KimiAgentsMDSupport.isConflict(error) {

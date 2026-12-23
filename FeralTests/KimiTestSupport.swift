@@ -73,6 +73,7 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     private var openURLsStorage: [URL] = []
     private var openHeadersStorage: [String: String] = [:]
     private var openCountStorage = 0
+    private var closeCountStorage = 0
     private var openErrorStorage: (any Error)?
 
     var openError: (any Error)? {
@@ -103,6 +104,11 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     var openCount: Int {
         lock.lock(); defer { lock.unlock() }
         return openCountStorage
+    }
+
+    var closeCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return closeCountStorage
     }
 
     func open(url: URL, headers: [String: String]) async throws {
@@ -139,7 +145,15 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
         lock.unlock()
     }
 
-    func close() async {}
+    func close() async {
+        recordClose()
+    }
+
+    private func recordClose() {
+        lock.lock()
+        closeCountStorage += 1
+        lock.unlock()
+    }
 
     func push(_ text: String) {
         lock.lock()

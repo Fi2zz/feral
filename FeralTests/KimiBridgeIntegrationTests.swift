@@ -467,8 +467,8 @@ struct KimiBridgeIntegrationTests {
             persistServer: { _ in }, sleep: { _ in }
         )
         defer {
+            // 生产链路：disconnect() 应自行停止实时连接，不再手工补 client.stopLive()。
             store.disconnect()
-            _Concurrency.Task { await client.stopLive() }
         }
 
         await store.connect()
@@ -802,8 +802,8 @@ struct KimiBridgeIntegrationTests {
             persistServer: { _ in }, sleep: { _ in }
         )
         defer {
+            // 生产链路：disconnect() 自动停止 live。
             store.disconnect()
-            _Concurrency.Task { await client.stopLive() }
         }
         await store.connect()
         #expect(store.outbox.isEmpty)

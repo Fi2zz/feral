@@ -15,6 +15,7 @@ nonisolated enum KimiSlashAction: Equatable, Sendable {
     case fork
     case reload
     case shareMarkdown
+    case feedback
     case activateSkill(skill: KimiSkill, args: String)
 }
 
@@ -171,6 +172,8 @@ nonisolated enum KimiCommandRouter {
             return ParsedSlash(action: .newSession, command: token, args: args)
         case "/export":
             return ParsedSlash(action: .shareMarkdown, command: token, args: args)
+        case "/feedback":
+            return ParsedSlash(action: .feedback, command: token, args: args)
         case "/btw":
             return ParsedSlash(action: .btw(args), command: token, args: args)
         case "/swarm":
@@ -271,6 +274,10 @@ nonisolated enum KimiCommandRouter {
             KimiCommandMenuItem(
                 title: "/export", subtitle: "分享会话 Markdown",
                 category: .builtin, action: .shareMarkdown
+            ),
+            KimiCommandMenuItem(
+                title: "/feedback", subtitle: "提交使用反馈",
+                category: .builtin, action: .feedback
             ),
         ]
         if experimentalTower {

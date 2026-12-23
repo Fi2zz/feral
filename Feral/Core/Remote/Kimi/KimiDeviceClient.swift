@@ -220,3 +220,5 @@ nonisolated struct KimiDeviceClient {
         }
     }
 }
+
+extension KimiDeviceClient: KimiDeviceLoading {}

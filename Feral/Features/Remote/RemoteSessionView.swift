@@ -608,6 +608,18 @@ struct RemoteSessionView: View {
             appendDraftBelow(text)
             store.clearPendingDraftText()
         }
+        .onChange(of: store.pendingUndoMessage) { _, pending in
+            guard pending != nil else { return }
+            if let message = store.consumePendingUndoMessage() {
+                pendingUndoMessage = message
+            }
+        }
+        .onChange(of: store.pendingFeedbackDetailTurnID) { _, turnID in
+            guard turnID != nil else { return }
+            if let id = store.consumePendingFeedbackDetailTurnID() {
+                feedbackDetailTarget = FeedbackDetailTarget(turnID: id)
+            }
+        }
         .onChange(of: store.requestsModelPicker) { _, requested in
             guard requested else { return }
             isShowingModelPicker = true
@@ -1952,6 +1964,7 @@ struct RemoteSessionView: View {
             }
             if let selectedDelivery { runningSendMode = selectedDelivery.rawValue }
             let args = text
+            let plan = KimiCommandRouter.skillInvocationPlan(skill: skill, args: args)
             draft = ""
             attachments = []
             remoteFiles = []
@@ -1968,6 +1981,18 @@ struct RemoteSessionView: View {
                         sessionID: session.id, skill: skill, args: args
                     )
                 } catch {
+                    selectedSkill = skill
+                    switch plan {
+                    case .activate:
+                        if !args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            appendDraftBelow(args)
+                        }
+                    case .prompt:
+                        // 带参数技能失败：store 会把 args 写入 pendingDraftText 交由 onChange 回填。
+                        if store.pendingDraftText == nil {
+                            appendDraftBelow(args)
+                        }
+                    }
                     showToast(Self.message(error))
                 }
             }

@@ -93,7 +93,8 @@ struct SettingSheet: View {
                                 onSelectServer: { server in
                                     onSelectComputer(server)
                                     onRefreshComputers()
-                                }
+                                },
+                                onDevicesChanged: onRefreshComputers
                             )
                         } label: {
                             Label("Kimi 电脑管理", systemImage: "desktopcomputer")
@@ -134,7 +135,7 @@ struct SettingSheet: View {
             }
             .onAppear { onRefreshComputers() }
             .sheet(isPresented: $isShowingPairing) {
-                RemotePairingView { server in
+                RemotePairingView(onDevicesChanged: onRefreshComputers) { server in
                     onAddComputer(server)
                     isShowingPairing = false
                 }
@@ -151,12 +152,11 @@ struct SettingSheet: View {
     }
 
     private var currentKimiDeviceID: String? {
-        guard let currentComputerID,
-              let server = computers.first(where: {
-                  $0.id == currentComputerID && $0.provider == .kimiCode
-              })
-        else { return nil }
-        return server.deviceID
+        guard let currentComputerID else { return nil }
+        let stored = (try? RemoteServerStore().load()) ?? []
+        return KimiDeviceAdminPolicy.resolvedCurrentDeviceID(
+            currentComputerID: currentComputerID, primary: stored, fallback: computers
+        )
     }
 
     private func showToast(_ message: String) {

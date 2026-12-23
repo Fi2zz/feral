@@ -9,7 +9,7 @@ extension RemoteMonitorStore {
         }.map(\.id)
         for id in ids {
             await outboxCoordinator.run { [weak self] in
-                await self?.attemptOutbox(id, manual: false)
+                _ = await self?.attemptOutbox(id, manual: false)
             }
         }
     }
@@ -17,7 +17,7 @@ extension RemoteMonitorStore {
     func retryOutbox(_ id: String) async {
         guard outbox.contains(where: { $0.id == id }) else { return }
         await outboxCoordinator.run { [weak self] in
-            await self?.attemptOutbox(id, manual: true)
+            _ = await self?.attemptOutbox(id, manual: true)
         }
     }
 
@@ -25,35 +25,36 @@ extension RemoteMonitorStore {
         removeOutboxItem(id)
     }
 
-    func attemptOutbox(_ id: String, manual: Bool) async {
-        guard let item = outbox.first(where: { $0.id == id }) else { return }
-        guard manual || item.state == .pending else { return }
+    @discardableResult
+    func attemptOutbox(_ id: String, manual: Bool) async -> RemotePromptReceipt? {
+        guard let item = outbox.first(where: { $0.id == id }) else { return nil }
+        guard manual || item.state == .pending else { return nil }
         guard item.submissionMode != .post || manual
                 || item.autoAttemptCount < RemoteMonitorStore.maxOutboxAutoAttempts
-        else { return }
+        else { return nil }
 
         switch await reconcileIfDelivered(item) {
         case .confirmedDelivered:
-            return
+            return nil
         case .inconclusive:
             handleInconclusiveReconcile(item)
-            return
+            return nil
         case .confirmedNotDelivered:
             break
         }
-        guard let current = outbox.first(where: { $0.id == id }) else { return }
+        guard let current = outbox.first(where: { $0.id == id }) else { return nil }
         // 手动「重试 / 接管并重发」允许 conflict 项原 prompt_id + 原 contentData 重发（如 40931 接管后）。
         let manualConflictRetry = manual && current.state == .conflict
         if (current.state == .conflict || current.state == .attachmentExpired) && !manualConflictRetry {
-            return
+            return nil
         }
         if server.provider == .kimiCode, current.contentData == nil {
             updateOutboxState(current, state: .uncertain, message: "旧版待发内容不完整，请编辑后重发。")
-            return
+            return nil
         }
-        if await expiredTemporaryFile(current) { return }
+        if await expiredTemporaryFile(current) { return nil }
         guard let latest = outbox.first(where: { $0.id == id }), manual || latest.state == .pending else {
-            return
+            return nil
         }
 
         let priorAttempted = latest.attemptedSubmission
@@ -67,10 +68,12 @@ extension RemoteMonitorStore {
         do {
             let receipt = try await promptWithRouteFallback(working, priorAttempted: priorAttempted)
             await finishOutboxSuccess(working, receipt: receipt)
+            return receipt
         } catch is CancellationError {
-            return
+            return nil
         } catch {
             handlePromptFailure(working, error: error, manual: manual)
+            return nil
         }
     }
 
@@ -95,7 +98,8 @@ extension RemoteMonitorStore {
             server: server, sessionID: item.sessionID, text: item.text,
             images: item.images, files: item.files, delivery: item.delivery,
             messageID: item.id, submissionMode: item.submissionMode,
-            contentData: item.contentData, allowRouteFallback: false
+            contentData: item.contentData, allowRouteFallback: false,
+            skills: item.skills, metadata: item.metadata
         )
     }
 
@@ -252,4 +256,9 @@ extension RemoteMonitorStore {
     private func updateMessageIfPresent(_ id: String, message: String) {
         setOutboxMessageStatus(id, status: .failed(message))
     }
+}
+
+@MainActor
+final class OutboxAttemptResultBox {
+    var receipt: RemotePromptReceipt?
 }

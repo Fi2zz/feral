@@ -33,13 +33,18 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
     var bodyDigest: String? = nil
     /// 最近一次失败的业务码（如 `40931` 会话被占用），供 UI 展示「接管并重发」。
     var lastErrorCode: Int? = nil
+    /// 带参数技能发送：与 prompt 一起提交并随 outbox 持久化/重放。
+    var skills: [KimiSkillRef] = []
+    /// prompt `metadata`（例如 `feral_file_paths`），旧 JSON 缺失时 nil。
+    var metadata: [String: KimiKit.JSONValue]? = nil
 
     init(
         id: String, sessionID: String, text: String,
         delivery: RemoteDelivery?, images: [RemoteImage] = [],
         files: [RemoteFileReference] = [], directory: String = "",
         state: RemoteOutboxState = .pending, submissionMode: RemoteSubmissionMode? = nil,
-        contentData: Data? = nil, lastErrorCode: Int? = nil
+        contentData: Data? = nil, lastErrorCode: Int? = nil,
+        skills: [KimiSkillRef] = [], metadata: [String: KimiKit.JSONValue]? = nil
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -52,12 +57,14 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
         self.submissionMode = submissionMode
         self.contentData = contentData
         self.lastErrorCode = lastErrorCode
+        self.skills = skills
+        self.metadata = metadata
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, sessionID, text, delivery, images, files, directory, state, lastError
         case autoAttemptCount, nextRetryAt, submissionMode, contentData
-        case attemptedSubmission, bodyDigest, lastErrorCode
+        case attemptedSubmission, bodyDigest, lastErrorCode, skills, metadata
     }
 
     init(from decoder: any Decoder) throws {
@@ -78,6 +85,10 @@ nonisolated struct RemoteOutboxItem: Codable, Equatable, Identifiable, Sendable 
         attemptedSubmission = try container.decodeIfPresent(Bool.self, forKey: .attemptedSubmission) ?? false
         bodyDigest = try container.decodeIfPresent(String.self, forKey: .bodyDigest)
         lastErrorCode = try container.decodeIfPresent(Int.self, forKey: .lastErrorCode)
+        skills = try container.decodeIfPresent([KimiSkillRef].self, forKey: .skills) ?? []
+        metadata = try container.decodeIfPresent(
+            [String: KimiKit.JSONValue].self, forKey: .metadata
+        )
     }
 }
 

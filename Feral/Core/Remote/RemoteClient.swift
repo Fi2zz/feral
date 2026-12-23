@@ -82,6 +82,8 @@ protocol RemoteAPI: Sendable {
     func cancelForm(server: RemoteServer, sessionID: String, formID: String) async throws
     func focusSession(_ sessionID: String?) async
     func events(server: RemoteServer) -> AsyncThrowingStream<RemoteEvent, Error>
+    /// 停止实时连接（Kimi WS）；OpenCode 等无持久连接的 provider 默认 no-op。
+    func stopLive() async
 }
 
 extension RemoteAPI {
@@ -107,6 +109,8 @@ extension RemoteAPI {
 
     /// OpenCode 的 SSE 是全局的；Kimi 需要按会话订阅。
     func focusSession(_ sessionID: String?) async {}
+
+    func stopLive() async {}
 
     func setSwarmMode(server: RemoteServer, sessionID: String, enabled: Bool) async throws -> RemoteSwarmModeState? { nil }
 

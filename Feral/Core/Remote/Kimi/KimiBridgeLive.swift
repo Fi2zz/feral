@@ -95,6 +95,7 @@ actor KimiBridgeLive {
         await ensureStarted()
         guard !state.isTerminated else {
             consumers.removeValue(forKey: id)
+            await stopIfIdle()
             return
         }
         // 给后加入的消费者补当前已知状态（不触发全量 REST）
@@ -111,8 +112,16 @@ actor KimiBridgeLive {
         }
     }
 
-    private func unregister(_ id: UUID) {
+    private func unregister(_ id: UUID) async {
         consumers.removeValue(forKey: id)
+        await stopIfIdle()
+    }
+
+    /// 最后一个消费者退出时停止上游与底层 transport，避免切回 Chat/退后台后仍保活重连。
+    private func stopIfIdle() async {
+        guard consumers.isEmpty else { return }
+        guard upstreamTask != nil || isConnected else { return }
+        await stop()
     }
 
     private func broadcast(_ events: [RemoteEvent]) {
@@ -233,6 +242,7 @@ actor KimiBridgeLive {
         upstreamTask = nil
         isConnected = false
         cancelAllDebounceTasks()
+        resetSessionState()
         finishAllConsumers(throwing: Self.upstreamError(error))
     }
 
@@ -312,11 +322,55 @@ actor KimiBridgeLive {
     func ingestLatestRESTTurns(sessionID: String, agentID: String, turns: [KimiTurn], hasMore: Bool) async {
         let rootID = KimiScope.root(sessionID)
         let scopeKey = KimiSubagentKey.scopeKey(sessionID: rootID, agentID: agentID)
+        if let existing = reducers[scopeKey],
+           Self.isLatestRESTPageStale(turns, than: existing) {
+            // 旧 REST 最新页晚到时不覆盖 WS 已推进的 reducer 状态。
+            return
+        }
         if reducers[scopeKey] == nil {
             reducers[scopeKey] = KimiAgentStreamReducer(sessionID: rootID, agentID: agentID)
         }
         reducers[scopeKey]?.applySnapshot(turns: turns, hasMore: hasMore)
         await collectSubagents(from: turns.flatMap(\.items), rootID: rootID)
+    }
+
+    private static func isLatestRESTPageStale(
+        _ restTurns: [KimiTurn], than reducer: KimiAgentStreamReducer
+    ) -> Bool {
+        let currentTurns = reducer.turns
+        guard !currentTurns.isEmpty else { return false }
+        guard !restTurns.isEmpty else { return true }
+        let restMax = restTurns.map(\.ordinal).max() ?? Int.min
+        let currentMax = currentTurns.map(\.ordinal).max() ?? Int.min
+        if currentMax > restMax { return true }
+        if restMax > currentMax { return false }
+        guard let restLatest = restTurns.max(by: { $0.ordinal < $1.ordinal }),
+              let currentLatest = currentTurns.max(by: { $0.ordinal < $1.ordinal })
+        else { return false }
+        if restLatest.turnId != currentLatest.turnId { return true }
+        return !turnProgressIsNewer(restLatest, than: currentLatest)
+    }
+
+    /// 比较同一 turn 的进展信号（结束/outcome/items/文本长度），用于判定 REST 页是否不旧于 reducer。
+    private static func turnProgressIsNewer(_ candidate: KimiTurn, than current: KimiTurn) -> Bool {
+        let candidateScore = turnProgressScore(candidate)
+        let currentScore = turnProgressScore(current)
+        for index in 0..<candidateScore.count {
+            if candidateScore[index] != currentScore[index] {
+                return candidateScore[index] > currentScore[index]
+            }
+        }
+        return false
+    }
+
+    private static func turnProgressScore(_ turn: KimiTurn) -> [Int] {
+        let ended = turn.status != "running" ? 1 : 0
+        let hasOutcome = (turn.outcome?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? 1 : 0
+        let itemCount = turn.items.count
+        let textLength = turn.items.reduce(0) { partial, item in
+            partial + (item.text?.count ?? 0) + (item.output?.count ?? 0)
+        }
+        return [ended, hasOutcome, itemCount, textLength]
     }
 
     func runningShells(sessionID: String?) -> [RemoteShell] {
@@ -416,6 +470,7 @@ actor KimiBridgeLive {
             upstreamTask?.cancel()
             upstreamTask = nil
             cancelAllDebounceTasks()
+            resetSessionState()
             let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
             finishAllConsumers(throwing: RemoteError(
                 text.isEmpty ? "Kimi 登录已失效，请重新登录。" : text,
@@ -858,6 +913,8 @@ actor KimiBridgeLive {
     ) -> RemoteEvent? {
         guard item.type == "tool_call" else { return nil }
         let item = effectiveItem(item, scopeKey: scopeKey)
+        // NotifyUser 进展卡由 snapshot 渲染为 system 行，绝不能再向主 step 发 .tool 造成幽灵工具卡。
+        if KimiBridgeMapper.isNotifyProgressItem(item) { return nil }
         guard let turn = reducers[scopeKey]?.turn(withID: turnID) else { return nil }
         let targetItemID = item.itemId ?? ""
         guard let messageID = KimiBridgeMapper.stepMessageID(turn: turn, itemID: targetItemID) else {

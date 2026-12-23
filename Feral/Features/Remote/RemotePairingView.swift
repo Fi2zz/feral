@@ -5,6 +5,7 @@ import VisionKit
 
 /// 添加电脑：扫码、粘贴 `opencode pair --remote` 的链接，手动填地址，或扫描 Kimi Code 二维码。
 struct RemotePairingView: View {
+    let onDevicesChanged: () -> Void
     let onPaired: (RemoteServer) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -30,7 +31,12 @@ struct RemotePairingView: View {
     @State private var removingDevice: KimiDevice?
     @State private var deactivatingDevice: KimiDevice?
 
-    init(initialProvider: RemoteProvider = .opencode, onPaired: @escaping (RemoteServer) -> Void) {
+    init(
+        initialProvider: RemoteProvider = .opencode,
+        onDevicesChanged: @escaping () -> Void = {},
+        onPaired: @escaping (RemoteServer) -> Void
+    ) {
+        self.onDevicesChanged = onDevicesChanged
         self.onPaired = onPaired
         _provider = State(initialValue: initialProvider)
     }
@@ -187,7 +193,7 @@ struct RemotePairingView: View {
                     _Concurrency.Task {
                         let ok = await kimiStore.renameDevice(deviceID: device.deviceID, alias: alias)
                         await MainActor.run {
-                            if !ok { kimiError = kimiStore.actionError }
+                            if ok { onDevicesChanged() } else { kimiError = kimiStore.actionError }
                         }
                     }
                 }
@@ -207,7 +213,7 @@ struct RemotePairingView: View {
                             currentDeviceID: currentConnectedDeviceID
                         )
                         await MainActor.run {
-                            if !ok { kimiError = kimiStore.actionError }
+                            if ok { onDevicesChanged() } else { kimiError = kimiStore.actionError }
                         }
                     }
                 }
@@ -228,7 +234,7 @@ struct RemotePairingView: View {
                             currentDeviceID: currentConnectedDeviceID
                         )
                         await MainActor.run {
-                            if !ok { kimiError = kimiStore.actionError }
+                            if ok { onDevicesChanged() } else { kimiError = kimiStore.actionError }
                         }
                     }
                 }
@@ -577,6 +583,7 @@ struct RemotePairingView: View {
     }
 
     private func handleKimiLoginChanged() {
+        onDevicesChanged()
         _Concurrency.Task {
             kimiRegion = await KimiAuthStore.shared.currentRegion()
             let loggedIn = await KimiAuthStore.shared.isLoggedIn

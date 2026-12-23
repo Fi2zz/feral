@@ -87,7 +87,13 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         AsyncThrowingStream { $0.finish() }
     }
 
-    private(set) var infoCalls: [(server: RemoteServer, url: String)] = []
+    private let infoCallsLock = NSLock()
+    private var infoCallsStorage: [(server: RemoteServer, url: String)] = []
+    var infoCalls: [(server: RemoteServer, url: String)] {
+        infoCallsLock.lock()
+        defer { infoCallsLock.unlock() }
+        return infoCallsStorage
+    }
     private(set) var activeCalls: [RemoteServer] = []
     var promptCalls: [(
         sessionID: String, text: String, images: [RemoteImage],
@@ -103,8 +109,14 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     private(set) var interruptCalls: [String] = []
 
     func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo {
-        infoCalls.append((server, url))
+        recordInfoCall(server: server, url: url)
         return try await infoHandler(server, url)
+    }
+
+    private func recordInfoCall(server: RemoteServer, url: String) {
+        infoCallsLock.lock()
+        infoCallsStorage.append((server, url))
+        infoCallsLock.unlock()
     }
 
     func redeemPairing(_ link: OpenCodePairingLink) async throws -> RemoteServer {
@@ -364,5 +376,11 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
 
     func events(server: RemoteServer) -> AsyncThrowingStream<RemoteEvent, Error> {
         eventsHandler(server)
+    }
+
+    private(set) var stopLiveCalls = 0
+
+    func stopLive() async {
+        stopLiveCalls += 1
     }
 }

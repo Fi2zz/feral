@@ -14,6 +14,7 @@ struct RemoteSendDraft {
     var images: [RemoteImage] = []
     var files: [RemoteFileReference] = []
     var delivery: RemoteDelivery? = nil
+    var skills: [KimiSkillRef] = []
 }
 
 /// 子代理会话的消息转录只在当前进程内存；不落盘。
@@ -117,6 +118,8 @@ final class RemoteMonitorStore {
     private var turnDiffPreloadTask: Task<Void, Never>?
     private var pendingTurnDiffPreloadSessionID: String?
     private(set) var pendingDraftText: String?
+    private(set) var pendingUndoMessage: RemoteMessage?
+    private(set) var pendingFeedbackDetailTurnID: String?
     private(set) var shareMarkdownPayload: String?
     private(set) var requestsModelPicker = false
     private(set) var kimiAuthStatus: KimiAuthServerStatus?
@@ -156,6 +159,20 @@ final class RemoteMonitorStore {
 
     func clearPendingDraftText() {
         pendingDraftText = nil
+    }
+
+    func consumePendingUndoMessage() -> RemoteMessage? {
+        defer { pendingUndoMessage = nil }
+        return pendingUndoMessage
+    }
+
+    func clearPendingUndoMessage() {
+        pendingUndoMessage = nil
+    }
+
+    func consumePendingFeedbackDetailTurnID() -> String? {
+        defer { pendingFeedbackDetailTurnID = nil }
+        return pendingFeedbackDetailTurnID
     }
 
     func clearPendingBtwInitialText() {
@@ -210,6 +227,7 @@ final class RemoteMonitorStore {
     private var kimiAuthStatusTask: Task<Void, Never>?
     private var uiPreferencesPatchDisabled = false
     private var eventTask: Task<Void, Never>?
+    private var liveStopTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var refreshQueued = false
@@ -227,6 +245,9 @@ final class RemoteMonitorStore {
     private var generation = 0
     private var retryAttempt = 0
     private var isVisible = true
+    /// WS 单调修订计数：HTTP loadDetail / refresh 发起前捕获，返回后若已变化则跳过旧快照覆盖。
+    private var detailRevision = 0
+    private var listRevision = 0
     private var parentIDs: [String: String?] = [:]
     private var subagentFamilyGeneration = 0
     private var subagentRefreshToken = 0
@@ -520,6 +541,10 @@ final class RemoteMonitorStore {
     // MARK: - Lifecycle
 
     func connect() async {
+        if let task = liveStopTask {
+            await task.value
+            liveStopTask = nil
+        }
         generation += 1
         let current = generation
         reconnectTask?.cancel()
@@ -638,6 +663,8 @@ final class RemoteMonitorStore {
     func disconnect() {
         isVisible = false
         suspend()
+        let api = self.api
+        liveStopTask = Task { await api.stopLive() }
         uiPreferencesSyncTask?.cancel()
         uiPreferencesSyncTask = nil
         kimiAuthStatusTask?.cancel()
@@ -661,6 +688,8 @@ final class RemoteMonitorStore {
         contextUsage = nil
         clearKimiState()
         backgroundSessionIDs = []
+        pendingUndoMessage = nil
+        pendingFeedbackDetailTurnID = nil
         sendError = nil
     }
 
@@ -671,6 +700,11 @@ final class RemoteMonitorStore {
             await connect()
         } else {
             suspend()
+            if let task = liveStopTask {
+                await task.value
+                liveStopTask = nil
+            }
+            await api.stopLive()
         }
     }
 
@@ -728,20 +762,25 @@ final class RemoteMonitorStore {
 
     private func performRefresh() async {
         guard phase == .connected else { return }
+        let listRevisionAtStart = listRevision
         do {
             if server.provider == .kimiCode {
                 let loaded = try await api.sessions(server: server)
                 guard phase == .connected else { return }
-                applySessions(loaded)
-                applyKimiSessionActivity(from: loaded)
+                if listRevision == listRevisionAtStart {
+                    applySessions(loaded)
+                    applyKimiSessionActivity(from: loaded)
+                }
             } else {
                 async let sessionsTask = api.sessions(server: server)
                 async let activeTask = api.activeSessionIDs(server: server)
                 let (loaded, active) = try await (sessionsTask, activeTask)
                 guard phase == .connected else { return }
-                applySessions(loaded)
-                applyActiveSessionIDs(active)
-                backgroundSessionIDs = []
+                if listRevision == listRevisionAtStart {
+                    applySessions(loaded)
+                    applyActiveSessionIDs(active)
+                    backgroundSessionIDs = []
+                }
             }
             if let selectedSessionID {
                 await loadDetail(selectedSessionID, generation: generation)
@@ -1006,9 +1045,18 @@ final class RemoteMonitorStore {
 
     func shareMarkdown(for session: RemoteSession) async -> String {
         var lines = ["# \(session.displayTitle)", "", session.directory, ""]
-        var source = messages
-        if selectedSessionID != session.id {
-            source = (try? await api.messages(server: server, sessionID: session.id)) ?? []
+        let fetched = await fetchShareMessages(sessionID: session.id)
+        var source = fetched.messages
+        if fetched.failed && source.isEmpty {
+            if selectedSessionID == session.id {
+                source = messages
+            } else {
+                source = cache.loadMessages(sessionID: session.id)?.map(\.message) ?? []
+            }
+        }
+        let truncated = fetched.truncated || (fetched.failed && !source.isEmpty)
+        if truncated {
+            lines += ["> 仅导出最近 \(max(1, fetched.pages)) 页，仍有更早历史未包含", ""]
         }
         for message in source {
             switch message.role {
@@ -1023,6 +1071,56 @@ final class RemoteMonitorStore {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    private func fetchShareMessages(
+        sessionID: String, maxPages: Int = 10
+    ) async -> (messages: [RemoteMessage], pages: Int, truncated: Bool, failed: Bool) {
+        var pageMessages: [[RemoteMessage]] = []
+        var cursor: String?
+        var seenCursors: Set<String> = []
+        var pages = 0
+        var truncated = false
+        var failed = false
+        while pages < maxPages {
+            let page: RemoteMessagesPage
+            do {
+                page = try await api.messagesPage(
+                    server: server, sessionID: sessionID, cursor: cursor
+                )
+            } catch {
+                if Self.isCancellation(error) { return ([], pages, false, true) }
+                failed = true
+                break
+            }
+            pages += 1
+            pageMessages.append(page.messages)
+            guard let next = page.nextCursor, !next.isEmpty else { break }
+            if pages >= maxPages {
+                truncated = true
+                break
+            }
+            if next == cursor || !seenCursors.insert(next).inserted {
+                truncated = true
+                break
+            }
+            cursor = next
+        }
+        // 最新页内容优先；按旧页→新页顺序输出，保持时间/turn 顺序且按 id 去重。
+        var newestByID: [String: RemoteMessage] = [:]
+        for messages in pageMessages {
+            for message in messages where newestByID[message.id] == nil {
+                newestByID[message.id] = message
+            }
+        }
+        var emitted = Set<String>()
+        var ordered: [RemoteMessage] = []
+        for messages in pageMessages.reversed() {
+            for message in messages where emitted.insert(message.id).inserted {
+                ordered.append(newestByID[message.id] ?? message)
+            }
+        }
+        return (ordered, pages, truncated, failed)
     }
 
     /// 事件触发的刷新可能已经把刚创建的会话带回列表，按 id 覆盖而不是重复插入。
@@ -1735,17 +1833,45 @@ final class RemoteMonitorStore {
         onDraftText: ((String) -> Void)? = nil,
         onOpenedSession: ((RemoteSession) -> Void)? = nil
     ) async {
+        _ = await performSendDraft(
+            draft, onUserMessageAppended: onUserMessageAppended,
+            replacingOutboxIDs: replacingOutboxIDs,
+            onDraftText: onDraftText, onOpenedSession: onOpenedSession,
+            allowIntercepts: true
+        )
+    }
+
+    private struct DraftSendOutcome {
+        var messageID: String?
+        var receipt: RemotePromptReceipt?
+        var error: String?
+    }
+
+    @discardableResult
+    private func performSendDraft(
+        _ draft: RemoteSendDraft,
+        onUserMessageAppended: ((String) -> Void)? = nil,
+        replacingOutboxIDs: [String] = [],
+        onDraftText: ((String) -> Void)? = nil,
+        onOpenedSession: ((RemoteSession) -> Void)? = nil,
+        allowIntercepts: Bool = true
+    ) async -> DraftSendOutcome {
         let sessionID = draft.sessionID
         var trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !draft.images.isEmpty || !draft.files.isEmpty else { return }
-        if await interceptSwarmCommand(
-            trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
-            onUserMessageAppended: onUserMessageAppended
-        ) { return }
-        if await interceptSlashCommand(
-            trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
-            onDraftText: onDraftText, onOpenedSession: onOpenedSession
-        ) { return }
+        let hasSkills = !draft.skills.isEmpty
+        guard !trimmed.isEmpty || !draft.images.isEmpty || !draft.files.isEmpty || hasSkills else {
+            return DraftSendOutcome()
+        }
+        if allowIntercepts && !hasSkills {
+            if await interceptSwarmCommand(
+                trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
+                onUserMessageAppended: onUserMessageAppended
+            ) { return DraftSendOutcome() }
+            if await interceptSlashCommand(
+                trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
+                onDraftText: onDraftText, onOpenedSession: onOpenedSession
+            ) { return DraftSendOutcome() }
+        }
         if server.provider == .kimiCode, !draft.files.isEmpty {
             trimmed = RemoteFileReference.cleanedTextRemovingReferences(
                 trimmed, files: draft.files
@@ -1755,20 +1881,24 @@ final class RemoteMonitorStore {
         lastTurnOutcomeBySession.removeValue(forKey: sessionID)
         messages.append(RemoteMessage(
             id: messageID, role: .user, text: trimmed,
-            status: .sending, images: draft.images, files: draft.files
+            status: .sending, images: draft.images, files: draft.files,
+            skillBadge: draft.skills.first?.name
         ))
         onUserMessageAppended?(messageID)
         sendError = nil
         var item = RemoteOutboxItem(
             id: messageID, sessionID: sessionID, text: trimmed,
             delivery: draft.delivery, images: draft.images, files: draft.files,
-            directory: sessions.first { $0.id == sessionID }?.directory ?? ""
+            directory: sessions.first { $0.id == sessionID }?.directory ?? "",
+            skills: draft.skills,
+            metadata: Self.filePathsMetadata(files: draft.files)
         )
         if server.provider == .kimiCode {
             item.submissionMode = kimiPutUnavailable ? .post : .put
             do {
                 item.contentData = try KimiPromptContentBuilder.data(
-                    text: trimmed, images: draft.images, files: draft.files
+                    text: trimmed, images: draft.images, files: draft.files,
+                    skills: draft.skills
                 )
             } catch {
                 item.state = .attachmentExpired
@@ -1780,14 +1910,51 @@ final class RemoteMonitorStore {
         for replacingID in replacingOutboxIDs { removeOutboxItem(replacingID) }
         guard item.state == .pending else {
             setOutboxMessageStatus(messageID, status: .failed(item.lastError ?? "附件不可用"))
-            return
+            if hasSkills { restoreSkillDraftText(trimmed, onDraftText: onDraftText) }
+            return DraftSendOutcome(messageID: messageID, receipt: nil, error: item.lastError)
         }
+        let resultBox = OutboxAttemptResultBox()
         await outboxCoordinator.run { [weak self] in
-            await self?.attemptOutbox(messageID, manual: false)
+            resultBox.receipt = await self?.attemptOutbox(messageID, manual: false)
         }
-        if let message = outbox.first(where: { $0.id == messageID })?.lastError {
+        if let failedItem = outbox.first(where: { $0.id == messageID }) {
+            let message = failedItem.lastError ?? "消息尚未送达"
+            if hasSkills { restoreSkillDraftText(trimmed, onDraftText: onDraftText) }
             reportOutboxError(message)
+            return DraftSendOutcome(messageID: messageID, receipt: nil, error: message)
         }
+        return DraftSendOutcome(
+            messageID: messageID, receipt: resultBox.receipt, error: nil
+        )
+    }
+
+    private func restoreSkillDraftText(
+        _ text: String, onDraftText: ((String) -> Void)?
+    ) {
+        guard !text.isEmpty else { return }
+        if let onDraftText {
+            onDraftText(text)
+        } else {
+            pendingDraftText = RemoteOutboxEditMerge.textBelow(
+                existing: pendingDraftText ?? "", restored: text
+            )
+        }
+    }
+
+    /// path 文件引用写入 prompt `metadata.feral_file_paths`（服务端回传后历史 mapper 据此恢复可点路径）。
+    static func filePathsMetadata(files: [RemoteFileReference]) -> [String: JSONValue]? {
+        let entries: [JSONValue] = files.compactMap { file in
+            guard file.fileID == nil else { return nil }
+            let path = file.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { return nil }
+            let trimmedName = file.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmedName.isEmpty
+                ? URL(fileURLWithPath: path).lastPathComponent
+                : trimmedName
+            return .object(["name": .string(name), "path": .string(path)])
+        }
+        guard !entries.isEmpty else { return nil }
+        return ["feral_file_paths": .array(entries)]
     }
 
     // MARK: - Kimi control / skills / slash / queue / completion
@@ -1927,23 +2094,33 @@ final class RemoteMonitorStore {
         guard let kimi = api.kimiFeature else {
             throw RemoteError("当前连接不支持技能。")
         }
-        let outcome: KimiSkillActivationOutcome
         switch KimiCommandRouter.skillInvocationPlan(skill: skill, args: args) {
         case .activate(let target):
-            outcome = try await kimi.activateSkillResult(
+            let outcome = try await kimi.activateSkillResult(
                 server: server, sessionID: sessionID, skill: target,
                 args: nil, promptID: nil
             )
-        case .prompt(let target, _, let text):
-            outcome = try await kimi.activateSkillResult(
-                server: server, sessionID: sessionID, skill: target,
-                args: text, promptID: nil
+            if outcome.held {
+                commandNotice = KimiCommandRouter.skillHeldNotice
+            }
+            return outcome.promptID
+        case .prompt(let target, let argsText, _):
+            let ref = KimiSkillRef(
+                name: target.name,
+                path: target.path.isEmpty ? nil : target.path,
+                args: argsText
             )
+            let result = await performSendDraft(
+                RemoteSendDraft(
+                    sessionID: sessionID, text: argsText, skills: [ref]
+                ),
+                allowIntercepts: false
+            )
+            if let error = result.error {
+                throw RemoteError(error)
+            }
+            return result.receipt?.promptID ?? result.messageID ?? ""
         }
-        if outcome.held {
-            commandNotice = KimiCommandRouter.skillHeldNotice
-        }
-        return outcome.promptID
     }
 
     func compactContext(instruction: String? = nil) async {
@@ -2189,7 +2366,9 @@ final class RemoteMonitorStore {
         case .compact(let instruction):
             await compactContext(instruction: instruction)
         case .undoLatest:
-            await performUndo(sessionID: targetID, onDraftText: onDraftText)
+            _ = requestUndoConfirmation(sessionID: targetID)
+        case .feedback:
+            await performFeedbackCommand(sessionID: targetID)
         case .fork:
             guard let kimi = api.kimiFeature else { return true }
             do {
@@ -2250,17 +2429,53 @@ final class RemoteMonitorStore {
         return true
     }
 
-    private func performUndo(
-        sessionID: String, onDraftText: ((String) -> Void)?
-    ) async {
+    /// `/undo` 只准备候选并弹确认（Spec §9.5）：绝不直接发请求，且仅选 `canUndo == true` 的真实用户 opener。
+    @discardableResult
+    func requestUndoConfirmation(sessionID: String? = nil) -> RemoteMessage? {
+        guard let targetID = sessionID ?? selectedSessionID,
+              targetID == selectedSessionID
+        else {
+            sendError = "没有可撤销的消息"
+            return nil
+        }
         guard let candidate = messages.last(where: { message in
-            guard message.role == .user else { return false }
-            return Self.nonBlank(message.sourceTurnID) != nil || message.canUndo
+            message.role == .user && message.canUndo
         }) else {
             sendError = "没有可撤销的消息"
+            return nil
+        }
+        sendError = nil
+        pendingUndoMessage = candidate
+        return candidate
+    }
+
+    private func performFeedbackCommand(sessionID: String) async {
+        guard canUseKimiFeedback else {
+            sendError = "当前电脑暂不支持回答反馈（需电脑托管 Kimi 账号就绪且版本支持）。"
             return
         }
-        _ = await undoFromMessage(candidate, sessionID: sessionID, onDraftText: onDraftText)
+        guard sessionID == selectedSessionID,
+              let message = messages.last(where: { $0.role == .assistant })
+        else {
+            sendError = "没有可反馈的回答。"
+            return
+        }
+        let turnID = Self.nonBlank(message.sourceTurnID) ?? message.id
+        let result = await toggleKimiFeedbackDown(
+            sessionID: sessionID, turnID: turnID, replyID: message.id
+        )
+        switch result {
+        case .down:
+            sendError = nil
+            pendingFeedbackDetailTurnID = turnID
+        case .up:
+            sendError = nil
+        case .cancelled:
+            sendError = nil
+            commandNotice = "已取消反馈"
+        case let .failed(text):
+            sendError = text
+        }
     }
 
     /// 从某条用户消息所在轮次开始撤销（Spec §9.5）。
@@ -3596,12 +3811,14 @@ final class RemoteMonitorStore {
                 await self.api.focusSession(self.selectedSessionID)
             }
         case let .executionStarted(sessionID):
+            listRevision &+= 1
             activeSessionIDs.insert(sessionID)
             endedAgentIDs.remove(sessionID)
             retryBySession.removeValue(forKey: sessionID)
             lastTurnOutcomeBySession.removeValue(forKey: sessionID)
             touch(sessionID)
         case let .executionEnded(sessionID):
+            listRevision &+= 1
             _ = finishStop(sessionID)
             retryBySession.removeValue(forKey: sessionID)
             activeSessionIDs.remove(sessionID)
@@ -3625,6 +3842,7 @@ final class RemoteMonitorStore {
                 scheduleRefreshDebounced()
             }
         case let .textDelta(sessionID, messageID, _, delta):
+            detailRevision &+= 1
             retryBySession.removeValue(forKey: sessionID)
             if sessionID == selectedSessionID {
                 updateMessage(sessionID: sessionID, messageID: messageID) { message in
@@ -3637,6 +3855,7 @@ final class RemoteMonitorStore {
                 }
             }
         case let .reasoningDelta(sessionID, messageID, _, delta):
+            detailRevision &+= 1
             retryBySession.removeValue(forKey: sessionID)
             if sessionID == selectedSessionID {
                 updateMessage(sessionID: sessionID, messageID: messageID) { message in
@@ -3649,6 +3868,7 @@ final class RemoteMonitorStore {
                 }
             }
         case let .tool(sessionID, messageID, toolID, name, status, output, input, subagent):
+            detailRevision &+= 1
             retryBySession.removeValue(forKey: sessionID)
             if sessionID == selectedSessionID {
                 updateMessage(sessionID: sessionID, messageID: messageID) { message in
@@ -3672,6 +3892,7 @@ final class RemoteMonitorStore {
                 registerSubagentChildren(messageID: messageID, toolID: toolID, parentSessionID: sessionID)
             }
         case let .sessionRenamed(sessionID, title):
+            listRevision &+= 1
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].title = title
             }
@@ -3680,6 +3901,7 @@ final class RemoteMonitorStore {
                 subagentSessions[sessionID] = child
             }
         case let .sessionMoved(sessionID, directory):
+            listRevision &+= 1
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].directory = directory
             }
@@ -3688,6 +3910,8 @@ final class RemoteMonitorStore {
                 subagentSessions[sessionID] = child
             }
         case let .sessionDeleted(sessionID):
+            listRevision &+= 1
+            detailRevision &+= 1
             let tree = descendantIDs(of: sessionID)
             let isSubagentDeletion = isSubagentSession(sessionID) || tree.contains(where: {
                 subagentSessions[$0] != nil || subagentTranscripts[$0] != nil
@@ -3731,17 +3955,21 @@ final class RemoteMonitorStore {
                 }
             }
         case let .sessionArchived(sessionID):
+            listRevision &+= 1
             sessions.removeAll { $0.id == sessionID }
             activeSessionIDs.remove(sessionID)
             backgroundSessionIDs.remove(sessionID)
             cache.saveSessions(sessions)
         case let .sessionUnarchived(sessionID):
+            listRevision &+= 1
             _ = sessionID
             refreshSoon()
         case let .sessionForked(sessionID):
+            listRevision &+= 1
             _ = sessionID
             refreshSoon()
         case let .sessionCreated(sessionID, parentID):
+            listRevision &+= 1
             guard let parentID else {
                 refreshSoon()
                 return
@@ -3758,6 +3986,7 @@ final class RemoteMonitorStore {
                 await self?.ensureSubagentSession(id: sessionID, parentID: parentID)
             }
         case let .sessionViewed(sessionID, idle):
+            listRevision &+= 1
             if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].viewedMilliseconds = max(sessions[index].viewedMilliseconds ?? 0, idle)
             }
@@ -3792,6 +4021,7 @@ final class RemoteMonitorStore {
             Task { [weak self] in await self?.markAttention(sessionID) }
             refreshPendingSoon()
         case let .snapshot(sessionID, snapshot, hasMore):
+            detailRevision &+= 1
             if sessionID != selectedSessionID {
                 mergeSubagentSnapshot(sessionID: sessionID, messages: snapshot)
                 return
@@ -3813,6 +4043,7 @@ final class RemoteMonitorStore {
             self.shells = shells
             self.jobs = jobs
         case let .agentState(sessionID, model, thinking, permissionMode):
+            listRevision &+= 1
             if let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) {
                 sessions[index].model = model
             }
@@ -3845,6 +4076,7 @@ final class RemoteMonitorStore {
             pendingPromptID, pendingInstruction, towerMode, missingModel,
             profileRevision, agentStatus
         ):
+            listRevision &+= 1
             let staleRevision: Bool = {
                 guard let profileRevision,
                       let current = profileRevisionBySession[sessionID]
@@ -3931,6 +4163,7 @@ final class RemoteMonitorStore {
         case let .turnOutcome(
             sessionID, turnID, outcome, endReason, errorMessage, continuation, kind
         ):
+            listRevision &+= 1
             retryBySession.removeValue(forKey: sessionID)
             guard kind != "system", continuation != "turn" else { return }
             if outcome.isEmpty {
@@ -3945,6 +4178,8 @@ final class RemoteMonitorStore {
                 errorMessage: errorMessage, continuation: continuation, kind: kind
             )
         case let .turnsRemoved(sessionID, turnIDs):
+            listRevision &+= 1
+            detailRevision &+= 1
             let removeSet = Set(turnIDs)
             if sessionID == selectedSessionID {
                 messages.removeAll { message in
@@ -3995,6 +4230,7 @@ final class RemoteMonitorStore {
                 }
             }
         case let .sessionUpserted(session):
+            listRevision &+= 1
             if session.parentID != nil {
                 let merged = subagentSessions[session.id].map {
                     Self.mergedSession(existing: $0, incoming: session)
@@ -4732,15 +4968,18 @@ final class RemoteMonitorStore {
 
     private func loadDetail(_ sessionID: String, generation: Int, loadingToken: Int) async {
         var loaded = false
+        let detailRevisionAtStart = detailRevision
         do {
             let page = try await api.messagesPage(
                 server: server, sessionID: sessionID, cursor: nil
             )
             guard generation == self.generation, selectedSessionID == sessionID else { return }
-            mergeDetail(page.messages)
-            adoptCursorFromLatestPage(page.nextCursor)
-            contextUsage = page.contextUsage
-            cache.saveMessages(messages, sessionID: sessionID)
+            if detailRevision == detailRevisionAtStart {
+                mergeDetail(page.messages)
+                adoptCursorFromLatestPage(page.nextCursor)
+                contextUsage = page.contextUsage
+                cache.saveMessages(messages, sessionID: sessionID)
+            }
             loaded = true
         } catch {
             guard generation == self.generation, selectedSessionID == sessionID else { return }
@@ -4799,6 +5038,8 @@ final class RemoteMonitorStore {
         turnDiffErrors = [:]
         turnDiffStore.clear()
         pendingDraftText = nil
+        pendingUndoMessage = nil
+        pendingFeedbackDetailTurnID = nil
         shareMarkdownPayload = nil
         requestsModelPicker = false
         kimiFeedbackByTurn = [:]
@@ -4900,10 +5141,14 @@ final class RemoteMonitorStore {
                 messages[index].status = status
                 if messages[index].images.isEmpty { messages[index].images = item.images }
                 if messages[index].files.isEmpty { messages[index].files = item.files }
+                if messages[index].skillBadge == nil, let skill = item.skills.first?.name {
+                    messages[index].skillBadge = skill
+                }
             } else {
                 messages.append(RemoteMessage(
                     id: item.id, role: .user, text: item.text, status: status,
-                    images: item.images, files: item.files
+                    images: item.images, files: item.files,
+                    skillBadge: item.skills.first?.name
                 ))
             }
         }
@@ -5424,24 +5669,71 @@ final class RemoteMonitorStore {
         }
     }
 
-    /// 全局 session 帧通常不带 agent 当前模型等字段：incoming 为 nil 时保留 existing 的本地状态。
+    /// 全局 session 帧通常不带 agent 当前模型等字段：incoming 为 nil 时保留 existing 的本地状态；
+    /// existing 比 incoming 更新（WS 已更新）时保留 WS 字段，避免旧 REST 快照覆盖。
     private static func mergedSession(
         existing: RemoteSession, incoming: RemoteSession
     ) -> RemoteSession {
         var merged = incoming
+        if existing.updatedAt > incoming.updatedAt {
+            merged.title = existing.title
+            merged.directory = existing.directory
+            merged.updatedAt = existing.updatedAt
+            merged.idleMilliseconds = existing.idleMilliseconds ?? incoming.idleMilliseconds
+            merged.activity = existing.activity
+            merged.pendingInteraction = existing.pendingInteraction
+            merged.lastTurnOutcome = existing.lastTurnOutcome
+            merged.lastPrompt = existing.lastPrompt
+            merged.worktreeStatus = existing.worktreeStatus
+            merged.worktreeBranch = existing.worktreeBranch
+            merged.worktreePath = existing.worktreePath
+            merged.worktreeFailureSummary = existing.worktreeFailureSummary
+            merged.worktreeDetail = existing.worktreeDetail
+            if existing.model != nil { merged.model = existing.model }
+            if existing.modelVariant != nil { merged.modelVariant = existing.modelVariant }
+            if existing.agent != nil { merged.agent = existing.agent }
+            if existing.cost != nil { merged.cost = existing.cost }
+            if existing.viewedMilliseconds != nil {
+                merged.viewedMilliseconds = existing.viewedMilliseconds
+            }
+            if existing.parentID != nil { merged.parentID = existing.parentID }
+            return merged
+        }
+        if merged.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            merged.title = existing.title
+        }
+        if merged.directory.isEmpty { merged.directory = existing.directory }
         if merged.model == nil { merged.model = existing.model }
         if merged.modelVariant == nil { merged.modelVariant = existing.modelVariant }
         if merged.agent == nil { merged.agent = existing.agent }
         if merged.cost == nil { merged.cost = existing.cost }
         if merged.viewedMilliseconds == nil { merged.viewedMilliseconds = existing.viewedMilliseconds }
         if merged.parentID == nil { merged.parentID = existing.parentID }
+        if merged.activity == nil { merged.activity = existing.activity }
+        if merged.pendingInteraction == nil { merged.pendingInteraction = existing.pendingInteraction }
+        if merged.lastTurnOutcome == nil { merged.lastTurnOutcome = existing.lastTurnOutcome }
+        if merged.lastPrompt == nil { merged.lastPrompt = existing.lastPrompt }
+        if merged.worktreeDetail == nil {
+            merged.worktreeDetail = existing.worktreeDetail
+            if merged.worktreeStatus == nil { merged.worktreeStatus = existing.worktreeStatus }
+            if merged.worktreeBranch == nil { merged.worktreeBranch = existing.worktreeBranch }
+            if merged.worktreePath == nil { merged.worktreePath = existing.worktreePath }
+            if merged.worktreeFailureSummary == nil {
+                merged.worktreeFailureSummary = existing.worktreeFailureSummary
+            }
+        }
         return merged
     }
 
     private func applySessions(_ loaded: [RemoteSession]) {
-        sessions = loaded.sorted(by: Self.sessionOrder(pinned: pinnedSessionIDs))
+        let existingByID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+        let mergedSessions = loaded.map { incoming -> RemoteSession in
+            guard let existing = existingByID[incoming.id] else { return incoming }
+            return Self.mergedSession(existing: existing, incoming: incoming)
+        }
+        sessions = mergedSessions.sorted(by: Self.sessionOrder(pinned: pinnedSessionIDs))
         var merged = parentIDs
-        for session in loaded {
+        for session in mergedSessions {
             merged[session.id] = session.parentID
         }
         // 保留已发现的子代理 lineage，刷新/重连后权限卡仍能归到根会话。

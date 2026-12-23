@@ -1045,6 +1045,8 @@ nonisolated struct RemotePromptRequest {
     var submissionMode: RemoteSubmissionMode?
     var contentData: Data?
     var allowRouteFallback: Bool
+    var skills: [KimiSkillRef] = []
+    var metadata: [String: KimiKit.JSONValue]? = nil
 }
 
 nonisolated enum RemoteDelivery: String, Codable, Equatable, Sendable {
