@@ -51,6 +51,8 @@ packages:
     path: Packages/StreamTTSCore
   ConversationKit:
     path: Packages/ConversationKit
+  KimiKit:
+    path: Packages/KimiKit
 
 targets:
   Feral:
@@ -92,6 +94,8 @@ targets:
         product: StreamTTSCore
       - package: ConversationKit
         product: ConversationKit
+      - package: KimiKit
+        product: KimiKit
     info:
       path: Feral/Resources/Info.plist
       properties:
@@ -132,6 +136,8 @@ targets:
         product: DeepSeekTools
       - package: StreamTTSCore
         product: StreamTTSCore
+      - package: KimiKit
+        product: KimiKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.fi2zz.feral.tests
