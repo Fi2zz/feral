@@ -21,9 +21,16 @@ public enum KimiSubagentKey {
         return (sessionID, agentID)
     }
 
-    /// 始终解析出 `(sessionID, agentID)`：`parse` 命中返回解析结果，否则回退 `(value, "main")`。
+    /// 始终解析出 `(纯 sessionID, agentID)`：保证返回的 `sessionID` 不含 `::` 分隔符。
     public static func resolveScope(_ value: String) -> (sessionID: String, agentID: String) {
         if let parsed = parse(value) { return parsed }
+        if let range = value.range(of: separator, options: .backwards) {
+            let sessionID = String(value[..<range.lowerBound])
+            let tail = String(value[range.upperBound...])
+            if !sessionID.isEmpty, tail == "main" || tail.isEmpty {
+                return (sessionID, "main")
+            }
+        }
         return (value, "main")
     }
 
