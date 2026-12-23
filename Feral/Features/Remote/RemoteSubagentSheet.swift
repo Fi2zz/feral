@@ -28,6 +28,13 @@ struct RemoteSubagentSheet: View {
     @State private var previewTemp = PreviewTempStore()
     @State private var toast = ChatToastModel()
     @StateObject private var speaker = TtsSpeaker()
+    @State private var followUpText = ""
+    @State private var isSendingFollowUp = false
+
+    private var supportsFollowUp: Bool {
+        store.server.provider == .kimiCode
+            && KimiSubagentKey.parse(target.sessionID) != nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,6 +42,10 @@ struct RemoteSubagentSheet: View {
             Divider()
             transcriptArea
             pendingRequests
+            if supportsFollowUp {
+                Divider()
+                followUpBar
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(FeralTheme.chatBackground)
@@ -352,6 +363,66 @@ struct RemoteSubagentSheet: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+        }
+    }
+
+    private var followUpBar: some View {
+        let disabled = isUnavailable || isSendingFollowUp
+        return HStack(alignment: .bottom, spacing: 8) {
+            TextField(
+                isUnavailable ? "该子代理已结束或不存在" : "给该子代理补充指令…",
+                text: $followUpText,
+                axis: .vertical
+            )
+            .lineLimit(1...4)
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+            .disabled(disabled)
+            .accessibilityIdentifier("remote.subagentFollowUp.input")
+
+            Button {
+                sendFollowUp()
+            } label: {
+                Group {
+                    if isSendingFollowUp {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.borderedProminent)
+            .clipShape(Circle())
+            .disabled(
+                disabled
+                    || followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            )
+            .accessibilityLabel("发送补充指令")
+            .accessibilityIdentifier("remote.subagentFollowUp.send")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(FeralTheme.chatBackground)
+    }
+
+    private func sendFollowUp() {
+        let text = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isSendingFollowUp else { return }
+        isSendingFollowUp = true
+        _Concurrency.Task {
+            let error = await store.promptSubagentFollowUp(
+                sessionID: target.sessionID, text: text
+            )
+            isSendingFollowUp = false
+            if let error {
+                toast.show(error)
+            } else {
+                followUpText = ""
+            }
         }
     }
 

@@ -155,7 +155,9 @@ nonisolated enum KimiBridgeMapper {
             planReviewState: vm.planReviewState,
             progressTitle: vm.notifyUserTitle,
             fieldsJSON: vm.fieldsJSON,
-            isInterrupted: vm.status == "interrupted"
+            isInterrupted: vm.status == "interrupted",
+            beforeText: vm.beforeText,
+            afterText: vm.afterText
         )
     }
 

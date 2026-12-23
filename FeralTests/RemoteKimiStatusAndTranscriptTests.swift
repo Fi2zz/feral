@@ -943,6 +943,6 @@ struct RemoteKimiStatusStoreTests {
         failUndo.set(true)
         let failed = await store.undoFromMessage(userMessage)
         #expect(!failed)
-        #expect(store.sendError == "不能撤销到压缩上下文边界之前的消息")
+        #expect(store.sendError == "不能撤销上下文压缩点之前的消息")
     }
 }

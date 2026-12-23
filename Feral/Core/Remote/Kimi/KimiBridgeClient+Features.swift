@@ -379,6 +379,77 @@ extension KimiBridgeClient {
         return (result.text, result.isBinary, result.isUnavailable, result.exists)
     }
 
+    func turnFileChanges(
+        server: RemoteServer, sessionID: String, turnNumber: Int
+    ) async throws -> (changes: [KimiTurnFileChange], recorded: Bool) {
+        let result = try await rest.fileHistoryChanges(
+            sessionID: KimiScope.root(sessionID), turnNumber: turnNumber
+        )
+        let changes = result.changes.map { item in
+            KimiTurnFileChange(
+                path: item.path,
+                status: item.status.isEmpty ? "modified" : item.status,
+                additions: item.additions,
+                deletions: item.deletions,
+                isBinary: item.binary ?? false,
+                isOversize: item.oversize ?? false
+            )
+        }
+        return (changes, result.recorded)
+    }
+
+    func turnFileUnifiedDiff(
+        server: RemoteServer, sessionID: String, turnNumber: Int, change: KimiTurnFileChange
+    ) async throws -> String {
+        let texts = try await fetchTurnFileTexts(
+            server: server, sessionID: sessionID, turnNumber: turnNumber, change: change
+        )
+        return KimiDiff.unifiedString(before: texts.before, after: texts.after)
+    }
+
+    func turnFileDiffLines(
+        server: RemoteServer, sessionID: String, turnNumber: Int, change: KimiTurnFileChange
+    ) async throws -> [KimiDiffLine] {
+        let texts = try await fetchTurnFileTexts(
+            server: server, sessionID: sessionID, turnNumber: turnNumber, change: change
+        )
+        return KimiDiff.lines(before: texts.before, after: texts.after)
+    }
+
+    /// 并发拉取 start/end 两个 phase 的文本内容；区分「快照不可用（`content:null`）」与「文件不存在（空串）」。
+    private func fetchTurnFileTexts(
+        server: RemoteServer, sessionID: String, turnNumber: Int, change: KimiTurnFileChange
+    ) async throws -> (before: String, after: String) {
+        if change.isBinary {
+            throw KimiError(message: "二进制文件已修改，无法显示文本差异。")
+        }
+        if change.isOversize {
+            throw KimiError(message: "文件过大（超过 4 MB），无法内联显示差异。")
+        }
+        let rootID = KimiScope.root(sessionID)
+        async let startRequest = fileHistoryTextContent(
+            server: server, sessionID: rootID, turnNumber: turnNumber,
+            path: change.path, phase: "start"
+        )
+        async let endRequest = fileHistoryTextContent(
+            server: server, sessionID: rootID, turnNumber: turnNumber,
+            path: change.path, phase: "end"
+        )
+        let start = try await startRequest
+        let end = try await endRequest
+        if start.isUnavailable || end.isUnavailable {
+            // `content:null` 是快照不可用，绝不能当空文件做 diff。
+            throw KimiError(message: "该文件快照不可用，无法显示差异。")
+        }
+        if start.isBinary || end.isBinary {
+            throw KimiError(message: "二进制文件已修改，无法显示文本差异。")
+        }
+        let status = change.status.lowercased()
+        let before = (status == "added" || !start.fileExists) ? "" : (start.text ?? "")
+        let after = (status == "deleted" || !end.fileExists) ? "" : (end.text ?? "")
+        return (before, after)
+    }
+
     func contextSummary(
         server: RemoteServer, sessionID: String, agentID: String?
     ) async throws -> KimiContextSummary {

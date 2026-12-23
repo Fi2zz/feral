@@ -110,6 +110,8 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
     var progressTitle: String? = nil
     var fieldsJSON: String? = nil
     var isInterrupted: Bool = false
+    var beforeText: String? = nil
+    var afterText: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, name, status, input, output, diff, files
@@ -118,7 +120,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         case errorText, stage, media, note, mcpOAuthURL, displayKind
         case writeContent, skillName, skillArgs, todoItems
         case planMarkdown, planReviewState, progressTitle, fieldsJSON
-        case isInterrupted
+        case isInterrupted, beforeText, afterText
     }
 
     init(
@@ -132,7 +134,8 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         writeContent: String? = nil, skillName: String? = nil, skillArgs: String? = nil,
         todoItems: [KimiTodoItem]? = nil, planMarkdown: String? = nil,
         planReviewState: String? = nil, progressTitle: String? = nil,
-        fieldsJSON: String? = nil, isInterrupted: Bool = false
+        fieldsJSON: String? = nil, isInterrupted: Bool = false,
+        beforeText: String? = nil, afterText: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -162,6 +165,8 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         self.progressTitle = progressTitle
         self.fieldsJSON = fieldsJSON
         self.isInterrupted = isInterrupted
+        self.beforeText = beforeText
+        self.afterText = afterText
     }
 
     init(from decoder: any Decoder) throws {
@@ -194,6 +199,8 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         progressTitle = try container.decodeIfPresent(String.self, forKey: .progressTitle)
         fieldsJSON = try container.decodeIfPresent(String.self, forKey: .fieldsJSON)
         isInterrupted = try container.decodeIfPresent(Bool.self, forKey: .isInterrupted) ?? false
+        beforeText = try container.decodeIfPresent(String.self, forKey: .beforeText)
+        afterText = try container.decodeIfPresent(String.self, forKey: .afterText)
     }
 }
 
@@ -269,7 +276,9 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                 planReviewState: $0.planReviewState,
                 progressTitle: $0.progressTitle,
                 fieldsJSON: $0.fieldsJSON,
-                isInterrupted: $0.isInterrupted
+                isInterrupted: $0.isInterrupted,
+                beforeText: $0.beforeText,
+                afterText: $0.afterText
             )
         }
         switch message.status {
@@ -389,7 +398,9 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                     planReviewState: $0.planReviewState,
                     progressTitle: $0.progressTitle,
                     fieldsJSON: $0.fieldsJSON,
-                    isInterrupted: $0.isInterrupted
+                    isInterrupted: $0.isInterrupted,
+                    beforeText: $0.beforeText,
+                    afterText: $0.afterText
                 )
             },
             status: decodedStatus,

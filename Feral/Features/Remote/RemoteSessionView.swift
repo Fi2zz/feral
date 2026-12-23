@@ -62,6 +62,7 @@ struct RemoteSessionView: View {
     @State private var pendingUndoMessage: RemoteMessage?
     @AppStorage("feral.remote.runningSendMode") private var runningSendMode = "steer"
     @State private var openedSubagent: RemoteSubagentTarget?
+    @State private var openedBtw: BtwSheetTarget?
     @StateObject private var voice = VoiceInputController()
     @State private var boundVoiceKey: VoiceSessionKey?
     @State private var voiceAwakeToken = UUID()
@@ -150,7 +151,25 @@ struct RemoteSessionView: View {
                             await store.loadMediaData(
                                 sessionID: ref.sessionID, fileID: ref.fileID
                             )
-                        }
+                        },
+                        turnFilesState: { turn in
+                            store.turnFilesViewState(sessionID: session.id, turn: turn)
+                        },
+                        onLoadTurnFiles: { turn in
+                            _Concurrency.Task {
+                                await store.loadTurnDiffSummary(
+                                    sessionID: session.id, turn: turn
+                                )
+                            }
+                        },
+                        loadTurnFileDiff: { turn, change in
+                            try await store.turnFileDiffLinesAndPatch(
+                                sessionID: session.id, turn: turn, change: change
+                            )
+                        },
+                        onForkTurn: store.supportsKimiInteractions
+                            && store.selectedSessionID == session.id
+                            ? { turnNumber in forkFromTurn(turnNumber) } : nil
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -233,6 +252,15 @@ struct RemoteSessionView: View {
         }
         .sheet(item: $openedSubagent) { target in
             RemoteSubagentSheet(store: store, target: target)
+        }
+        .sheet(item: $openedBtw, onDismiss: { openedBtw = nil }) { target in
+            BtwChatSheet(
+                server: store.server,
+                rootSessionID: session.id,
+                btwAgentID: target.agentID,
+                initialQuestion: target.initialQuestion,
+                store: store
+            )
         }
         .sheet(isPresented: $isBrowsingProjectFiles) {
             NavigationStack {
@@ -914,6 +942,7 @@ struct RemoteSessionView: View {
         isShowingNewSession = false
         showingProjectMenu = false
         openedSubagent = nil
+        openedBtw = nil
         isRetrying = false
         voice.cancel()
         speaker.stop()
@@ -1026,6 +1055,13 @@ struct RemoteSessionView: View {
             }
             if store.supportsKimiInteractions {
                 Section("上下文与技能") {
+                    Button {
+                        openBtw(question: nil)
+                    } label: {
+                        Label("旁路速问（不打断当前任务）", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    .disabled(store.phase != .connected)
+                    .accessibilityIdentifier("remote.btwMenu")
                     Button {
                         isShowingNewGoalSheet = true
                     } label: {
@@ -1270,6 +1306,30 @@ struct RemoteSessionView: View {
     private var kimiComposerHeader: some View {
         if store.supportsKimiInteractions, store.selectedSessionID == session.id {
             VStack(alignment: .leading, spacing: 6) {
+                if openedBtw == nil,
+                   let activeBtw = store.activeBtwHandles(for: session.id).last {
+                    Button {
+                        openedBtw = BtwSheetTarget(
+                            agentID: activeBtw.agentID, initialQuestion: nil
+                        )
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill")
+                                .font(.caption2)
+                            Text("旁路对话进行中 · 点开继续")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.secondary.opacity(0.1), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .accessibilityIdentifier("remote.btwCapsule")
+                }
+
                 if let skill = selectedSkill {
                     HStack(spacing: 6) {
                         Image(systemName: "wand.and.stars")
@@ -1567,6 +1627,21 @@ struct RemoteSessionView: View {
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !images.isEmpty || !files.isEmpty else { return }
+        // `/btw [问题]`：由浮层接管（复用活跃旁路或新建并自动发问），不走普通 outbox。
+        if store.supportsKimiInteractions,
+           images.isEmpty, files.isEmpty, editingOutboxIDs.isEmpty,
+           let parsed = KimiCommandRouter.parseSlashInput(text, skills: store.skills),
+           case let .btw(question) = parsed.action {
+            draft = ""
+            attachments = []
+            remoteFiles = []
+            restoredOutboxFiles = []
+            selectedServerFiles = []
+            restoredOutboxImages = []
+            uploadTasks.removeAll()
+            openBtw(question: question)
+            return
+        }
         var delivery = selectedDelivery
         if let selectedDelivery {
             runningSendMode = selectedDelivery.rawValue
@@ -1592,6 +1667,39 @@ struct RemoteSessionView: View {
             }, replacingOutboxIDs: replacingIDs,
                onDraftText: { appendDraftBelow($0) },
                onOpenedSession: { created in onSessionCreated(created) })
+        }
+    }
+
+    private func openBtw(question: String?) {
+        guard store.supportsKimiInteractions,
+              store.server.provider == .kimiCode,
+              store.selectedSessionID == session.id
+        else { return }
+        let trimmed = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let initial = trimmed.isEmpty ? nil : trimmed
+        store.clearPendingBtwInitialText()
+        if let existing = store.activeBtwHandles(for: session.id).last {
+            openedBtw = BtwSheetTarget(agentID: existing.agentID, initialQuestion: initial)
+            return
+        }
+        _Concurrency.Task {
+            if let handle = await store.createBtwSession(
+                sessionID: session.id, initialQuestion: initial
+            ) {
+                openedBtw = BtwSheetTarget(
+                    agentID: handle.agentID, initialQuestion: initial
+                )
+            }
+        }
+    }
+
+    private func forkFromTurn(_ turnNumber: Int) {
+        _Concurrency.Task {
+            if let forked = await store.forkSessionFromTurn(
+                sessionID: session.id, turnNumber: turnNumber
+            ) {
+                onSessionCreated(forked)
+            }
         }
     }
 
@@ -1815,6 +1923,12 @@ enum RemoteToolbarLayout {
             max(modelButtonWidthRange.lowerBound, width - reserved)
         )
     }
+}
+
+private struct BtwSheetTarget: Identifiable {
+    let id = UUID()
+    let agentID: String
+    let initialQuestion: String?
 }
 
 extension RemoteModelInfo {

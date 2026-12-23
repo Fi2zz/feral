@@ -1,4 +1,5 @@
 import Foundation
+import KimiKit
 
 /// 轮次文档的展示类型，用来选择卡片图标。
 nonisolated enum RemoteDocumentKind: Hashable, Sendable {
@@ -74,6 +75,95 @@ nonisolated enum RemoteTurnDocuments {
         }
         paths.append(contentsOf: diffPaths)
         return documents(paths: paths, directory: directory)
+    }
+
+    /// 工具记录兜底：从成功的 `Edit`/`Write` 工具合并同文件起止内容并计算增删。
+    /// 失败的运行工具不计入；同路径保持首次出现顺序合并为一个 change。
+    static func changesFromTools(in turn: RemoteTurn) -> [KimiTurnFileChange] {
+        var order: [String] = []
+        var merged: [String: MergedToolEdit] = [:]
+        for tool in turn.tools {
+            guard tool.status == .succeeded,
+                  let edit = toolEdit(from: tool)
+            else { continue }
+            if var existing = merged[edit.path] {
+                existing.after = edit.after
+                merged[edit.path] = existing
+            } else {
+                order.append(edit.path)
+                merged[edit.path] = MergedToolEdit(
+                    before: edit.before,
+                    after: edit.after,
+                    hadBefore: edit.before != nil,
+                    isWrite: edit.isWrite
+                )
+            }
+        }
+        return order.compactMap { path in
+            guard let entry = merged[path] else { return nil }
+            let start = entry.before ?? ""
+            let end = entry.after
+            let lines = KimiDiff.lines(before: start, after: end)
+            let additions = lines.filter { $0.kind == .add }.count
+            let deletions = lines.filter { $0.kind == .delete }.count
+            let status: String = {
+                if !entry.hadBefore && (entry.isWrite || !end.isEmpty) { return "added" }
+                return "modified"
+            }()
+            return KimiTurnFileChange(
+                path: path, status: status, additions: additions, deletions: deletions,
+                isBinary: false, isOversize: false
+            )
+        }
+    }
+
+    /// 工具记录兜底的红绿 diff 行（`path` 匹配已合并的 Edit/Write 记录）。
+    static func toolDiffLines(in turn: RemoteTurn, path: String) -> [KimiDiffLine] {
+        let changes = changesFromTools(in: turn)
+        guard changes.contains(where: { $0.path == path }) else { return [] }
+        var before: String?
+        var after = ""
+        var seen = false
+        for tool in turn.tools {
+            guard tool.status == .succeeded,
+                  let edit = toolEdit(from: tool),
+                  edit.path == path
+            else { continue }
+            if !seen {
+                before = edit.before
+                seen = true
+            }
+            after = edit.after
+        }
+        guard seen else { return [] }
+        return KimiDiff.lines(before: before ?? "", after: after)
+    }
+
+    private struct MergedToolEdit {
+        var before: String?
+        var after: String
+        var hadBefore: Bool
+        var isWrite: Bool
+    }
+
+    private static func toolEdit(
+        from tool: RemoteTool
+    ) -> (path: String, before: String?, after: String, isWrite: Bool)? {
+        let lower = tool.name.lowercased()
+        let isWrite = lower == "write"
+        let isEdit = lower == "edit"
+        guard isWrite || isEdit else { return nil }
+        let path = (tool.files + tool.changedFiles)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        guard let path else { return nil }
+        let after: String
+        if isWrite {
+            after = tool.writeContent ?? tool.afterText ?? ""
+        } else {
+            after = tool.afterText ?? ""
+        }
+        return (path, tool.beforeText, after, isWrite)
     }
 
     private static func relativePath(_ raw: String, directory: String) -> String? {

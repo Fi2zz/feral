@@ -358,25 +358,48 @@ nonisolated enum KimiCommandRouter {
     static func undoErrorMessage(for error: any Error) -> String {
         let code = errorCode(error)
         if code == 40911 {
-            let reason: String?
-            if let kimi = error as? KimiError {
-                reason = kimi.undoUnavailableReason
-            } else if let remote = error as? RemoteError,
-                      let raw = remote.errorDataJSON,
-                      let data = raw.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                reason = json["reason"] as? String
-            } else {
-                reason = nil
-            }
+            let reason = undoReason(from: error)
             switch reason {
-            case "empty": return "没有可撤销的消息"
-            case "compaction_boundary": return "不能撤销到压缩上下文边界之前的消息"
-            case "insufficient": return "可撤销的轮次不足"
-            default: return "当前会话暂不可撤销"
+            case "compaction_boundary":
+                return "不能撤销上下文压缩点之前的消息"
+            case "empty", "insufficient":
+                return "这条消息没有可撤销的用户输入"
+            default:
+                return "当前无法撤销该轮次"
             }
         }
+        if code == 40932 { return "会话已被其它进程更新，请刷新后重试" }
+        if code == 40901 { return "会话正忙，请稍后重试" }
         return errorMessage(error)
+    }
+
+    /// 40911 的 `reason` 优先读错误信封 `data`（`errorDataJSON`/`dataJSON`），其次 `detailsJSON`。
+    static func undoReason(from error: any Error) -> String? {
+        if let kimi = error as? KimiError {
+            if let reason = kimi.undoUnavailableReason { return reason }
+            return reasonFromJSON(kimi.dataJSON) ?? reasonFromJSON(kimi.detailsJSON)
+        }
+        if let remote = error as? RemoteError {
+            return reasonFromJSON(remote.errorDataJSON) ?? reasonFromJSON(remote.detailsJSON)
+        }
+        return nil
+    }
+
+    private static func reasonFromJSON(_ raw: String?) -> String? {
+        guard let raw, let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let reason = json["reason"] as? String,
+              !reason.isEmpty
+        else { return nil }
+        return reason
+    }
+
+    static func forkErrorMessage(forCode code: Int?) -> String? {
+        switch code {
+        case 40943: return "工作树尚未就绪，暂时无法分叉，请稍后重试。"
+        case 40901: return "会话正忙，请稍后重试。"
+        default: return nil
+        }
     }
 
     static func errorCode(_ error: any Error) -> Int? {

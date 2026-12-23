@@ -108,6 +108,14 @@ final class RemoteMonitorStore {
         capabilities: nil, serverVersion: nil
     )
     private(set) var pendingBtwInitialText: String?
+    private(set) var btwHandlesBySession: [String: [KimiBtwHandle]] = [:]
+    private var presentedBtwAgentID: String?
+    private(set) var turnDiffSummaries: [String: KimiTurnDiffSummary] = [:]
+    private(set) var turnDiffLoadingKeys: Set<String> = []
+    private(set) var turnDiffLoadedKeys: Set<String> = []
+    private(set) var turnDiffErrors: [String: String] = [:]
+    private var turnDiffPreloadTask: Task<Void, Never>?
+    private var pendingTurnDiffPreloadSessionID: String?
     private(set) var pendingDraftText: String?
     private(set) var shareMarkdownPayload: String?
     private(set) var requestsModelPicker = false
@@ -177,6 +185,8 @@ final class RemoteMonitorStore {
 
     let api: any RemoteAPI
     let cache: RemoteCache
+    let btwStore: KimiBtwSessionStore
+    let turnDiffStore: KimiTurnDiffStore
     let outboxRetryDelays: [TimeInterval]
     let outboxCoordinator = RemoteOutboxCoordinator()
     var kimiPutUnavailable = false
@@ -238,13 +248,17 @@ final class RemoteMonitorStore {
         },
         stopTimeout: TimeInterval = 20,
         outboxRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15],
-        bannerGrace: TimeInterval = RemoteConnectionBannerPolicy.graceSeconds
+        bannerGrace: TimeInterval = RemoteConnectionBannerPolicy.graceSeconds,
+        btwStore: KimiBtwSessionStore? = nil,
+        turnDiffStore: KimiTurnDiffStore? = nil
     ) {
         self.server = server
         self.capabilities = .forProvider(server.provider)
         self.api = api ?? RemoteAPIFactory.make(for: server)
         self.cache = cache ?? RemoteCache(serverID: server.id)
         self.defaults = defaults
+        self.btwStore = btwStore ?? KimiBtwSessionStore(defaults: defaults)
+        self.turnDiffStore = turnDiffStore ?? KimiTurnDiffStore()
         self.persistServer = persistServer
         self.sleep = sleep
         self.stopTimeout = stopTimeout
@@ -701,6 +715,7 @@ final class RemoteMonitorStore {
         confirmedInbox = inbox
         pendingPermissions = []
         pendingForms = []
+        pendingTurnDiffPreloadSessionID = nil
         clearSubagentFamily()
         parentIDs = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.parentID) })
         let loadingToken = beginDetailLoading()
@@ -2058,7 +2073,13 @@ final class RemoteMonitorStore {
                     await select(forked.id)
                 }
             } catch {
-                if let message = Self.visibleMessage(error) { sendError = message }
+                if let mapped = KimiCommandRouter.forkErrorMessage(
+                    forCode: KimiCommandRouter.errorCode(error)
+                ) {
+                    sendError = mapped
+                } else if let message = Self.visibleMessage(error) {
+                    sendError = message
+                }
             }
         case .reload:
             guard let kimi = api.kimiFeature else { return true }
@@ -2112,6 +2133,7 @@ final class RemoteMonitorStore {
 
     /// 从某条用户消息所在轮次开始撤销（Spec §9.5）。
     /// 成功：移除 `removed_turn_ids` 对应消息、写回缓存、原文回填草稿（不覆盖已有内容），并防抖对齐最新页。
+    /// 错误：40911 按 `data.reason` 给官方中文文案；40932 提示并自动刷新；40901 提示会话忙。
     @discardableResult
     func undoFromMessage(
         _ message: RemoteMessage,
@@ -2123,17 +2145,19 @@ final class RemoteMonitorStore {
             return false
         }
         guard let targetID = sessionID ?? selectedSessionID else { return false }
+        let rootID = KimiScope.root(targetID)
         guard let turnID = Self.nonBlank(message.sourceTurnID) ?? Self.nonBlank(message.id) else {
             sendError = "没有可撤销的消息"
             return false
         }
         let originalText = message.text
+        let generationSnapshot = generation
         do {
             let removed = try await kimi.undoTurn(
-                server: server, sessionID: targetID, turnID: turnID
+                server: server, sessionID: rootID, turnID: turnID
             )
             let removedSet = Set(removed)
-            if targetID == selectedSessionID {
+            if rootID == selectedSessionID {
                 messages.removeAll { candidate in
                     if let source = candidate.sourceTurnID, removedSet.contains(source) {
                         return true
@@ -2142,7 +2166,7 @@ final class RemoteMonitorStore {
                     if removedSet.isEmpty, candidate.sourceTurnID == turnID { return true }
                     return false
                 }
-                cache.saveMessages(messages, sessionID: targetID)
+                cache.saveMessages(messages, sessionID: rootID)
             }
             if let onDraftText {
                 onDraftText(originalText)
@@ -2153,11 +2177,47 @@ final class RemoteMonitorStore {
             }
             sendError = nil
             commandNotice = "已撤销，原文已放回输入框"
-            scheduleTurnsRemovedSync(targetID)
+            scheduleTurnsRemovedSync(rootID)
             return true
         } catch {
+            let code = KimiCommandRouter.errorCode(error)
             sendError = KimiCommandRouter.undoErrorMessage(for: error)
+            if code == 40932, rootID == selectedSessionID,
+               generation == generationSnapshot, !Task.isCancelled {
+                await loadDetail(rootID, generation: generation)
+            }
             return false
+        }
+    }
+
+    /// 从此轮分叉（`turn_index = message.turnNumber`，nil 退化为整会话 fork）。
+    @discardableResult
+    func forkSessionFromTurn(
+        sessionID: String? = nil, turnNumber: Int?, title: String? = nil
+    ) async -> RemoteSession? {
+        guard let kimi = api.kimiFeature else {
+            sendError = "当前连接不支持分叉。"
+            return nil
+        }
+        guard let rawID = sessionID ?? selectedSessionID else { return nil }
+        let rootID = KimiScope.root(rawID)
+        do {
+            let forked = try await kimi.forkSessionAtTurn(
+                server: server, sessionID: rootID, title: title, turnIndex: turnNumber
+            )
+            upsertSession(forked)
+            sendError = nil
+            commandNotice = "已分叉新会话"
+            await select(forked.id)
+            return forked
+        } catch {
+            let code = KimiCommandRouter.errorCode(error)
+            if let mapped = KimiCommandRouter.forkErrorMessage(forCode: code) {
+                sendError = mapped
+            } else if let message = Self.visibleMessage(error) {
+                sendError = message
+            }
+            return nil
         }
     }
 
@@ -2495,6 +2555,528 @@ final class RemoteMonitorStore {
         } catch {
             if let message = Self.visibleMessage(error) { subagentError = message }
         }
+    }
+
+    /// 给 Kimi 子代理作用域（`root::agent`）发送补充指令；成功清输入并触发最新页拉取。
+    /// 返回 nil 表示成功；否则返回可直接展示的错误文案（40401 特判为已结束友好文案并停 loading）。
+    @discardableResult
+    func promptSubagentFollowUp(sessionID: String, text: String) async -> String? {
+        guard let kimi = api.kimiFeature else {
+            return "当前连接不支持给子代理发指令。"
+        }
+        guard let parsed = KimiSubagentKey.parse(sessionID) else {
+            return "找不到目标子代理。"
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let rootID = KimiScope.root(parsed.sessionID)
+        let agentID = KimiScope.pureAgent(parsed.agentID)
+        let messageID = "msg_" + UUID().uuidString
+        do {
+            _ = try await kimi.promptSubagent(
+                server: server, sessionID: rootID, agentID: agentID,
+                text: trimmed, messageID: messageID
+            )
+            sendError = nil
+            if subagentTranscripts[sessionID] != nil {
+                await reloadSubagentTranscript(sessionID)
+            }
+            return nil
+        } catch {
+            let code = KimiCommandRouter.errorCode(error)
+            if code == 40401 {
+                endedAgentIDs.insert(sessionID)
+                activeSessionIDs.remove(sessionID)
+                subagentActivity.removeValue(forKey: sessionID)
+                if var transcript = subagentTranscripts[sessionID] {
+                    transcript.isLoading = false
+                    subagentTranscripts[sessionID] = transcript
+                }
+                return "该子代理已结束或不存在，无法继续发送"
+            }
+            return Self.visibleMessage(error)
+        }
+    }
+
+    // MARK: - Btw 旁路速问
+
+    func btwHandles(for sessionID: String) -> [KimiBtwHandle] {
+        let rootID = KimiScope.root(sessionID)
+        if let cached = btwHandlesBySession[rootID] { return cached }
+        return btwStore.all(serverID: server.id, sessionID: rootID)
+    }
+
+    func activeBtwHandles(for sessionID: String) -> [KimiBtwHandle] {
+        btwHandles(for: sessionID).filter { handle in
+            let scopeKey = KimiSubagentKey.scopeKey(
+                sessionID: KimiScope.root(sessionID), agentID: handle.agentID
+            )
+            return !endedAgentIDs.contains(scopeKey)
+                && subagentTranscripts[scopeKey]?.isUnavailable != true
+        }
+    }
+
+    func markPresentedBtw(agentID: String?) {
+        presentedBtwAgentID = agentID
+    }
+
+    func isBtwEnded(agentID: String, sessionID: String? = nil) -> Bool {
+        guard let raw = sessionID ?? selectedSessionID else { return false }
+        let rootID = KimiScope.root(raw)
+        let scopeKey = KimiSubagentKey.scopeKey(
+            sessionID: rootID, agentID: KimiScope.pureAgent(agentID)
+        )
+        return endedAgentIDs.contains(scopeKey)
+            || subagentTranscripts[scopeKey]?.isUnavailable == true
+    }
+
+    private func removeBtwHandle(rootID: String, agentID: String) {
+        btwStore.remove(agentID: agentID, serverID: server.id, sessionID: rootID)
+        var handles = btwHandlesBySession[rootID]
+            ?? btwStore.all(serverID: server.id, sessionID: rootID)
+        handles.removeAll { $0.agentID == agentID }
+        btwHandlesBySession[rootID] = handles
+    }
+
+    /// 新建 `:btw` 旁路：startBtw → 持久化 handle → addLiveAgents。
+    func createBtwSession(
+        sessionID: String? = nil, initialQuestion: String? = nil
+    ) async -> KimiBtwHandle? {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else {
+            sendError = "当前连接不支持旁路速问。"
+            return nil
+        }
+        guard let raw = sessionID ?? selectedSessionID else { return nil }
+        let rootID = KimiScope.root(raw)
+        do {
+            let rawAgentID = try await kimi.startBtw(server: server, sessionID: rootID)
+            let agentID = KimiScope.pureAgent(rawAgentID)
+            guard !agentID.isEmpty else {
+                sendError = "创建旁路对话失败。"
+                return nil
+            }
+            let title = KimiBtwSessionStore.previewTitle(from: initialQuestion)
+            let saved = btwStore.add(
+                KimiBtwHandle(agentID: agentID, title: title, createdAt: Date()),
+                serverID: server.id, sessionID: rootID
+            )
+            btwHandlesBySession[rootID] = btwStore.all(
+                serverID: server.id, sessionID: rootID
+            )
+            let scopeKey = KimiSubagentKey.scopeKey(sessionID: rootID, agentID: agentID)
+            endedAgentIDs.remove(scopeKey)
+            await kimi.addLiveAgents(
+                server: server, sessionID: rootID, agentIDs: [agentID]
+            )
+            sendError = nil
+            return saved
+        } catch {
+            if let message = Self.visibleMessage(error) { sendError = message }
+            return nil
+        }
+    }
+
+    /// 打开/恢复已有旁路：确保订阅存活并拉取历史。
+    func activateBtwSession(sessionID: String, agentID: String) async {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else { return }
+        let rootID = KimiScope.root(sessionID)
+        let clean = KimiScope.pureAgent(agentID)
+        guard !clean.isEmpty else { return }
+        await kimi.addLiveAgents(server: server, sessionID: rootID, agentIDs: [clean])
+        await loadBtwTranscript(sessionID: rootID, agentID: clean)
+    }
+
+    /// 进入会话恢复：对持久化的 btw handle 重新订阅并拉历史；40401 清理本地记录。
+    func restoreBtwSessions(for sessionID: String) async {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else { return }
+        let rootID = KimiScope.root(sessionID)
+        let handles = btwStore.all(serverID: server.id, sessionID: rootID)
+        btwHandlesBySession[rootID] = handles
+        guard !handles.isEmpty else { return }
+        await kimi.addLiveAgents(
+            server: server, sessionID: rootID, agentIDs: handles.map(\.agentID)
+        )
+        for handle in handles {
+            if Task.isCancelled { return }
+            let scopeKey = KimiSubagentKey.scopeKey(
+                sessionID: rootID, agentID: handle.agentID
+            )
+            if endedAgentIDs.contains(scopeKey) {
+                removeBtwHandle(rootID: rootID, agentID: handle.agentID)
+                continue
+            }
+            do {
+                let page = try await kimi.subagentTurnsMessages(
+                    server: server, sessionID: rootID, agentID: handle.agentID,
+                    beforeOrdinal: nil
+                )
+                var transcript = subagentTranscripts[scopeKey] ?? RemoteSubagentTranscript()
+                transcript.messages = Self.mergeMessages(
+                    page.messages, into: transcript.messages, preserveTrailing: false
+                )
+                transcript.isLoaded = true
+                transcript.isLoading = false
+                transcript.error = nil
+                subagentTranscripts[scopeKey] = transcript
+                if handle.title.isEmpty {
+                    let seed = page.messages.first { $0.role == .user }?.text
+                        ?? page.messages.first?.text ?? ""
+                    let title = KimiBtwSessionStore.previewTitle(from: seed)
+                    if !title.isEmpty {
+                        btwStore.updateTitle(
+                            agentID: handle.agentID, title: title,
+                            serverID: server.id, sessionID: rootID
+                        )
+                        btwHandlesBySession[rootID] = btwStore.all(
+                            serverID: server.id, sessionID: rootID
+                        )
+                    }
+                }
+            } catch {
+                if KimiCommandRouter.errorCode(error) == 40401 {
+                    removeBtwHandle(rootID: rootID, agentID: handle.agentID)
+                    endedAgentIDs.insert(scopeKey)
+                    await kimi.removeLiveAgents(
+                        server: server, sessionID: rootID, agentIDs: [handle.agentID]
+                    )
+                    var transcript = subagentTranscripts[scopeKey]
+                        ?? RemoteSubagentTranscript()
+                    transcript.isLoading = false
+                    transcript.isUnavailable = true
+                    subagentTranscripts[scopeKey] = transcript
+                }
+            }
+        }
+    }
+
+    func loadBtwTranscript(
+        sessionID: String, agentID: String, beforeOrdinal: Int? = nil
+    ) async {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else { return }
+        let rootID = KimiScope.root(sessionID)
+        let clean = KimiScope.pureAgent(agentID)
+        let scopeKey = KimiSubagentKey.scopeKey(sessionID: rootID, agentID: clean)
+        if subagentTranscripts[scopeKey] == nil {
+            subagentTranscripts[scopeKey] = RemoteSubagentTranscript(isLoading: true)
+        } else {
+            subagentTranscripts[scopeKey]?.isLoading = true
+            subagentTranscripts[scopeKey]?.error = nil
+        }
+        let connectionGen = generation
+        do {
+            let page = try await kimi.subagentTurnsMessages(
+                server: server, sessionID: rootID, agentID: clean,
+                beforeOrdinal: beforeOrdinal
+            )
+            guard generation == connectionGen else { return }
+            var transcript = subagentTranscripts[scopeKey] ?? RemoteSubagentTranscript()
+            if beforeOrdinal == nil {
+                transcript.messages = Self.mergeMessages(
+                    page.messages, into: transcript.messages, preserveTrailing: false
+                )
+            } else {
+                let known = Set(transcript.messages.map(\.id))
+                let fresh = page.messages.filter { !known.contains($0.id) }
+                transcript.messages = fresh + transcript.messages
+            }
+            transcript.isLoaded = true
+            transcript.isLoading = false
+            transcript.error = nil
+            subagentTranscripts[scopeKey] = transcript
+            let seed = transcript.messages.first { $0.role == .user }?.text ?? ""
+            let title = KimiBtwSessionStore.previewTitle(from: seed)
+            if !title.isEmpty {
+                let handles = btwHandlesBySession[rootID]
+                    ?? btwStore.all(serverID: server.id, sessionID: rootID)
+                if handles.contains(where: { $0.agentID == clean && $0.title.isEmpty }) {
+                    btwStore.updateTitle(
+                        agentID: clean, title: title,
+                        serverID: server.id, sessionID: rootID
+                    )
+                    btwHandlesBySession[rootID] = btwStore.all(
+                        serverID: server.id, sessionID: rootID
+                    )
+                }
+            }
+        } catch {
+            guard generation == connectionGen else { return }
+            let code = KimiCommandRouter.errorCode(error)
+            var transcript = subagentTranscripts[scopeKey] ?? RemoteSubagentTranscript()
+            transcript.isLoading = false
+            if code == 40401 {
+                transcript.isUnavailable = true
+                transcript.error = nil
+                endedAgentIDs.insert(scopeKey)
+                removeBtwHandle(rootID: rootID, agentID: clean)
+            } else if let message = Self.visibleMessage(error) {
+                transcript.error = message
+            }
+            subagentTranscripts[scopeKey] = transcript
+        }
+    }
+
+    /// 发送旁路追问；返回 nil 成功，否则错误文案。
+    @discardableResult
+    func sendBtwMessage(
+        agentID: String, text: String, sessionID: String? = nil
+    ) async -> String? {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else {
+            return "当前连接不支持旁路速问。"
+        }
+        guard let raw = sessionID ?? selectedSessionID else { return "没有选中的会话。" }
+        let rootID = KimiScope.root(raw)
+        let clean = KimiScope.pureAgent(agentID)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let messageID = "msg_" + UUID().uuidString
+        do {
+            _ = try await kimi.promptSubagent(
+                server: server, sessionID: rootID, agentID: clean,
+                text: trimmed, messageID: messageID
+            )
+            sendError = nil
+            await loadBtwTranscript(sessionID: rootID, agentID: clean)
+            return nil
+        } catch {
+            let code = KimiCommandRouter.errorCode(error)
+            if code == 40401 {
+                let scopeKey = KimiSubagentKey.scopeKey(sessionID: rootID, agentID: clean)
+                endedAgentIDs.insert(scopeKey)
+                removeBtwHandle(rootID: rootID, agentID: clean)
+                var transcript = subagentTranscripts[scopeKey] ?? RemoteSubagentTranscript()
+                transcript.isLoading = false
+                transcript.isUnavailable = true
+                subagentTranscripts[scopeKey] = transcript
+                return "该旁路对话已结束或不存在，无法继续发送"
+            }
+            return Self.visibleMessage(error)
+        }
+    }
+
+    func stopBtw(agentID: String, sessionID: String? = nil) async {
+        guard let raw = sessionID ?? selectedSessionID else { return }
+        let rootID = KimiScope.root(raw)
+        let clean = KimiScope.pureAgent(agentID)
+        let scopeKey = KimiSubagentKey.scopeKey(sessionID: rootID, agentID: clean)
+        do {
+            try await api.interrupt(server: server, sessionID: scopeKey)
+        } catch {
+            if let message = Self.visibleMessage(error) { sendError = message }
+        }
+    }
+
+    /// 结束旁路：closeAgent（40939/40401 幂等）→ removeLiveAgents → 移除本地记录。
+    @discardableResult
+    func closeBtwSession(agentID: String, sessionID: String? = nil) async -> Bool {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else {
+            sendError = "当前连接不支持旁路速问。"
+            return false
+        }
+        guard let raw = sessionID ?? selectedSessionID else { return false }
+        let rootID = KimiScope.root(raw)
+        let clean = KimiScope.pureAgent(agentID)
+        do {
+            try await kimi.closeAgent(
+                server: server, sessionID: rootID, agentID: clean
+            )
+        } catch {
+            let code = KimiCommandRouter.errorCode(error)
+            if code != 40939 && code != 40401 {
+                if let message = Self.visibleMessage(error) { sendError = message }
+                return false
+            }
+        }
+        await kimi.removeLiveAgents(
+            server: server, sessionID: rootID, agentIDs: [clean]
+        )
+        removeBtwHandle(rootID: rootID, agentID: clean)
+        let scopeKey = KimiSubagentKey.scopeKey(sessionID: rootID, agentID: clean)
+        subagentTranscripts.removeValue(forKey: scopeKey)
+        endedAgentIDs.remove(scopeKey)
+        activeSessionIDs.remove(scopeKey)
+        subagentActivity.removeValue(forKey: scopeKey)
+        if presentedBtwAgentID == clean { presentedBtwAgentID = nil }
+        sendError = nil
+        return true
+    }
+
+    // MARK: - Turn Diff (Kimi file-history + tool fallback)
+
+    private func turnDiffKey(_ sessionID: String, _ turnNumber: Int) -> String {
+        "\(sessionID)|\(turnNumber)"
+    }
+
+    func cachedTurnDiffSummary(
+        sessionID: String, turnNumber: Int
+    ) -> KimiTurnDiffSummary? {
+        let rootID = KimiScope.root(sessionID)
+        if let summary = turnDiffSummaries[turnDiffKey(rootID, turnNumber)] {
+            return summary
+        }
+        return turnDiffStore.cachedSummary(sessionID: rootID, turnNumber: turnNumber)
+    }
+
+    func turnFilesViewState(
+        sessionID: String, turn: RemoteTurn
+    ) -> RemoteTurnFilesViewState {
+        guard server.provider == .kimiCode, turn.isFinished else { return .hidden }
+        let fallbackChanges = RemoteTurnDocuments.changesFromTools(in: turn)
+        guard let turnNumber = turn.turnNumber else {
+            guard !fallbackChanges.isEmpty else { return .hidden }
+            return .summary(KimiTurnDiffSummary(
+                changes: fallbackChanges, recorded: false, usedToolFallback: true
+            ))
+        }
+        let rootID = KimiScope.root(sessionID)
+        let key = turnDiffKey(rootID, turnNumber)
+        if let summary = cachedTurnDiffSummary(sessionID: rootID, turnNumber: turnNumber) {
+            return summary.changes.isEmpty ? .empty : .summary(summary)
+        }
+        if turnDiffLoadingKeys.contains(key) { return .loading }
+        if let error = turnDiffErrors[key] {
+            if !fallbackChanges.isEmpty {
+                return .summary(KimiTurnDiffSummary(
+                    changes: fallbackChanges, recorded: false, usedToolFallback: true
+                ))
+            }
+            return .failed(error)
+        }
+        if !fallbackChanges.isEmpty {
+            return .summary(KimiTurnDiffSummary(
+                changes: fallbackChanges, recorded: false, usedToolFallback: true
+            ))
+        }
+        if turnDiffLoadedKeys.contains(key) { return .empty }
+        return .needsLoad
+    }
+
+    func loadTurnDiffSummary(sessionID: String, turn: RemoteTurn) async {
+        guard let turnNumber = turn.turnNumber else { return }
+        _ = await fetchTurnDiffSummary(
+            sessionID: KimiScope.root(sessionID), turnNumber: turnNumber
+        )
+    }
+
+    @discardableResult
+    private func fetchTurnDiffSummary(
+        sessionID: String, turnNumber: Int
+    ) async -> KimiTurnDiffSummary? {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else {
+            return nil
+        }
+        let rootID = KimiScope.root(sessionID)
+        if let cached = cachedTurnDiffSummary(sessionID: rootID, turnNumber: turnNumber) {
+            return cached
+        }
+        let key = turnDiffKey(rootID, turnNumber)
+        guard !turnDiffLoadingKeys.contains(key) else { return nil }
+        turnDiffLoadingKeys.insert(key)
+        defer { turnDiffLoadingKeys.remove(key) }
+        do {
+            let result = try await kimi.turnFileChanges(
+                server: server, sessionID: rootID, turnNumber: turnNumber
+            )
+            turnDiffLoadedKeys.insert(key)
+            turnDiffErrors.removeValue(forKey: key)
+            if result.recorded {
+                let summary = KimiTurnDiffSummary(
+                    changes: result.changes, recorded: true, usedToolFallback: false
+                )
+                turnDiffStore.store(
+                    summary, sessionID: rootID, turnNumber: turnNumber
+                )
+                turnDiffSummaries[key] = summary
+                return summary
+            }
+            return nil
+        } catch {
+            if !Task.isCancelled, let message = Self.visibleMessage(error) {
+                turnDiffErrors[key] = message
+            }
+            return nil
+        }
+    }
+
+    /// 后台串行预拉最近 3 个已结束环（未 cache 的才拉；recorded==false 不作为 settled 缓存）。
+    func preloadRecentTurnDiffs(sessionID: String) {
+        guard server.provider == .kimiCode, api.kimiFeature != nil else { return }
+        let rootID = KimiScope.root(sessionID)
+        let numbers = Self.recentFinishedTurnNumbers(from: messages, limit: 3)
+        guard !numbers.isEmpty else { return }
+        turnDiffPreloadTask?.cancel()
+        turnDiffPreloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for number in numbers {
+                if Task.isCancelled { return }
+                if self.cachedTurnDiffSummary(sessionID: rootID, turnNumber: number) != nil {
+                    continue
+                }
+                _ = await self.fetchTurnDiffSummary(
+                    sessionID: rootID, turnNumber: number
+                )
+            }
+        }
+    }
+
+    private static func recentFinishedTurnNumbers(
+        from messages: [RemoteMessage], limit: Int
+    ) -> [Int] {
+        guard limit > 0 else { return [] }
+        var order: [Int] = []
+        var seen: Set<Int> = []
+        for message in messages {
+            guard message.role == .assistant,
+                  message.completedMilliseconds != nil,
+                  let turnNumber = message.turnNumber
+            else { continue }
+            if seen.insert(turnNumber).inserted { order.append(turnNumber) }
+        }
+        return Array(order.suffix(limit))
+    }
+
+    /// 取某轮某文件的 diff 行与 Patch 文本（recorded 走 file-history，否则/失败用工具记录兜底）。
+    func turnFileDiffLinesAndPatch(
+        sessionID: String, turn: RemoteTurn, change: KimiTurnFileChange
+    ) async throws -> (lines: [KimiDiffLine], patch: String) {
+        guard server.provider == .kimiCode, let kimi = api.kimiFeature else {
+            throw KimiError(message: "当前连接不支持查看本轮文件改动。")
+        }
+        if change.isBinary {
+            throw KimiError(message: "二进制文件已修改，无法显示文本差异。")
+        }
+        if change.isOversize {
+            throw KimiError(message: "文件过大（超过 4 MB），无法内联显示差异。")
+        }
+        let rootID = KimiScope.root(sessionID)
+        var lines: [KimiDiffLine] = []
+        if let turnNumber = turn.turnNumber {
+            if cachedTurnDiffSummary(sessionID: rootID, turnNumber: turnNumber) == nil {
+                _ = await fetchTurnDiffSummary(
+                    sessionID: rootID, turnNumber: turnNumber
+                )
+            }
+            if let summary = cachedTurnDiffSummary(
+                sessionID: rootID, turnNumber: turnNumber
+            ), summary.recorded {
+                lines = try await kimi.turnFileDiffLines(
+                    server: server, sessionID: rootID,
+                    turnNumber: turnNumber, change: change
+                )
+            } else {
+                lines = RemoteTurnDocuments.toolDiffLines(
+                    in: turn, path: change.path
+                )
+            }
+        } else {
+            lines = RemoteTurnDocuments.toolDiffLines(in: turn, path: change.path)
+        }
+        return (lines, Self.unifiedPatch(path: change.path, lines: lines))
+    }
+
+    private static func unifiedPatch(path: String, lines: [KimiDiffLine]) -> String {
+        let header = "--- a/\(path)\n+++ b/\(path)"
+        guard !lines.isEmpty else { return header + "\n" }
+        return header + "\n" + lines.map(\.displayText).joined(separator: "\n") + "\n"
     }
 
     private func loadSubagentTranscript(
@@ -2878,7 +3460,11 @@ final class RemoteMonitorStore {
                     await self?.refresh()
                     await self?.markViewedIfNeeded()
                 }
-            } else if isSubagentSession(sessionID) {
+                if server.provider == .kimiCode {
+                    pendingTurnDiffPreloadSessionID = sessionID
+                }
+            } else if isSubagentSession(sessionID)
+                        || KimiSubagentKey.parse(sessionID) != nil {
                 if subagentTranscripts[sessionID] != nil {
                     Task { [weak self] in
                         await self?.reloadSubagentTranscript(sessionID)
@@ -3057,6 +3643,10 @@ final class RemoteMonitorStore {
             if !hasMore {
                 earlierMessagesCursor = nil
                 historyExhausted = true
+            }
+            if pendingTurnDiffPreloadSessionID == sessionID {
+                pendingTurnDiffPreloadSessionID = nil
+                preloadRecentTurnDiffs(sessionID: sessionID)
             }
             cache.saveMessages(messages, sessionID: sessionID)
         case let .contextUsage(usage):
@@ -3237,6 +3827,16 @@ final class RemoteMonitorStore {
                 child.activity = "ended"
                 subagentSessions[scopeKey] = child
             }
+            // 未打开浮层的 btw 已结束：清理本地持久化记录；正在查看的浮层保留到用户点完成关闭。
+            if server.provider == .kimiCode,
+               let parsed = KimiSubagentKey.parse(scopeKey) {
+                let matchesBtw = btwStore.all(
+                    serverID: server.id, sessionID: parsed.sessionID
+                ).contains { $0.agentID == parsed.agentID }
+                if matchesBtw, presentedBtwAgentID != parsed.agentID {
+                    removeBtwHandle(rootID: parsed.sessionID, agentID: parsed.agentID)
+                }
+            }
         case let .sessionUpserted(session):
             if session.parentID != nil {
                 let merged = subagentSessions[session.id].map {
@@ -3394,6 +3994,10 @@ final class RemoteMonitorStore {
         await refreshInbox(sessionID, generation: generation)
         await refreshPending(generation: generation)
         scheduleSubagentFamilyRefresh(for: sessionID)
+        if server.provider == .kimiCode {
+            await restoreBtwSessions(for: sessionID)
+            preloadRecentTurnDiffs(sessionID: sessionID)
+        }
     }
 
     /// 切换会话只清当前会话的临时横幅，按 session 存的状态字典保留（切回来还在）。
@@ -3425,6 +4029,16 @@ final class RemoteMonitorStore {
         queueMoveChain = nil
         confirmedInbox = []
         pendingBtwInitialText = nil
+        btwHandlesBySession = [:]
+        presentedBtwAgentID = nil
+        turnDiffPreloadTask?.cancel()
+        turnDiffPreloadTask = nil
+        pendingTurnDiffPreloadSessionID = nil
+        turnDiffSummaries = [:]
+        turnDiffLoadingKeys = []
+        turnDiffLoadedKeys = []
+        turnDiffErrors = [:]
+        turnDiffStore.clear()
         pendingDraftText = nil
         shareMarkdownPayload = nil
         requestsModelPicker = false
@@ -3455,6 +4069,12 @@ final class RemoteMonitorStore {
         profileRevisionBySession.removeValue(forKey: id)
         skillsBySession.removeValue(forKey: id)
         endedAgentIDs.remove(id)
+        btwHandlesBySession.removeValue(forKey: id)
+        btwStore.clear(serverID: server.id, sessionID: id)
+        turnDiffStore.removeSession(id)
+        turnDiffSummaries = turnDiffSummaries.filter { !$0.key.hasPrefix("\(id)|") }
+        turnDiffLoadedKeys = turnDiffLoadedKeys.filter { !$0.hasPrefix("\(id)|") }
+        turnDiffErrors = turnDiffErrors.filter { !$0.key.hasPrefix("\(id)|") }
     }
 
     private func invalidatePendingRefreshState() {

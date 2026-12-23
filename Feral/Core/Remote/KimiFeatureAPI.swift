@@ -4,6 +4,55 @@ import KimiKit
 /// `KimiFeatureAPI.updateProfile` 返回类型（K4 包内 `KimiProfileResult`：`session`/`agent` 均可选）。
 typealias KimiProfileUpdateResult = KimiKit.KimiProfileResult
 
+/// 一轮中单个文件的改动汇总（来自 file-history，或工具记录兜底）。
+nonisolated struct KimiTurnFileChange: Equatable, Identifiable, Sendable {
+    var path: String
+    var status: String
+    var additions: Int
+    var deletions: Int
+    var isBinary: Bool
+    var isOversize: Bool
+
+    var id: String { path }
+
+    init(
+        path: String,
+        status: String = "modified",
+        additions: Int = 0,
+        deletions: Int = 0,
+        isBinary: Bool = false,
+        isOversize: Bool = false
+    ) {
+        self.path = path
+        self.status = status
+        self.additions = additions
+        self.deletions = deletions
+        self.isBinary = isBinary
+        self.isOversize = isOversize
+    }
+}
+
+/// 一轮文件改动摘要。
+nonisolated struct KimiTurnDiffSummary: Equatable, Sendable {
+    var changes: [KimiTurnFileChange]
+    var recorded: Bool
+    var usedToolFallback: Bool
+    var totalAdditions: Int
+    var totalDeletions: Int
+
+    init(
+        changes: [KimiTurnFileChange],
+        recorded: Bool,
+        usedToolFallback: Bool
+    ) {
+        self.changes = changes
+        self.recorded = recorded
+        self.usedToolFallback = usedToolFallback
+        self.totalAdditions = changes.reduce(0) { $0 + $1.additions }
+        self.totalDeletions = changes.reduce(0) { $0 + $1.deletions }
+    }
+}
+
 /// skill 激活结果：`held == true` 表示 worktree 未就绪、服务端暂存等待执行。
 nonisolated struct KimiSkillActivationOutcome: Equatable, Sendable {
     var promptID: String
@@ -125,6 +174,18 @@ protocol KimiFeatureAPI: Sendable {
     func fileHistoryTextContent(
         server: RemoteServer, sessionID: String, turnNumber: Int, path: String, phase: String
     ) async throws -> (text: String?, isBinary: Bool, isUnavailable: Bool, fileExists: Bool)
+    /// 某轮文件改动（`turn_number` query）：changes + 是否有 checkpoint。
+    func turnFileChanges(
+        server: RemoteServer, sessionID: String, turnNumber: Int
+    ) async throws -> (changes: [KimiTurnFileChange], recorded: Bool)
+    /// 用 file-history 的 start/end 内容生成该文件的 unified diff 文本（`KimiDiff.unifiedString`）。
+    func turnFileUnifiedDiff(
+        server: RemoteServer, sessionID: String, turnNumber: Int, change: KimiTurnFileChange
+    ) async throws -> String
+    /// 用 file-history 的 start/end 内容生成红绿 diff 行（`async let` 并发拉两个 phase）。
+    func turnFileDiffLines(
+        server: RemoteServer, sessionID: String, turnNumber: Int, change: KimiTurnFileChange
+    ) async throws -> [KimiDiffLine]
     func contextSummary(
         server: RemoteServer, sessionID: String, agentID: String?
     ) async throws -> KimiContextSummary

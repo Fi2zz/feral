@@ -1,6 +1,13 @@
+import KimiKit
 import MarkdownUI
 import SwiftUI
 import UIKit
+
+private struct PendingTurnFileDiffTarget: Identifiable {
+    let id = UUID()
+    let turn: RemoteTurn
+    let change: KimiTurnFileChange
+}
 
 /// 远程消息流。正文复用现有 Markdown 主题；工具行保持轻量。
 struct RemoteTranscriptView: View {
@@ -38,8 +45,15 @@ struct RemoteTranscriptView: View {
     var onDownloadFile: ((RemoteFileReference) -> Void)? = nil
     /// 工具 media fileID 带鉴权懒加载；默认不加载（显示占位）。
     var loadToolMedia: (RemoteImageRef) async -> Data? = { _ in nil }
+    /// 每轮文件改动状态（Kimi finished 轮）；默认 hidden。
+    var turnFilesState: (RemoteTurn) -> RemoteTurnFilesViewState = { _ in .hidden }
+    var onLoadTurnFiles: (RemoteTurn) -> Void = { _ in }
+    var loadTurnFileDiff: (RemoteTurn, KimiTurnFileChange) async throws -> (lines: [KimiDiffLine], patch: String) = { _, _ in ([], "") }
+    /// 「从此轮分叉」（Kimi，传 turn_number）；nil 时隐藏入口。
+    var onForkTurn: ((Int) -> Void)? = nil
 
     @State private var previewImage: RemoteImage?
+    @State private var pendingTurnFileDiff: PendingTurnFileDiffTarget?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
     @State private var activityTurnID: String?
     /// 从工具调用里点文件：等 sheet 收掉再打开预览，避免两层 sheet 抢展示。
@@ -123,6 +137,11 @@ struct RemoteTranscriptView: View {
                     isLoading: isContinuing,
                     onContinue: onContinue
                 )
+            }
+        }
+        .fullScreenCover(item: $pendingTurnFileDiff) { target in
+            TurnFileDiffSheet(change: target.change) {
+                try await loadTurnFileDiff(target.turn, target.change)
             }
         }
         .sheet(item: $previewImage) { image in
@@ -351,7 +370,14 @@ struct RemoteTranscriptView: View {
                 Label("引用到输入框", systemImage: "quote.opening")
             }
         }
-        // K13：「从此轮分叉」入口留位（message.turnNumber / sourceTurnID 已映射）。
+        if let turnNumber = message.turnNumber, let onForkTurn {
+            Button {
+                onForkTurn(turnNumber)
+            } label: {
+                Label("从此轮分叉", systemImage: "arrow.triangle.branch")
+            }
+            .accessibilityIdentifier("remote.user.forkTurn")
+        }
         if message.canUndo,
            message.sourceTurnID != nil,
            let onUndoMessage {
@@ -409,24 +435,61 @@ struct RemoteTranscriptView: View {
                 )
             }
 
+            if turn.isFinished {
+                let filesState = turnFilesState(turn)
+                if filesState != .hidden, filesState != .empty {
+                    RemoteTurnFilesSummaryView(
+                        state: filesState,
+                        onLoad: { onLoadTurnFiles(turn) },
+                        onSelect: { change in
+                            pendingTurnFileDiff = PendingTurnFileDiffTarget(
+                                turn: turn, change: change
+                            )
+                        }
+                    )
+                    .contextMenu {
+                        turnForkMenu(turn)
+                    }
+                }
+            }
+
             // 一轮结束后才显示这一行模型信息；token 用量小字在下方。
             if turn.isFinished || turn.tokenUsageText != nil {
-                VStack(alignment: .leading, spacing: 2) {
-                    if turn.isFinished, let label = turnLabel(turn) {
-                        Text(label)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .accessibilityLabel("这一轮由 \(label) 完成")
+                HStack(alignment: .bottom, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if turn.isFinished, let label = turnLabel(turn) {
+                            Text(label)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityLabel("这一轮由 \(label) 完成")
+                        }
+                        if let usage = turn.tokenUsageText {
+                            Text(usage)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .textSelection(.enabled)
+                                .accessibilityLabel("本轮 token 用量 \(usage)")
+                                .accessibilityIdentifier("remote.turnUsage.\(turn.id)")
+                        }
                     }
-                    if let usage = turn.tokenUsageText {
-                        Text(usage)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .textSelection(.enabled)
-                            .accessibilityLabel("本轮 token 用量 \(usage)")
-                            .accessibilityIdentifier("remote.turnUsage.\(turn.id)")
+                    Spacer(minLength: 0)
+                    if turn.isFinished, turn.turnNumber != nil, onForkTurn != nil {
+                        Menu {
+                            turnForkMenu(turn)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("本轮操作")
+                        .accessibilityIdentifier("remote.turnMenu.\(turn.id)")
                     }
+                }
+                .contextMenu {
+                    turnForkMenu(turn)
                 }
             }
         }
@@ -435,6 +498,18 @@ struct RemoteTranscriptView: View {
             if isLatestTurn, turn.isFinished {
                 onLoadTurnDocuments(turn)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func turnForkMenu(_ turn: RemoteTurn) -> some View {
+        if let turnNumber = turn.turnNumber, let onForkTurn {
+            Button {
+                onForkTurn(turnNumber)
+            } label: {
+                Label("从此轮分叉", systemImage: "arrow.triangle.branch")
+            }
+            .accessibilityIdentifier("remote.turn.fork.\(turn.id)")
         }
     }
 

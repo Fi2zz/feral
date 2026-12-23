@@ -591,6 +591,9 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     var fieldsJSON: String? = nil
     /// `status == "interrupted"` 映射而来：UI 显示「已中断」而不是普通红错/绿勾。
     var isInterrupted: Bool = false
+    /// Edit/Write 工具的前后文本（用于工具记录兜底 Turn Diff）。
+    var beforeText: String? = nil
+    var afterText: String? = nil
 
     var isSubagentCall: Bool {
         let name = name.lowercased()
@@ -788,6 +791,16 @@ nonisolated struct RemoteTurn: Identifiable, Equatable, Sendable {
     /// 这一轮最后一步的非空 reasoning 耗时。
     var reasoningDurationMilliseconds: Int64? {
         assistants.last { $0.reasoningDurationMilliseconds != nil }?.reasoningDurationMilliseconds
+    }
+
+    /// 这一轮的引擎数字轮号（file-history / fork turn_index 用）。
+    var turnNumber: Int? {
+        assistants.last { $0.turnNumber != nil }?.turnNumber
+    }
+
+    /// 这一轮任一消息的 sourceTurnID。
+    var sourceTurnID: String? {
+        assistants.last { $0.sourceTurnID != nil }?.sourceTurnID
     }
 
     /// 从第一步开始到最后一步结束的总耗时。
