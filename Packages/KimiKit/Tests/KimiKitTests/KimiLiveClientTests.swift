@@ -819,7 +819,7 @@ struct KimiLiveClientTests {
             transport: transport,
             tokenProvider: k5TokenProvider(),
             clientID: "c",
-            configuration: k5Config()
+            configuration: k5Config(subscribeRetryBaseDelay: 0.4)
         )
         let recorder = K5LiveEventRecorder()
         let consumer = k5Collect(client.events(), into: recorder)
@@ -829,10 +829,14 @@ struct KimiLiveClientTests {
         _ = k5AckLastSubscribe(transport)
         _ = await eventually(timeout: 1) { await client.statusSnapshot().subscriptionAcknowledged }
 
+        // 上行经串行队列发送：send 抛错被异步结算后 batch 立即移除，在退避窗口内 subscriptionPending 为 false 且尚未重发
         transport.sendError = KimiWSError.notOpen
         await client.addAgents(["will-fail-send"])
-        #expect(await !client.statusSnapshot().subscriptionPending)
+        #expect(await eventually(timeout: 1) { await !client.statusSnapshot().subscriptionPending })
+        #expect(k5Sent(transport, type: "subscribe").count == 1)
 
+        // 清掉本次失败 desired（避免其退避重试混入下一步断言），恢复正常后后续增量正常订阅
+        await client.removeAgents(["will-fail-send"])
         transport.sendError = nil
         await client.addAgents(["after-recovery"])
         _ = await eventually(timeout: 1) {
@@ -1236,27 +1240,30 @@ struct KimiLiveClientTests {
         }
         #expect(duplicateFrames.isEmpty)
 
-        // 断线重连：main 订阅 ack 后自动对所有活跃 watch 重发 task.watch 并带 since_offset=122
+        // 断线重连：open 成功即自动对所有活跃 watch 重发 task.watch 并带 since_offset=122（不依赖 main ack）
         transport.fail(KimiWSError.receiveFailed("reconnect please"))
-        #expect(await eventually(timeout: 1) { transport.openCount == 2 })
-        #expect(await eventually(timeout: 1) {
-            k5Sent(transport, type: "subscribe").last?["session_id"] as? String == "s1"
-                && k5Sent(transport, type: "subscribe").count >= 2
-        })
-        let beforeWatchCount = k5Sent(transport, type: "task.watch").count
-        _ = k5AckLastSubscribe(transport, code: 0)
-        #expect(await eventually(timeout: 1) { k5Sent(transport, type: "task.watch").count > beforeWatchCount })
+        #expect(await eventually(timeout: 1) { transport.openCount == 2 && k5ConnectedCount(recorder) == 2 })
+        #expect(await eventually(timeout: 1) { k5Sent(transport, type: "task.watch").count >= 2 })
         let rewatch = try #require(k5Sent(transport, type: "task.watch").last)
         #expect(rewatch["session_id"] as? String == "s1")
         #expect(rewatch["agent_id"] as? String == "sub-out")
         #expect(rewatch["task_id"] as? String == "task-o")
         #expect(rewatch["since_offset"] as? Int == 122)
 
+        // 订阅恢复：重连初始 main 订阅 ack 后 subscriptionAcknowledged 恢复 true
+        _ = await eventually(timeout: 1) {
+            k5Sent(transport, type: "subscribe").last?["session_id"] as? String == "s1"
+                && k5Sent(transport, type: "subscribe").count >= 2
+        }
+        _ = k5AckLastSubscribe(transport, code: 0)
+        #expect(await eventually(timeout: 1) { await client.statusSnapshot().subscriptionAcknowledged })
+
         // unwatch 清理偏移记录：重新 watch 不带 since_offset，首块重新作基线
+        let watchCountBeforeReWatch = k5Sent(transport, type: "task.watch").count
         await client.unwatchTask(sessionID: "s1", agentID: "sub-out", taskID: "task-o")
         _ = await eventually(timeout: 1) { k5Sent(transport, type: "task.unwatch").count == 1 }
         await client.watchTask(sessionID: "s1", agentID: "sub-out", taskID: "task-o")
-        _ = await eventually(timeout: 1) { k5Sent(transport, type: "task.watch").count > beforeWatchCount + 1 }
+        _ = await eventually(timeout: 1) { k5Sent(transport, type: "task.watch").count > watchCountBeforeReWatch }
         #expect(k5Sent(transport, type: "task.watch").last?["since_offset"] == nil)
 
         await client.stop()

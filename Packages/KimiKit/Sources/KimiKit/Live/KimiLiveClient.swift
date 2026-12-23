@@ -49,6 +49,16 @@ public enum KimiLiveEvent: Sendable, Equatable {
     case taskOutput(sessionID: String, agentID: String, taskID: String, offset: Int, text: String, contiguous: Bool)
 }
 
+/// Kimi WebSocket 实时客户端（连接监督、看门狗、订阅重试、任务 watch 与上行串行队列）。
+///
+/// 生命周期约定（供 K8 `KimiBridgeLive` 等上层遵循）：
+/// - `events()` 仅注册一个广播消费者流，不隐式启动连接；`start()` 显式启动，`start()` 幂等。
+/// - `stop()` 在首个 `await` 之前同步清理连接状态并 `finish` 当前已注册的所有 `events()` 流，
+///   随后异步关闭底层 transport。因此 `stop()` 之后如需重启，必须**重新调用 `events()` 获取新流**再 `start()`。
+/// - 并发调用 `stop()` 与随后的 `start()` 是安全的：旧 `stop()` 在 `await transport.close()` 返回后不再修改任何状态，
+///   迟到/旧代际的 `close` 也不会关闭新代际已打开的 socket。
+/// - 上层释放或替换 `KimiLiveClient` 实例前**必须先 `await client.stop()`**；
+///   `deinit` 仅作为兜底取消残留 Task 与完成事件流，不替代显式 `stop()` 的确定性语义。
 public actor KimiLiveClient {
     private static let permanentSubscribeCodes: Set<Int> = [40001, 40401, 40930]
 
@@ -79,14 +89,42 @@ public actor KimiLiveClient {
     private var supervisorTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
 
+    // MARK: - 上行串行队列与 transport 生命周期代际
+
+    private enum SendFailureAction {
+        case subscribeBatch(requestID: String)
+        case pendingCommand(requestID: String, box: KimiLivePendingBox)
+        case fireAndForget(requestID: String)
+    }
+
+    private struct SendItem {
+        var text: String
+        var generation: Int
+        var failureAction: SendFailureAction?
+    }
+
+    private var sendQueue: [SendItem] = []
+    private var sendDrainTask: Task<Void, Never>?
+    private var activeSendDrainID: UUID?
+    private var activeTransportGeneration: Int?
+    private var transportOpenTail: Task<Void, Never>?
+
     // MARK: - 订阅状态
 
+    private var focusSequence = 0
     private var desiredAgentIDs: [String: Set<String>] = [:]
     private var subscribedAgentIDs: Set<String> = []
     private var permanentlySkippedAgentIDs: Set<String> = []
     private var subscriptionAcknowledged = false
     private var pendingBatches: [String: SubscribeBatch] = [:]
-    private var subscribeRetryTasks: [String: Task<Void, Never>] = [:]
+
+    private struct SubscribeRetryEntry {
+        var token: UUID
+        var task: Task<Void, Never>
+    }
+
+    private var subscribeRetries: [String: SubscribeRetryEntry] = [:]
+    private var subscribeRetryAttempts: [String: Int] = [:]
 
     // MARK: - 命令 ack / watch 状态
 
@@ -119,7 +157,6 @@ public actor KimiLiveClient {
     private var pendingCommands: [String: PendingCommandEntry] = [:]
     private var fireAndForgetTasks: [String: Task<Void, Never>] = [:]
     private var watches: [String: WatchEntry] = [:]
-    private var watchesResentGeneration = -1
 
     // MARK: - 初始化与事件流
 
@@ -136,6 +173,18 @@ public actor KimiLiveClient {
         self.clientID = clientID
         self.configuration = configuration
         self.eventHub = KimiLiveEventHub()
+    }
+
+    deinit {
+        supervisorTask?.cancel()
+        watchdogTask?.cancel()
+        sendDrainTask?.cancel()
+        transportOpenTail?.cancel()
+        for batch in pendingBatches.values { batch.timeoutTask?.cancel() }
+        for entry in subscribeRetries.values { entry.task.cancel() }
+        for task in fireAndForgetTasks.values { task.cancel() }
+        for entry in pendingCommands.values { entry.box.complete(.failure(CancellationError())) }
+        eventHub.finishAll()
     }
 
     /// 多消费者广播事件流。`events()` 本身只注册消费者，不隐式启动连接；调用方显式调用 `start()`。
@@ -161,8 +210,10 @@ public actor KimiLiveClient {
         lastError = nil
         connectionGeneration &+= 1
 
-        supervisorTask = Task { [weak self] in
-            await self?.runSupervisor()
+        // supervisor 循环只持有 weakBox（内部 weak client），避免长驻循环把 self 强引用钉死导致 deinit 永不触发。
+        let weakBox = KimiLiveWeakBox(self)
+        supervisorTask = Task { [weakBox] in
+            await Self.runSupervisorLoop(weakBox)
         }
         let interval = max(configuration.watchdogInterval, 0.01)
         watchdogTask = Task { [weak self] in
@@ -175,10 +226,14 @@ public actor KimiLiveClient {
     }
 
     public func stop() async {
+        let closingGen = connectionGeneration
+        // 所有状态清理与事件流 finish 必须在第一个 await（transport.close）之前同步完成：
+        // close 期间新调 start() 产生的状态与新注册的 events() 流绝不被旧 stop() 尾段清掉。
         started = false
         openRequested = false
         opened = false
         connectedAt = nil
+        lastFrameAt = nil
         subscriptionAcknowledged = false
         subscribedAgentIDs = []
         permanentlySkippedAgentIDs = []
@@ -192,16 +247,20 @@ public actor KimiLiveClient {
 
         cancelAllSubscriptionWork()
         cancelAllFireAndForgetAcks()
+        resetSendQueue()
         failAllPendingCommands(KimiError(code: nil, message: "Kimi 连接已关闭。"))
-        await transport.close()
         eventHub.finishAll()
+        await closeTransport(closingGeneration: closingGen)
+        // close 返回后不再触碰任何 actor 状态或事件流
     }
 
     private func stopSupervisionAfterTerminalState() async {
+        let closingGen = connectionGeneration
         started = false
         openRequested = false
         opened = false
         connectedAt = nil
+        lastFrameAt = nil
         subscriptionAcknowledged = false
         subscribedAgentIDs = []
         permanentlySkippedAgentIDs = []
@@ -214,132 +273,202 @@ public actor KimiLiveClient {
 
         cancelAllSubscriptionWork()
         cancelAllFireAndForgetAcks()
+        resetSendQueue()
         failAllPendingCommands(KimiError(code: nil, message: "Kimi 连接已停止。"))
-        await transport.close()
+        await closeTransport(closingGeneration: closingGen)
     }
 
-    // MARK: - 监督主循环
+    // MARK: - 监督主循环（static loop + 短步 actor 方法，不跨帧/退避强持有 self）
 
-    private func runSupervisor() async {
+    private enum OpenAttemptDisposition {
+        case proceed
+        case reconnect(delay: TimeInterval)
+        case exit
+    }
+
+    private enum StreamEndDisposition {
+        case reconnect(delay: TimeInterval)
+        case exit
+    }
+
+    private static func runSupervisorLoop(_ box: KimiLiveWeakBox) async {
         var consecutiveFailures = 0
-        while started && !Task.isCancelled {
-            connectionGeneration &+= 1
-            let gen = connectionGeneration
+        while !Task.isCancelled {
+            let gen = await box.client?.beginConnectionAttempt() ?? -1
+            guard gen >= 0, !Task.isCancelled else { return }
 
-            do {
-                try await openOnce(generation: gen)
-            } catch {
-                guard started, !Task.isCancelled, gen == connectionGeneration else {
-                    if !started { await transport.close() }
-                    return
+            let openError: (any Error)? = await { () async -> (any Error)? in
+                guard let client = box.client else { return CancellationError() }
+                do {
+                    try await client.openOnce(generation: gen)
+                    return nil
+                } catch {
+                    return error
                 }
-                if error is CancellationError { return }
+            }()
 
-                let message = error.localizedDescription
-                lastError = message
+            let openDisposition = await box.client?.finishOpenAttempt(
+                generation: gen,
+                error: openError,
+                attemptIndex: consecutiveFailures
+            ) ?? .exit
 
-                if error is LiveClientSetupError {
-                    // 端点本身非法（如非官方 relay / 缺 deviceID）：停止重试，不空转
-                    opened = false
-                    emit(.disconnected(reason: message))
-                    await stopSupervisionAfterTerminalState()
-                    return
-                }
-
-                if Self.isAuthFailure(error) {
-                    emit(.authFailed(message: message))
-                    await stopSupervisionAfterTerminalState()
-                    return
-                }
-
-                await transport.close()
-                guard started, !Task.isCancelled, gen == connectionGeneration else { return }
-                opened = false
-                subscriptionAcknowledged = false
-                emit(.disconnected(reason: message))
-                let delay = Self.reconnectDelay(forAttempt: consecutiveFailures, configuration: configuration)
-                emit(.reconnecting(attempt: consecutiveFailures, delay: delay))
+            switch openDisposition {
+            case let .reconnect(delay):
                 consecutiveFailures += 1
                 await Self.sleepForBackoff(delay)
                 continue
-            }
-
-            guard started, !Task.isCancelled, gen == connectionGeneration else {
-                if !started { await transport.close() }
+            case .exit:
                 return
+            case .proceed:
+                consecutiveFailures = 0
             }
 
-            opened = true
-            connectedAt = Date()
-            subscriptionAcknowledged = false
-            subscribedAgentIDs = []
-            permanentlySkippedAgentIDs = []
-            watchesResentGeneration = -1
-            successfulOpenCount += 1
-            consecutiveFailures = 0
-            disconnectReasonOverride = nil
-            emit(.connected)
-
-            if let focus = focusedSessionID {
-                await sendSubscribe(
-                    sessionID: focus,
-                    agents: orderedDesiredAgents(for: focus),
-                    isMainBatch: true,
-                    attempt: 0
-                )
-            } else {
-                await resendActiveWatches(includeSinceWhenZero: successfulOpenCount > 1)
-            }
-
-            let stream = transport.frames()
-            var streamFailure: (any Error)?
-            do {
-                for try await text in stream {
-                    if Task.isCancelled || !started || gen != connectionGeneration { break }
-                    await handleIncomingText(text, generation: gen)
+            guard let stream = await box.client?.currentFramesStream(), !Task.isCancelled else { return }
+            let streamFailure: (any Error)? = await { () async -> (any Error)? in
+                var failure: (any Error)?
+                do {
+                    for try await text in stream {
+                        if Task.isCancelled { break }
+                        // 每次仅单帧调用期间短暂持有 client，流挂起等待下一帧时不强持有 self。
+                        await box.client?.handleIncomingText(text, generation: gen)
+                    }
+                } catch {
+                    failure = error
                 }
-            } catch {
-                streamFailure = error
-            }
+                return failure
+            }()
 
-            guard started, !Task.isCancelled, gen == connectionGeneration else {
-                if !started { await transport.close() }
+            let endDisposition = await box.client?.handleStreamEnd(
+                generation: gen,
+                streamFailure: streamFailure,
+                attemptIndex: consecutiveFailures
+            ) ?? .exit
+
+            switch endDisposition {
+            case let .reconnect(delay):
+                consecutiveFailures += 1
+                await Self.sleepForBackoff(delay)
+            case .exit:
                 return
             }
+        }
+    }
 
-            let reason: String
-            if let override = disconnectReasonOverride {
-                reason = override
-            } else if let streamFailure {
-                reason = streamFailure.localizedDescription
-            } else {
-                reason = "Kimi 事件流已结束。"
+    private func beginConnectionAttempt() -> Int {
+        guard started else { return -1 }
+        connectionGeneration &+= 1
+        return connectionGeneration
+    }
+
+    private func currentFramesStream() -> AsyncThrowingStream<String, Error>? {
+        guard started, opened else { return nil }
+        return transport.frames()
+    }
+
+    private func finishOpenAttempt(
+        generation: Int,
+        error: (any Error)?,
+        attemptIndex: Int
+    ) async -> OpenAttemptDisposition {
+        guard started, generation == connectionGeneration else {
+            await closeTransport(closingGeneration: generation)
+            return .exit
+        }
+
+        if let error {
+            if error is CancellationError { return .exit }
+            let message = error.localizedDescription
+            lastError = message
+
+            if error is LiveClientSetupError {
+                opened = false
+                emit(.disconnected(reason: message))
+                await stopSupervisionAfterTerminalState()
+                return .exit
             }
-            disconnectReasonOverride = nil
+
+            if Self.isAuthFailure(error) {
+                emit(.authFailed(message: message))
+                await stopSupervisionAfterTerminalState()
+                return .exit
+            }
 
             opened = false
             connectedAt = nil
             subscriptionAcknowledged = false
-            subscribedAgentIDs = []
-            permanentlySkippedAgentIDs = []
-            cancelAllSubscriptionWork()
-            cancelAllFireAndForgetAcks()
-            failAllPendingCommands(KimiError(code: nil, message: "Kimi 连接已断开，请重试。"))
-            await transport.close()
-            guard started, !Task.isCancelled, gen == connectionGeneration else { return }
-            emit(.disconnected(reason: reason))
-
-            if let streamFailure, Self.isAuthCloseFailure(streamFailure) {
-                emit(.authFailed(message: reason))
-                await stopSupervisionAfterTerminalState()
-                return
-            }
-
-            let delay = Self.reconnectDelay(forAttempt: consecutiveFailures, configuration: configuration)
-            emit(.reconnecting(attempt: consecutiveFailures, delay: delay))
-            consecutiveFailures += 1
-            await Self.sleepForBackoff(delay)
+            await closeTransport(closingGeneration: generation)
+            guard started, generation == connectionGeneration else { return .exit }
+            emit(.disconnected(reason: message))
+            let delay = Self.reconnectDelay(forAttempt: attemptIndex, configuration: configuration)
+            emit(.reconnecting(attempt: attemptIndex, delay: delay))
+            return .reconnect(delay: delay)
         }
+
+        opened = true
+        connectedAt = Date()
+        subscriptionAcknowledged = false
+        subscribedAgentIDs = []
+        permanentlySkippedAgentIDs = []
+        successfulOpenCount += 1
+        disconnectReasonOverride = nil
+        emit(.connected)
+
+        if let focus = focusedSessionID {
+            sendSubscribe(
+                sessionID: focus,
+                agents: orderedDesiredAgents(for: focus),
+                isMainBatch: true,
+                attempt: 0
+            )
+        }
+        // open 成功立即恢复活跃 watch（不依赖 main subscribe ack；服务端 task.watch 独立可用）。
+        resendActiveWatches(includeSinceWhenZero: successfulOpenCount > 1)
+        return .proceed
+    }
+
+    private func handleStreamEnd(
+        generation: Int,
+        streamFailure: (any Error)?,
+        attemptIndex: Int
+    ) async -> StreamEndDisposition {
+        guard started, generation == connectionGeneration else {
+            await closeTransport(closingGeneration: generation)
+            return .exit
+        }
+
+        let reason: String
+        if let override = disconnectReasonOverride {
+            reason = override
+        } else if let streamFailure {
+            reason = streamFailure.localizedDescription
+        } else {
+            reason = "Kimi 事件流已结束。"
+        }
+        disconnectReasonOverride = nil
+
+        opened = false
+        connectedAt = nil
+        subscriptionAcknowledged = false
+        subscribedAgentIDs = []
+        permanentlySkippedAgentIDs = []
+        cancelAllSubscriptionWork()
+        cancelAllFireAndForgetAcks()
+        resetSendQueue()
+        failAllPendingCommands(KimiError(code: nil, message: "Kimi 连接已断开，请重试。"))
+        await closeTransport(closingGeneration: generation)
+        guard started, generation == connectionGeneration else { return .exit }
+        emit(.disconnected(reason: reason))
+
+        if let streamFailure, Self.isAuthCloseFailure(streamFailure) {
+            emit(.authFailed(message: reason))
+            await stopSupervisionAfterTerminalState()
+            return .exit
+        }
+
+        let delay = Self.reconnectDelay(forAttempt: attemptIndex, configuration: configuration)
+        emit(.reconnecting(attempt: attemptIndex, delay: delay))
+        return .reconnect(delay: delay)
     }
 
     private func openOnce(generation: Int) async throws {
@@ -353,7 +482,11 @@ public actor KimiLiveClient {
         do {
             let token = try await resolveToken(forceRefresh: false)
             guard started, !Task.isCancelled, generation == connectionGeneration else { throw CancellationError() }
-            try await transport.open(url: url, headers: Self.headers(forToken: token))
+            try await performSerializedTransportOpen(
+                url: url,
+                headers: Self.headers(forToken: token),
+                generation: generation
+            )
         } catch {
             guard started, !Task.isCancelled, generation == connectionGeneration else { throw CancellationError() }
             if error is CancellationError { throw error }
@@ -374,8 +507,56 @@ public actor KimiLiveClient {
 
             let refreshedToken = try await resolveToken(forceRefresh: true)
             guard started, !Task.isCancelled, generation == connectionGeneration else { throw CancellationError() }
-            try await transport.open(url: url, headers: Self.headers(forToken: refreshedToken))
+            try await performSerializedTransportOpen(
+                url: url,
+                headers: Self.headers(forToken: refreshedToken),
+                generation: generation
+            )
         }
+    }
+
+    /// `transport.open` 串行链：多次 open 不会并发重入底层 socket，但新 open 只等待前一个 open 完成，
+    /// 绝不排在一个尚未返回的 `close` 后面（避免慢 close 阻塞快速 start）。调用方取消会透传取消内部 open Task。
+    private func performSerializedTransportOpen(
+        url: URL,
+        headers: [String: String],
+        generation: Int
+    ) async throws {
+        let previous = transportOpenTail
+        let transport = self.transport
+        let openTask = Task { [weak self] () -> Result<Void, any Error> in
+            await previous?.value
+            guard !Task.isCancelled else { return .failure(CancellationError()) }
+            guard let client = self else { return .failure(CancellationError()) }
+            let claimed = await client.claimTransportOpen(generation: generation)
+            guard claimed, !Task.isCancelled else { return .failure(CancellationError()) }
+            do {
+                try await transport.open(url: url, headers: headers)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        transportOpenTail = Task { _ = await openTask.value }
+        try await withTaskCancellationHandler {
+            try await openTask.value.get()
+        } onCancel: {
+            openTask.cancel()
+        }
+    }
+
+    private func claimTransportOpen(generation: Int) -> Bool {
+        guard started, generation == connectionGeneration else { return false }
+        activeTransportGeneration = generation
+        return true
+    }
+
+    /// 代际保护的 close：只有目标代际仍拥有当前底层 socket 时才真正调用 `transport.close()`，
+    /// 防止旧连接/旧 supervisor 迟到的 close 关掉刚 open 的新 socket。置 nil 与判断在同一 actor 同步段内原子完成。
+    private func closeTransport(closingGeneration: Int) async {
+        guard activeTransportGeneration == closingGeneration else { return }
+        activeTransportGeneration = nil
+        await transport.close()
     }
 
     private func resolveToken(forceRefresh: Bool) async throws -> String? {
@@ -449,6 +630,9 @@ public actor KimiLiveClient {
     }
 
     private func applySetFocus(_ sessionID: String?) async {
+        focusSequence &+= 1
+        let seq = focusSequence
+
         var targetSession: String?
         var extraScopedAgent: String?
         if let sessionID {
@@ -479,22 +663,29 @@ public actor KimiLiveClient {
 
         guard opened, started else { return }
 
+        // enqueueSend 为 actor 内同步非 async 操作：退订与订阅之间不存在 await 交错窗口，
+        // 且进入串行上行队列严格按 actor 状态变更顺序落到 socket。
         if let previous, !previous.isEmpty {
-            await sendFireAndForgetCommand([
+            sendFireAndForgetCommand([
                 "type": "unsubscribe",
                 "request_id": UUID().uuidString,
                 "session_id": previous,
             ])
         }
 
-        if let targetSession {
-            await sendSubscribe(
-                sessionID: targetSession,
-                agents: orderedDesiredAgents(for: targetSession),
-                isMainBatch: true,
-                attempt: 0
-            )
-        }
+        guard let targetSession,
+              targetSession == focusedSessionID,
+              seq == focusSequence,
+              started,
+              opened
+        else { return }
+
+        sendSubscribe(
+            sessionID: targetSession,
+            agents: orderedDesiredAgents(for: targetSession),
+            isMainBatch: true,
+            attempt: 0
+        )
     }
 
     public func addAgents(_ agentIDs: [String], sessionID: String? = nil) async {
@@ -535,7 +726,7 @@ public actor KimiLiveClient {
             .sorted()
         guard !incremental.isEmpty else { return }
 
-        await sendSubscribe(
+        sendSubscribe(
             sessionID: targetSession,
             agents: incremental,
             isMainBatch: false,
@@ -567,7 +758,7 @@ public actor KimiLiveClient {
         }
 
         guard opened, started, targetSession == focusedSessionID else { return }
-        await sendFireAndForgetCommand([
+        sendFireAndForgetCommand([
             "type": "unsubscribe",
             "request_id": UUID().uuidString,
             "session_id": targetSession,
@@ -603,7 +794,7 @@ public actor KimiLiveClient {
         agents: [String],
         isMainBatch: Bool,
         attempt: Int
-    ) async {
+    ) {
         guard opened, started else { return }
         let ordered = Self.orderMainFirst(Set(agents.filter { !$0.isEmpty }))
         guard !ordered.isEmpty else { return }
@@ -618,7 +809,6 @@ public actor KimiLiveClient {
             generation: gen,
             timeoutTask: nil
         )
-        pendingBatches[requestID] = batch
 
         let timeoutInterval = max(configuration.responseTimeout, 0.01)
         let timeoutTask = Task { [weak self] in
@@ -629,20 +819,16 @@ public actor KimiLiveClient {
         batch.timeoutTask = timeoutTask
         pendingBatches[requestID] = batch
 
-        do {
-            try await sendJSONObject([
+        enqueueJSONObject(
+            [
                 "type": "subscribe",
                 "request_id": requestID,
                 "session_id": sessionID,
                 "agent_ids": ordered,
-            ])
-        } catch {
-            // send 抛错立即移除刚插入的 batch 并取消超时 task，绝不残留 subscriptionPending
-            if let removed = pendingBatches.removeValue(forKey: requestID) {
-                removed.timeoutTask?.cancel()
-            }
-            lastError = error.localizedDescription
-        }
+            ],
+            generation: gen,
+            failureAction: .subscribeBatch(requestID: requestID)
+        )
     }
 
     private func handleSubscribeBatchTimeout(requestID: String) {
@@ -651,43 +837,39 @@ public actor KimiLiveClient {
         guard started, opened, batch.generation == connectionGeneration else { return }
         guard batch.sessionID == focusedSessionID else { return }
 
-        scheduleSubscribeRetry(
-            sessionID: batch.sessionID,
-            delayIndex: batch.attempt,
-            nextAttempt: batch.attempt + 1,
-            isMainBatch: batch.isMainBatch,
-            generation: connectionGeneration
-        )
+        scheduleSubscribeRetry(sessionID: batch.sessionID, generation: batch.generation)
     }
 
-    private func scheduleSubscribeRetry(
-        sessionID: String,
-        delayIndex: Int,
-        nextAttempt: Int,
-        isMainBatch: Bool,
-        generation: Int
-    ) {
-        subscribeRetryTasks[sessionID]?.cancel()
-        let delay = Self.subscribeRetryDelay(attempt: delayIndex, configuration: configuration)
-        subscribeRetryTasks[sessionID] = Task { [weak self] in
+    /// session 级单 timer + 单调退避计数：已有未触发 timer 时直接复用，不取消重排、不被增量失败拉回 base。
+    private func scheduleSubscribeRetry(sessionID: String, generation: Int) {
+        guard started, opened, generation == connectionGeneration else { return }
+        guard subscribeRetries[sessionID] == nil else { return }
+
+        let attempts = (subscribeRetryAttempts[sessionID] ?? 0) + 1
+        subscribeRetryAttempts[sessionID] = attempts
+        let delay = Self.subscribeRetryDelay(attempt: max(attempts - 1, 0), configuration: configuration)
+        let token = UUID()
+        let task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(delay, 0.005)))
-            if Task.isCancelled { return }
+            guard !Task.isCancelled else { return }
             await self?.fireSubscribeRetry(
                 sessionID: sessionID,
-                nextAttempt: nextAttempt,
-                isMainBatch: isMainBatch,
+                token: token,
                 generation: generation
             )
         }
+        subscribeRetries[sessionID] = SubscribeRetryEntry(token: token, task: task)
     }
 
     private func fireSubscribeRetry(
         sessionID: String,
-        nextAttempt: Int,
-        isMainBatch: Bool,
+        token: UUID,
         generation: Int
-    ) async {
-        subscribeRetryTasks.removeValue(forKey: sessionID)
+    ) {
+        guard !Task.isCancelled else { return }
+        // token 匹配才移除自己，绝不误删后来重排的 timer。
+        guard subscribeRetries[sessionID]?.token == token else { return }
+        subscribeRetries.removeValue(forKey: sessionID)
         guard started, opened, generation == connectionGeneration else { return }
         guard focusedSessionID == sessionID else { return }
 
@@ -695,13 +877,17 @@ public actor KimiLiveClient {
         let remaining = orderedDesiredAgents(for: sessionID).filter {
             !subscribedAgentIDs.contains($0) && !permanentlySkippedAgentIDs.contains($0)
         }
-        guard !remaining.isEmpty else { return }
+        guard !remaining.isEmpty else {
+            subscribeRetryAttempts[sessionID] = nil
+            return
+        }
 
-        await sendSubscribe(
+        let attemptIndex = max((subscribeRetryAttempts[sessionID] ?? 1) - 1, 0)
+        sendSubscribe(
             sessionID: sessionID,
             agents: remaining,
-            isMainBatch: isMainBatch,
-            attempt: nextAttempt
+            isMainBatch: remaining.contains("main"),
+            attempt: attemptIndex
         )
     }
 
@@ -710,37 +896,37 @@ public actor KimiLiveClient {
             batch.timeoutTask?.cancel()
         }
         pendingBatches.removeAll()
-        for task in subscribeRetryTasks.values {
-            task.cancel()
+        for entry in subscribeRetries.values {
+            entry.task.cancel()
         }
-        subscribeRetryTasks.removeAll()
+        subscribeRetries.removeAll()
+        subscribeRetryAttempts.removeAll()
     }
 
     private func cancelAllSubscriptionWork() {
         cancelSubscribeBatchesAndRetries()
     }
 
-    private func handleSubscribeResponse(batch: SubscribeBatch, code: Int, msg: String?) async {
+    private func handleSubscribeResponse(batch: SubscribeBatch, code: Int, msg: String?) {
         guard started, opened, batch.generation == connectionGeneration else { return }
         guard batch.sessionID == focusedSessionID else { return }
 
         if code == 0 {
             let desired = desiredSet(for: batch.sessionID)
             subscribedAgentIDs.formUnion(batch.addedAgents.intersection(desired))
-            if batch.isMainBatch {
+            let containsMain = batch.addedAgents.contains("main")
+            if containsMain {
                 subscriptionAcknowledged = true
             }
             let remaining = desired.subtracting(subscribedAgentIDs)
             if remaining.isEmpty || remaining.isSubset(of: permanentlySkippedAgentIDs) {
-                subscribeRetryTasks[batch.sessionID]?.cancel()
-                subscribeRetryTasks.removeValue(forKey: batch.sessionID)
+                subscribeRetries[batch.sessionID]?.task.cancel()
+                subscribeRetries.removeValue(forKey: batch.sessionID)
+                subscribeRetryAttempts[batch.sessionID] = nil
             }
 
-            emit(.subscriptionAcknowledged(sessionID: batch.sessionID))
-
-            if batch.isMainBatch, watchesResentGeneration != connectionGeneration {
-                watchesResentGeneration = connectionGeneration
-                await resendActiveWatches(includeSinceWhenZero: successfulOpenCount > 1)
+            if containsMain {
+                emit(.subscriptionAcknowledged(sessionID: batch.sessionID))
             }
             return
         }
@@ -753,14 +939,8 @@ public actor KimiLiveClient {
             permanentlySkippedAgentIDs.formUnion(batch.addedAgents)
             emit(.subscriptionRejected(sessionID: batch.sessionID, code: code, message: msg ?? ""))
         } else {
-            // 临时失败：不永久拉黑 agent，按退避重发未订阅缺口，不 finish 事件流。
-            scheduleSubscribeRetry(
-                sessionID: batch.sessionID,
-                delayIndex: batch.attempt,
-                nextAttempt: batch.attempt + 1,
-                isMainBatch: batch.isMainBatch,
-                generation: connectionGeneration
-            )
+            // 临时失败：不永久拉黑 agent，按 session 单调退避重发未订阅缺口，不 finish 事件流。
+            scheduleSubscribeRetry(sessionID: batch.sessionID, generation: connectionGeneration)
         }
     }
 
@@ -778,17 +958,20 @@ public actor KimiLiveClient {
         let clampedTail = min(max(tailBytes, 1024), 1_048_576)
         let key = Self.watchKey(sessionID: rootSession, agentID: resolvedAgent, taskID: taskID)
 
+        // 同一活跃 watch key 重复显式 watch 幂等返回（内部重连恢复走 resendActiveWatches 独立路径照常发）。
+        guard watches[key] == nil else { return }
+
         let entry = WatchEntry(
             sessionID: rootSession,
             agentID: resolvedAgent,
             taskID: taskID,
             tailBytes: clampedTail,
-            expectedOffset: watches[key]?.expectedOffset
+            expectedOffset: nil
         )
         watches[key] = entry
 
         guard opened, started else { return }
-        await sendWatch(entry, includeSinceWhenZero: false)
+        sendWatch(entry, includeSinceWhenZero: false)
     }
 
     public func unwatchTask(sessionID: String, agentID: String, taskID: String) async {
@@ -799,7 +982,7 @@ public actor KimiLiveClient {
         watches.removeValue(forKey: key)
 
         guard opened, started else { return }
-        await sendFireAndForgetCommand([
+        sendFireAndForgetCommand([
             "type": "task.unwatch",
             "request_id": UUID().uuidString,
             "session_id": rootSession,
@@ -856,13 +1039,12 @@ public actor KimiLiveClient {
         }
         box.setTimeoutTask(timeoutTask)
 
-        do {
-            try await sendJSONObject(message)
-        } catch {
-            pendingCommands.removeValue(forKey: requestID)
-            box.complete(.failure(error))
-            throw error
-        }
+        // 进入串行上行队列；send 抛错由 drain 通过 per-item 回调精确 complete 该 box，绝不吞错导致悬挂。
+        enqueueJSONObject(
+            message,
+            generation: connectionGeneration,
+            failureAction: .pendingCommand(requestID: requestID, box: box)
+        )
 
         let ack = try await withTaskCancellationHandler {
             try await box.wait()
@@ -905,7 +1087,7 @@ public actor KimiLiveClient {
         "\(sessionID)|\(agentID)|\(taskID)"
     }
 
-    private func resendActiveWatches(includeSinceWhenZero: Bool) async {
+    private func resendActiveWatches(includeSinceWhenZero: Bool) {
         guard opened, started else { return }
         let entries = watches.values.sorted {
             Self.watchKey(sessionID: $0.sessionID, agentID: $0.agentID, taskID: $0.taskID)
@@ -913,11 +1095,11 @@ public actor KimiLiveClient {
         }
         for entry in entries {
             guard opened, started else { return }
-            await sendWatch(entry, includeSinceWhenZero: includeSinceWhenZero)
+            sendWatch(entry, includeSinceWhenZero: includeSinceWhenZero)
         }
     }
 
-    private func sendWatch(_ entry: WatchEntry, includeSinceWhenZero: Bool) async {
+    private func sendWatch(_ entry: WatchEntry, includeSinceWhenZero: Bool) {
         var object: [String: Any] = [
             "type": "task.watch",
             "request_id": UUID().uuidString,
@@ -931,12 +1113,12 @@ public actor KimiLiveClient {
         } else if includeSinceWhenZero {
             object["since_offset"] = 0
         }
-        await sendFireAndForgetCommand(object)
+        sendFireAndForgetCommand(object)
     }
 
-    /// 非阻塞等待 ack 的上行（subscribe 增量之外的 unsubscribe/task.watch/task.unwatch）：
+    /// 非阻塞等待 ack 的上行（unsubscribe/task.watch/task.unwatch）：
     /// 用可超时清理的 task 记录 request_id，收到 response 或超时或 send 抛错时移除，永不泄漏。
-    private func sendFireAndForgetCommand(_ object: [String: Any]) async {
+    private func sendFireAndForgetCommand(_ object: [String: Any]) {
         guard let requestID = object["request_id"] as? String, !requestID.isEmpty else { return }
         let timeoutInterval = max(configuration.responseTimeout, 0.01)
         let timeoutTask = Task { [weak self] in
@@ -946,12 +1128,11 @@ public actor KimiLiveClient {
         }
         fireAndForgetTasks[requestID] = timeoutTask
 
-        do {
-            try await sendJSONObject(object)
-        } catch {
-            fireAndForgetTasks.removeValue(forKey: requestID)?.cancel()
-            lastError = error.localizedDescription
-        }
+        enqueueJSONObject(
+            object,
+            generation: connectionGeneration,
+            failureAction: .fireAndForget(requestID: requestID)
+        )
     }
 
     private func expireFireAndForget(requestID: String) {
@@ -976,19 +1157,22 @@ public actor KimiLiveClient {
     public func checkWatchdog(now: Date = Date()) async {
         guard started, opened else { return }
         guard disconnectReasonOverride == nil else { return }
-        guard let reference = lastFrameAt ?? connectedAt else { return }
+        // 以「当前连接内最近一次活跃时刻」为基准：max(最近帧时刻, 本连接 open 时刻)。
+        // 旧连接遗留的 lastFrameAt 绝不会把刚 open 的新连接误判为假死（避免永久重连 livelock）。
+        let reference = max(lastFrameAt ?? .distantPast, connectedAt ?? .distantPast)
+        guard reference != .distantPast else { return }
         guard now.timeIntervalSince(reference) > configuration.staleThreshold else { return }
 
         let reason = "WebSocket 超过 \(Int(configuration.staleThreshold)) 秒无帧，主动断开重连。"
         lastError = reason
         disconnectReasonOverride = reason
         // close 会 finish frames() 流（含正常 EOF），监督循环退出流迭代后走统一断线退避重连。
-        await transport.close()
+        await closeTransport(closingGeneration: connectionGeneration)
     }
 
     // MARK: - 入站帧与响应消化
 
-    private func handleIncomingText(_ text: String, generation: Int) async {
+    private func handleIncomingText(_ text: String, generation: Int) {
         // 每次收到任意帧（含 ping/pong/response）都刷新 lastFrameAt
         lastFrameAt = Date()
         guard started, opened, generation == connectionGeneration else { return }
@@ -1002,24 +1186,24 @@ public actor KimiLiveClient {
                let nonce = object["nonce"] {
                 pong["nonce"] = nonce
             }
-            try? await sendJSONObject(pong)
+            enqueueJSONObject(pong, generation: generation, failureAction: nil)
 
         case .pong:
             break
 
         case let .response(requestID, code, msg, _):
-            await handleResponse(requestID: requestID, code: code, msg: msg)
+            handleResponse(requestID: requestID, code: code, msg: msg)
 
         case let .taskOutput(sessionID, agentID, taskID, offset, text):
             let key = Self.watchKey(sessionID: sessionID, agentID: agentID, taskID: taskID)
+            // unwatch 之后迟到的 task.output 直接忽略，不再广播给已关闭 sheet。
+            guard var entry = watches[key] else { return }
             var contiguous = true
-            if var entry = watches[key] {
-                if let expected = entry.expectedOffset {
-                    contiguous = (offset == expected)
-                }
-                entry.expectedOffset = offset + text.utf8.count
-                watches[key] = entry
+            if let expected = entry.expectedOffset {
+                contiguous = (offset == expected)
             }
+            entry.expectedOffset = offset + text.utf8.count
+            watches[key] = entry
             emit(.taskOutput(
                 sessionID: sessionID,
                 agentID: agentID,
@@ -1034,10 +1218,10 @@ public actor KimiLiveClient {
         }
     }
 
-    private func handleResponse(requestID: String, code: Int, msg: String?) async {
+    private func handleResponse(requestID: String, code: Int, msg: String?) {
         if let batch = pendingBatches.removeValue(forKey: requestID) {
             batch.timeoutTask?.cancel()
-            await handleSubscribeResponse(batch: batch, code: code, msg: msg)
+            handleSubscribeResponse(batch: batch, code: code, msg: msg)
             return
         }
         if let entry = pendingCommands.removeValue(forKey: requestID) {
@@ -1054,12 +1238,113 @@ public actor KimiLiveClient {
         // 未匹配的迟到/其它响应静默消化，不污染 pending 也不广播噪音。
     }
 
-    // MARK: - 上行编码发送
+    // MARK: - 上行编码与串行发送队列
 
-    private func sendJSONObject(_ object: [String: Any]) async throws {
-        let data = try JSONSerialization.data(withJSONObject: object)
-        guard let text = String(data: data, encoding: .utf8) else { return }
-        try await transport.send(text)
+    private func enqueueJSONObject(
+        _ object: [String: Any],
+        generation: Int,
+        failureAction: SendFailureAction?
+    ) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8) else {
+            if let failureAction {
+                handleSendFailure(
+                    failureAction,
+                    error: KimiError(code: nil, message: "上行消息编码失败。"),
+                    isCancellation: true
+                )
+            }
+            return
+        }
+        enqueueSend(text, generation: generation, failureAction: failureAction)
+    }
+
+    /// 同步非 async 入队：严格保持 actor 内调用顺序，并由单一 drain Task 串行 `transport.send`，
+    /// 上一帧 send 返回后才发下一帧；绝不出现并发 send 乱序或后发先至。
+    private func enqueueSend(_ text: String, generation: Int, failureAction: SendFailureAction?) {
+        sendQueue.append(SendItem(text: text, generation: generation, failureAction: failureAction))
+        guard activeSendDrainID == nil else { return }
+        let drainID = UUID()
+        activeSendDrainID = drainID
+        sendDrainTask = Task { [weak self, drainID] in
+            await self?.runSendDrain(id: drainID)
+        }
+    }
+
+    private func runSendDrain(id: UUID) async {
+        while !Task.isCancelled {
+            guard activeSendDrainID == id else { return }
+            guard !sendQueue.isEmpty else {
+                activeSendDrainID = nil
+                sendDrainTask = nil
+                return
+            }
+            let item = sendQueue.removeFirst()
+            guard item.generation == connectionGeneration, started, opened else {
+                handleSendFailure(
+                    item.failureAction,
+                    error: CancellationError(),
+                    isCancellation: true
+                )
+                continue
+            }
+            do {
+                try await transport.send(item.text)
+            } catch {
+                handleSendFailure(item.failureAction, error: error, isCancellation: false)
+            }
+        }
+        if activeSendDrainID == id {
+            activeSendDrainID = nil
+            sendDrainTask = nil
+        }
+    }
+
+    private func resetSendQueue() {
+        let dropped = sendQueue
+        sendQueue.removeAll()
+        sendDrainTask?.cancel()
+        sendDrainTask = nil
+        activeSendDrainID = nil
+        for item in dropped {
+            handleSendFailure(item.failureAction, error: CancellationError(), isCancellation: true)
+        }
+    }
+
+    private func handleSendFailure(
+        _ action: SendFailureAction?,
+        error: any Error,
+        isCancellation: Bool
+    ) {
+        guard let action else { return }
+        switch action {
+        case let .subscribeBatch(requestID):
+            guard let batch = pendingBatches.removeValue(forKey: requestID) else { return }
+            batch.timeoutTask?.cancel()
+            if !isCancellation {
+                lastError = error.localizedDescription
+            }
+            // send 抛错不能静默漏订：清掉 pending batch（subscriptionPending 立即回落）后按 session 退避重发缺口。
+            if !isCancellation,
+               started,
+               opened,
+               batch.generation == connectionGeneration,
+               batch.sessionID == focusedSessionID {
+                scheduleSubscribeRetry(sessionID: batch.sessionID, generation: batch.generation)
+            }
+
+        case let .pendingCommand(requestID, box):
+            pendingCommands.removeValue(forKey: requestID)
+            box.complete(.failure(error))
+
+        case let .fireAndForget(requestID):
+            if let task = fireAndForgetTasks.removeValue(forKey: requestID) {
+                task.cancel()
+                if !isCancellation {
+                    lastError = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: - 错误判定与内部类型
@@ -1096,8 +1381,30 @@ public actor KimiLiveClient {
 
     private static func isAuthCloseFailure(_ error: any Error) -> Bool {
         if let kimiError = error as? KimiError, kimiError.code == 1008 { return true }
-        let text = error.localizedDescription
-        return text.contains("1008")
+        // 精确匹配 close code 1008 表达（如 "WebSocket closed（code 1008）" / "code 1008"），
+        // 绝不用宽泛 contains("1008") 误判 "端口 11008" / "code 11008" 等网络错误。
+        let candidateText: String?
+        if let wsError = error as? KimiWSError, case let .receiveFailed(message) = wsError {
+            candidateText = message
+        } else if let kimiError = error as? KimiError {
+            candidateText = kimiError.message
+        } else {
+            candidateText = nil
+        }
+        guard let text = candidateText,
+              let regex = try? NSRegularExpression(pattern: #"code\s+1008\b"#, options: [.caseInsensitive])
+        else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, options: [], range: range) != nil
+    }
+}
+
+/// 仅供 supervisor 长驻 static 循环持有的弱引用盒（本身被 Task 强持有，但不强持有 client）。
+private final class KimiLiveWeakBox: @unchecked Sendable {
+    weak var client: KimiLiveClient?
+
+    init(_ client: KimiLiveClient) {
+        self.client = client
     }
 }
 

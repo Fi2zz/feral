@@ -20,6 +20,8 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     private var openErrorStorage: (any Error)?
     private var sendErrorStorage: (any Error)?
     private var onOpenStorage: (@Sendable (URL, [String: String]) async throws -> Void)?
+    private var onSendStorage: (@Sendable (String) async throws -> Void)?
+    private var onCloseStorage: (@Sendable () async -> Void)?
 
     var openError: (any Error)? {
         get { lock.withLock { openErrorStorage } }
@@ -34,6 +36,18 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     var onOpen: (@Sendable (URL, [String: String]) async throws -> Void)? {
         get { lock.withLock { onOpenStorage } }
         set { lock.withLock { onOpenStorage = newValue } }
+    }
+
+    /// 可选上行发送钩子（默认 nil 不影响其它套件）：在记录到 `sent` 之前调用；抛错则不记录该次发送并向上抛出。
+    var onSend: (@Sendable (String) async throws -> Void)? {
+        get { lock.withLock { onSendStorage } }
+        set { lock.withLock { onSendStorage = newValue } }
+    }
+
+    /// 可选关闭钩子（默认 nil 不影响其它套件）：在 `close` 完成本地流 finish 后调用，可用于模拟延迟返回的 close。
+    var onClose: (@Sendable () async -> Void)? {
+        get { lock.withLock { onCloseStorage } }
+        set { lock.withLock { onCloseStorage = newValue } }
     }
 
     /// 每次 open 依次消费并抛出的错误队列（空位表示该次成功可用 nil 或只放错误元素）。
@@ -112,19 +126,24 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
     }
 
     func send(_ text: String) async throws {
+        let hook = lock.withLock { onSendStorage }
+        if let hook { try await hook(text) }
         let error = lock.withLock { sendErrorStorage }
         if let error { throw error }
         lock.withLock { sentStorage.append(text) }
     }
 
     func close() async {
-        let current = lock.withLock { () -> AsyncThrowingStream<String, Error>.Continuation? in
+        let (current, hook) = lock.withLock {
+            () -> (AsyncThrowingStream<String, Error>.Continuation?, (@Sendable () async -> Void)?) in
             closeCountStorage += 1
-            guard !streamFinished else { return nil }
+            let hook = onCloseStorage
+            guard !streamFinished else { return (nil, hook) }
             streamFinished = true
-            return continuation
+            return (continuation, hook)
         }
         current?.finish()
+        if let hook { await hook() }
     }
 
     func push(_ text: String) {
@@ -170,6 +189,8 @@ final class FakeKimiTransport: KimiTransport, @unchecked Sendable {
             openErrorQueue = []
             openErrorStorage = nil
             sendErrorStorage = nil
+            onSendStorage = nil
+            onCloseStorage = nil
             return old
         }
         old?.finish()

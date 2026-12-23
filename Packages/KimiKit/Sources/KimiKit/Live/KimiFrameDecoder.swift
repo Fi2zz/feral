@@ -59,7 +59,8 @@ public enum KimiFrameDecoder {
             switch type {
             case "response":
                 let requestID = c.decodeLenientString(forKey: .requestId) ?? ""
-                let code = c.decodeLenientInt(forKey: .code) ?? 0
+                // 缺 code 不当作成功 0（与官方一致按非 0 失败处理，避免假 ack / 漏重试）。
+                let code = c.decodeLenientInt(forKey: .code) ?? -1
                 let msg = c.decodeStrictString(forKey: .msg)
                 let task = (try? c.decode(KimiTask.self, forKey: .task))?
                     .assigningOwner(rawAgent, sessionID: session.isEmpty ? nil : session)
