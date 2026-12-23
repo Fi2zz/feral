@@ -79,10 +79,18 @@ nonisolated enum KimiBridgeMapper {
         if let sourceItem {
             let info = KimiSubagentSupport.info(for: sourceItem, sessionID: rootSessionID)
             guard info.isSubagentCall || !info.sessionIDs.isEmpty else { return nil }
+            // 短标题优先 input.description；避免 K6 fallback 把长 prompt 当标题。
+            let infoDescription = KimiScope.nonBlank(info.description)
+            let shortDescription: String? = {
+                if let infoDescription, infoDescription != KimiScope.nonBlank(info.prompt) {
+                    return infoDescription
+                }
+                return KimiScope.nonBlank(vm.shortTitle) ?? infoDescription
+            }()
             return RemoteSubagentToolInfo(
                 sessionID: info.sessionIDs.first,
                 agent: info.agent,
-                description: info.description,
+                description: shortDescription,
                 sessionIDs: info.sessionIDs,
                 itemSummaries: info.itemSummaries
             )
@@ -103,8 +111,8 @@ nonisolated enum KimiBridgeMapper {
             : vm.subagentItemSummaries
         return RemoteSubagentToolInfo(
             sessionID: ids.first,
-            agent: vm.shortTitle,
-            description: vm.detailPrompt ?? vm.shortTitle,
+            agent: nil,
+            description: vm.shortTitle ?? vm.detailPrompt,
             sessionIDs: ids,
             itemSummaries: summaries
         )
@@ -146,7 +154,8 @@ nonisolated enum KimiBridgeMapper {
             planMarkdown: vm.planMarkdown,
             planReviewState: vm.planReviewState,
             progressTitle: vm.notifyUserTitle,
-            fieldsJSON: vm.fieldsJSON
+            fieldsJSON: vm.fieldsJSON,
+            isInterrupted: vm.status == "interrupted"
         )
     }
 
@@ -213,8 +222,19 @@ nonisolated enum KimiBridgeMapper {
         }
 
         let images: [RemoteImage] = msg.attachments.enumerated().compactMap { index, att in
+            let kind = att.kind.lowercased()
+            guard kind == "image" || kind.isEmpty else { return nil }
             let imgID = "\(msg.id):image:\(att.ordinal ?? index)"
-            let mime = att.mediaType ?? "image/jpeg"
+            let mime = KimiAttachmentMIME.infer(
+                kind: "image", name: att.name, explicit: att.mediaType, url: att.url
+            )
+            // 有内联 data URL 时直接解码展示；只有 fileId 时才走带鉴权懒加载。
+            if let url = att.url,
+               let payload = KimiAttachmentMIME.base64Payload(fromDataURL: url),
+               let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
+               !data.isEmpty {
+                return RemoteImage(id: imgID, data: data, mime: mime, name: att.name)
+            }
             if let fileID = att.fileId, !fileID.isEmpty {
                 return RemoteImage(
                     id: imgID,
@@ -223,18 +243,16 @@ nonisolated enum KimiBridgeMapper {
                     )
                 )
             }
-            if let url = att.url,
-               let payload = KimiAttachmentMIME.base64Payload(fromDataURL: url),
-               let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) {
-                return RemoteImage(id: imgID, data: data, mime: mime, name: att.name)
-            }
             return nil
         }
 
         let files: [RemoteFileReference] = msg.attachmentFiles.map { ref in
-            RemoteFileReference(
+            let mime = ref.mime.isEmpty
+                ? KimiAttachmentMIME.infer(kind: ref.kind, name: ref.name)
+                : ref.mime
+            return RemoteFileReference(
                 name: ref.name,
-                mime: ref.mime,
+                mime: mime,
                 path: ref.path ?? "",
                 fileID: ref.fileID,
                 byteCount: ref.size.map { Int(clamping: $0) }
@@ -277,24 +295,13 @@ nonisolated enum KimiBridgeMapper {
             previewText: msg.previewText,
             summaryMarkdown: msg.summaryMarkdown,
             tokenUsageText: tokenUsageText(msg.usage),
-            canUndo: msg.canUndo
+            canUndo: msg.canUndo,
+            reasoningDurationMilliseconds: msg.reasoningDurationMs.map { Int64($0.rounded()) }
         )
     }
 
     static func tokenUsageText(_ usage: KimiTokenUsage?) -> String? {
-        guard let usage else { return nil }
-        func compact(_ value: Double) -> String {
-            let v = max(0, value)
-            if v >= 1000 {
-                return String(format: "%.1fk", v / 1000)
-            }
-            return String(Int(v.rounded()))
-        }
-        var inputPart = "↑ 入 \(compact(usage.totalInput))"
-        if let ratio = usage.cacheHitRatio, ratio.isFinite {
-            inputPart += "（缓存 \(Int((ratio * 100).rounded()))%）"
-        }
-        return "\(inputPart) · ↓ 出 \(compact(usage.output))"
+        RemoteTokenUsageFormatter.text(for: usage)
     }
 
     /// 单 turn 内按 K6 `KimiTranscriptMapper` 相同分段与 uniqueID 规则求某 item 所在主 step 的 `KimiMessage.id`。

@@ -109,6 +109,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
     var planReviewState: String? = nil
     var progressTitle: String? = nil
     var fieldsJSON: String? = nil
+    var isInterrupted: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case id, name, status, input, output, diff, files
@@ -117,6 +118,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         case errorText, stage, media, note, mcpOAuthURL, displayKind
         case writeContent, skillName, skillArgs, todoItems
         case planMarkdown, planReviewState, progressTitle, fieldsJSON
+        case isInterrupted
     }
 
     init(
@@ -130,7 +132,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         writeContent: String? = nil, skillName: String? = nil, skillArgs: String? = nil,
         todoItems: [KimiTodoItem]? = nil, planMarkdown: String? = nil,
         planReviewState: String? = nil, progressTitle: String? = nil,
-        fieldsJSON: String? = nil
+        fieldsJSON: String? = nil, isInterrupted: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -159,6 +161,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         self.planReviewState = planReviewState
         self.progressTitle = progressTitle
         self.fieldsJSON = fieldsJSON
+        self.isInterrupted = isInterrupted
     }
 
     init(from decoder: any Decoder) throws {
@@ -190,6 +193,7 @@ nonisolated struct RemoteCachedTool: Codable, Equatable, Sendable {
         planReviewState = try container.decodeIfPresent(String.self, forKey: .planReviewState)
         progressTitle = try container.decodeIfPresent(String.self, forKey: .progressTitle)
         fieldsJSON = try container.decodeIfPresent(String.self, forKey: .fieldsJSON)
+        isInterrupted = try container.decodeIfPresent(Bool.self, forKey: .isInterrupted) ?? false
     }
 }
 
@@ -224,6 +228,7 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
     var summaryMarkdown: String? = nil
     var tokenUsageText: String? = nil
     var canUndo: Bool = false
+    var reasoningDurationMilliseconds: Int64? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, role, text, reasoning, tools, status, statusMessage
@@ -232,6 +237,7 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
         case agent, durationMilliseconds, createdMilliseconds, completedMilliseconds
         case sourceTurnID, turnNumber, ordinal, kindHint, badges, skillBadge
         case progressTitle, severity, previewText, summaryMarkdown, tokenUsageText, canUndo
+        case reasoningDurationMilliseconds
     }
 
     init(_ message: RemoteMessage) {
@@ -262,7 +268,8 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                 planMarkdown: $0.planMarkdown,
                 planReviewState: $0.planReviewState,
                 progressTitle: $0.progressTitle,
-                fieldsJSON: $0.fieldsJSON
+                fieldsJSON: $0.fieldsJSON,
+                isInterrupted: $0.isInterrupted
             )
         }
         switch message.status {
@@ -299,6 +306,7 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
         summaryMarkdown = message.summaryMarkdown
         tokenUsageText = message.tokenUsageText
         canUndo = message.canUndo
+        reasoningDurationMilliseconds = message.reasoningDurationMilliseconds
     }
 
     init(from decoder: any Decoder) throws {
@@ -333,6 +341,9 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
         summaryMarkdown = try container.decodeIfPresent(String.self, forKey: .summaryMarkdown)
         tokenUsageText = try container.decodeIfPresent(String.self, forKey: .tokenUsageText)
         canUndo = try container.decodeIfPresent(Bool.self, forKey: .canUndo) ?? false
+        reasoningDurationMilliseconds = try container.decodeIfPresent(
+            Int64.self, forKey: .reasoningDurationMilliseconds
+        )
     }
 
     var message: RemoteMessage {
@@ -377,7 +388,8 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
                     planMarkdown: $0.planMarkdown,
                     planReviewState: $0.planReviewState,
                     progressTitle: $0.progressTitle,
-                    fieldsJSON: $0.fieldsJSON
+                    fieldsJSON: $0.fieldsJSON,
+                    isInterrupted: $0.isInterrupted
                 )
             },
             status: decodedStatus,
@@ -400,7 +412,8 @@ nonisolated struct RemoteCachedMessage: Codable, Equatable, Sendable {
             previewText: previewText,
             summaryMarkdown: summaryMarkdown,
             tokenUsageText: tokenUsageText,
-            canUndo: canUndo
+            canUndo: canUndo,
+            reasoningDurationMilliseconds: reasoningDurationMilliseconds
         )
     }
 }

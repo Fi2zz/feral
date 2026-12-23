@@ -285,7 +285,14 @@ struct RemoteSubagentSheet: View {
                                 parentSessionID: target.sessionID, tools: turn.tools
                             )
                         },
-                        onOpenSubagent: { card in openChild(card) }
+                        onOpenSubagent: { card in openChild(card) },
+                        sessionID: KimiScope.root(target.sessionID),
+                        onDownloadFile: { file in downloadAttachment(file) },
+                        loadToolMedia: { ref in
+                            await store.loadMediaData(
+                                sessionID: ref.sessionID, fileID: ref.fileID
+                            )
+                        }
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -360,6 +367,31 @@ struct RemoteSubagentSheet: View {
             fallbackAgent: card.agent,
             fallbackDirectory: childDirectory
         )
+    }
+
+    private func downloadAttachment(_ file: RemoteFileReference) {
+        guard let fileID = file.fileID, !fileID.isEmpty else {
+            if !file.path.isEmpty { openFile(file.path) }
+            return
+        }
+        let name = file.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (file.path as NSString).lastPathComponent
+            : file.name
+        let rootID = KimiScope.root(target.sessionID)
+        _Concurrency.Task {
+            do {
+                let data = try await store.downloadRemoteFile(
+                    fileID: fileID, sessionID: rootID
+                )
+                previewTemp.cleanup()
+                let url = try previewTemp.write(
+                    data, name: name.isEmpty ? "附件" : name
+                )
+                quickLookURL = url
+            } catch {
+                toast.show(Self.message(error))
+            }
+        }
     }
 
     private func openFile(_ file: String) {

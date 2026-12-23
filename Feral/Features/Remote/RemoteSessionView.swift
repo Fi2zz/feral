@@ -54,6 +54,12 @@ struct RemoteSessionView: View {
     @State private var mentionSearchTask: Task<Void, Never>?
     @State private var isContinuing = false
     @State private var shareMarkdownText: String?
+    @State private var isShowingTodoSheet = false
+    @State private var isShowingGoalDetail = false
+    @State private var isShowingNewGoalSheet = false
+    @State private var isShowingContextSheet = false
+    @State private var sessionWarnings: [String] = []
+    @State private var pendingUndoMessage: RemoteMessage?
     @AppStorage("feral.remote.runningSendMode") private var runningSendMode = "steer"
     @State private var openedSubagent: RemoteSubagentTarget?
     @StateObject private var voice = VoiceInputController()
@@ -74,6 +80,13 @@ struct RemoteSessionView: View {
                 bottomAnchorInset: 150
             ) { _ in
                 VStack(alignment: .leading, spacing: 0) {
+                    if !sessionWarnings.isEmpty {
+                        SessionWarningsBar(warnings: sessionWarnings) {
+                            sessionWarnings = []
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                    }
                     earlierMessagesButton
                     RemoteTranscriptView(
                         messages: sessionMessages,
@@ -122,7 +135,22 @@ struct RemoteSessionView: View {
                             ? KimiCommandRouter.continueHint(for: store.currentTurnOutcome)
                             : nil,
                         isContinuing: isContinuing,
-                        onContinue: showsContinueBar ? { continueCurrentSession() } : nil
+                        onContinue: showsContinueBar ? { continueCurrentSession() } : nil,
+                        sessionID: session.id,
+                        onUndoMessage: store.supportsKimiInteractions
+                            && store.selectedSessionID == session.id
+                            ? { message in pendingUndoMessage = message } : nil,
+                        onQuoteMessage: { text in
+                            appendDraftBelow(Self.quotedDraftText(text))
+                        },
+                        onDownloadFile: { file in
+                            downloadAttachment(file)
+                        },
+                        loadToolMedia: { ref in
+                            await store.loadMediaData(
+                                sessionID: ref.sessionID, fileID: ref.fileID
+                            )
+                        }
                     )
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -291,6 +319,48 @@ struct RemoteSessionView: View {
                 _Concurrency.Task { await store.compactContext(instruction: instruction) }
             }
         }
+        .sheet(isPresented: $isShowingTodoSheet) {
+            TodoChecklistSheet(items: store.currentTodos)
+        }
+        .sheet(isPresented: $isShowingGoalDetail) {
+            if let goal = store.currentGoal {
+                GoalDetailSheet(
+                    goal: goal,
+                    onEdit: { await store.editGoal(objective: $0) },
+                    onCancel: { await store.controlGoal("cancel") }
+                )
+            }
+        }
+        .sheet(isPresented: $isShowingNewGoalSheet) {
+            NewGoalSheet(
+                permissionMode: store.currentPermissionMode,
+                onCreate: { await store.createGoal(objective: $0) },
+                onCancelExistingGoal: { await store.controlGoal("cancel") }
+            )
+        }
+        .sheet(isPresented: $isShowingContextSheet) {
+            ContextBreakdownSheet(store: store, sessionID: session.id)
+        }
+        .alert(
+            "撤回从这里开始？",
+            isPresented: Binding(
+                get: { pendingUndoMessage != nil },
+                set: { if !$0 { pendingUndoMessage = nil } }
+            ),
+            presenting: pendingUndoMessage
+        ) { message in
+            Button("撤回", role: .destructive) {
+                pendingUndoMessage = nil
+                _Concurrency.Task {
+                    _ = await store.undoFromMessage(
+                        message, onDraftText: { appendDraftBelow($0) }
+                    )
+                }
+            }
+            Button("取消", role: .cancel) { pendingUndoMessage = nil }
+        } message: { _ in
+            Text("撤销后，这条消息及之后的会话内容会从上下文中移除，这条消息的原文会放回输入框；已修改的文件和代码不受影响。")
+        }
         .confirmationDialog(
             "编辑排队消息",
             isPresented: Binding(
@@ -360,6 +430,15 @@ struct RemoteSessionView: View {
             await store.loadMentionFiles(directory: session.directory)
             if store.supportsKimiInteractions {
                 await store.loadSkills(sessionID: session.id)
+                if let kimi = store.diagnosticsAPI.kimiFeature,
+                   !Task.isCancelled, store.selectedSessionID == session.id {
+                    let loaded = (try? await kimi.sessionWarnings(
+                        server: store.server, sessionID: session.id
+                    )) ?? []
+                    if !Task.isCancelled, store.selectedSessionID == session.id {
+                        sessionWarnings = loaded
+                    }
+                }
             }
         }
         .onDisappear {
@@ -466,6 +545,38 @@ struct RemoteSessionView: View {
 
     private func appendDraftBelow(_ text: String) {
         draft = RemoteOutboxEditMerge.textBelow(existing: draft, restored: text)
+    }
+
+    static func quotedDraftText(_ text: String) -> String {
+        let quoted = text.components(separatedBy: "\n")
+            .map { $0.isEmpty ? ">" : "> \($0)" }
+            .joined(separator: "\n")
+        return quoted + "\n\n"
+    }
+
+    private func downloadAttachment(_ file: RemoteFileReference) {
+        guard let fileID = file.fileID, !fileID.isEmpty else {
+            if !file.path.isEmpty { openFile(file.path) }
+            return
+        }
+        let sessionID = session.id
+        let name = file.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (file.path as NSString).lastPathComponent
+            : file.name
+        _Concurrency.Task {
+            do {
+                let data = try await store.downloadRemoteFile(
+                    fileID: fileID, sessionID: sessionID
+                )
+                previewTemp.cleanup()
+                let url = try previewTemp.write(
+                    data, name: name.isEmpty ? "附件" : name
+                )
+                quickLookURL = url
+            } catch {
+                showToast(Self.message(error))
+            }
+        }
     }
 
     /// 首屏加载消息时显示 loading；.task 还没执行 select 前也算加载中，
@@ -794,6 +905,12 @@ struct RemoteSessionView: View {
         mentionSearchTask = nil
         isContinuing = false
         shareMarkdownText = nil
+        isShowingTodoSheet = false
+        isShowingGoalDetail = false
+        isShowingNewGoalSheet = false
+        isShowingContextSheet = false
+        sessionWarnings = []
+        pendingUndoMessage = nil
         isShowingNewSession = false
         showingProjectMenu = false
         openedSubagent = nil
@@ -854,14 +971,30 @@ struct RemoteSessionView: View {
                     Label(String(format: "$%.2f", cost), systemImage: "creditcard")
                 }
                 if let contextText {
-                    Label {
-                        Text(contextText)
-                            .monospacedDigit()
-                    } icon: {
-                        Image(systemName: "gauge.with.dots.needle.67percent")
-                            .foregroundStyle(contextColor)
+                    if store.supportsKimiInteractions {
+                        Button {
+                            isShowingContextSheet = true
+                        } label: {
+                            Label {
+                                Text(contextText)
+                                    .monospacedDigit()
+                            } icon: {
+                                Image(systemName: "gauge.with.dots.needle.67percent")
+                                    .foregroundStyle(contextColor)
+                            }
+                        }
+                        .accessibilityLabel(contextAccessibilityLabel)
+                        .accessibilityIdentifier("remote.contextMenu")
+                    } else {
+                        Label {
+                            Text(contextText)
+                                .monospacedDigit()
+                        } icon: {
+                            Image(systemName: "gauge.with.dots.needle.67percent")
+                                .foregroundStyle(contextColor)
+                        }
+                        .accessibilityLabel(contextAccessibilityLabel)
                     }
-                    .accessibilityLabel(contextAccessibilityLabel)
                 }
                 Label(
                     (session.directory as NSString).lastPathComponent.isEmpty
@@ -893,6 +1026,12 @@ struct RemoteSessionView: View {
             }
             if store.supportsKimiInteractions {
                 Section("上下文与技能") {
+                    Button {
+                        isShowingNewGoalSheet = true
+                    } label: {
+                        Label("设定目标…", systemImage: "target")
+                    }
+                    .accessibilityIdentifier("remote.goalMenu")
                     Button {
                         isShowingCompactSheet = true
                     } label: {
@@ -1079,6 +1218,52 @@ struct RemoteSessionView: View {
             }
             .padding(.horizontal, 16)
         }
+
+        kimiStatusBanners
+    }
+
+    /// 实时状态横幅：Retry / Notice / Goal 紧凑排列在输入框正上方。
+    @ViewBuilder
+    private var kimiStatusBanners: some View {
+        if store.supportsKimiInteractions, store.selectedSessionID == session.id {
+            let retry = store.currentRetryText
+            let notice = store.latestNotice?.sessionID == session.id ? store.latestNotice : nil
+            let goal = store.currentGoal
+            if retry != nil || notice != nil || goal != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let retry {
+                        RemoteRetryBanner(text: retry)
+                    }
+                    if let notice {
+                        RemoteNoticeBannerView(
+                            notice: notice,
+                            showsModelSwitch: Self.noticeSuggestsModelSwitch(notice)
+                                || store.currentMissingModel != nil,
+                            onDismiss: { store.dismissNotice() },
+                            onSwitchModel: { isShowingModelPicker = true }
+                        )
+                        .id(notice.id)
+                    }
+                    if let goal {
+                        GoalStatusBar(
+                            goal: goal,
+                            onPause: {
+                                _Concurrency.Task { await store.controlGoal("pause") }
+                            },
+                            onResume: {
+                                _Concurrency.Task { await store.controlGoal("resume") }
+                            },
+                            onOpenDetail: { isShowingGoalDetail = true }
+                        )
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private static func noticeSuggestsModelSwitch(_ notice: RemoteNoticeBanner) -> Bool {
+        notice.code == "model_not_configured" || notice.code == "model.not_configured"
     }
 
     @ViewBuilder
@@ -1175,6 +1360,16 @@ struct RemoteSessionView: View {
                             towerChip
                         }
 
+                        if !store.currentTodos.isEmpty {
+                            TodoProgressCapsule(items: store.currentTodos) {
+                                isShowingTodoSheet = true
+                            }
+                        }
+
+                        if let usage = store.contextUsage {
+                            contextChip(usage: usage)
+                        }
+
                         if isSessionWorking {
                             runningSendModeControl
                         }
@@ -1198,6 +1393,29 @@ struct RemoteSessionView: View {
                 active ? tint.opacity(0.16) : Color.secondary.opacity(0.1),
                 in: Capsule()
             )
+    }
+
+    private func contextChip(usage: RemoteContextUsage) -> some View {
+        let percent = RemoteContextFormatting.percent(
+            used: usage.tokens, limit: store.contextLimit
+        )
+        let tint: Color = (percent ?? 0) >= 95
+            ? .red : ((percent ?? 0) >= 80 ? .orange : .secondary)
+        return Button {
+            isShowingContextSheet = true
+        } label: {
+            chipLabel(
+                RemoteContextFormatting.chipTitle(
+                    used: usage.tokens, limit: store.contextLimit
+                ),
+                systemImage: "gauge.with.dots.needle.67percent",
+                active: (percent ?? 0) >= 80,
+                tint: tint
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(contextAccessibilityLabel)
+        .accessibilityIdentifier("remote.kimi.context")
     }
 
     private var planChip: some View {

@@ -589,6 +589,8 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
     var planReviewState: String? = nil
     var progressTitle: String? = nil
     var fieldsJSON: String? = nil
+    /// `status == "interrupted"` 映射而来：UI 显示「已中断」而不是普通红错/绿勾。
+    var isInterrupted: Bool = false
 
     var isSubagentCall: Bool {
         let name = name.lowercased()
@@ -684,6 +686,8 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
     var summaryMarkdown: String? = nil
     var tokenUsageText: String? = nil
     var canUndo: Bool = false
+    /// assistant 消息所在 step 的 reasoning 耗时（毫秒），用于折叠标题「思考过程（思考了 N 秒）」。
+    var reasoningDurationMilliseconds: Int64? = nil
 
     init(
         id: String,
@@ -711,7 +715,8 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
         previewText: String? = nil,
         summaryMarkdown: String? = nil,
         tokenUsageText: String? = nil,
-        canUndo: Bool = false
+        canUndo: Bool = false,
+        reasoningDurationMilliseconds: Int64? = nil
     ) {
         self.id = id
         self.role = role
@@ -739,6 +744,7 @@ nonisolated struct RemoteMessage: Equatable, Identifiable, Sendable {
         self.summaryMarkdown = summaryMarkdown
         self.tokenUsageText = tokenUsageText
         self.canUndo = canUndo
+        self.reasoningDurationMilliseconds = reasoningDurationMilliseconds
     }
 }
 
@@ -772,6 +778,16 @@ nonisolated struct RemoteTurn: Identifiable, Equatable, Sendable {
 
     var agent: String? {
         assistants.last { $0.agent != nil }?.agent
+    }
+
+    /// 这一轮最后一步的非空 token 用量文案。
+    var tokenUsageText: String? {
+        assistants.last { $0.tokenUsageText != nil }?.tokenUsageText
+    }
+
+    /// 这一轮最后一步的非空 reasoning 耗时。
+    var reasoningDurationMilliseconds: Int64? {
+        assistants.last { $0.reasoningDurationMilliseconds != nil }?.reasoningDurationMilliseconds
     }
 
     /// 从第一步开始到最后一步结束的总耗时。

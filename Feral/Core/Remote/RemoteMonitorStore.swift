@@ -1371,6 +1371,42 @@ final class RemoteMonitorStore {
         return RemoteFileReference(name: name, mime: mime, path: path)
     }
 
+    /// 工具 media 图片带鉴权懒加载（复用同一图片缓存与 LRU）；失败静默返回 nil。
+    func loadMediaData(sessionID: String, fileID: String) async -> Data? {
+        let key = "\(sessionID)/\(fileID)"
+        if let cached = imageCache[key] {
+            touchCachedImage(key)
+            return cached
+        }
+        guard loadingImageKeys.insert(key).inserted else { return nil }
+        defer { loadingImageKeys.remove(key) }
+        do {
+            let data = try await api.media(server: server, sessionID: sessionID, fileID: fileID)
+            cacheImage(data, key: key)
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    /// 历史非图片文件附件下载：Kimi 先试会话 media 再回退 `/files/{id}`；OpenCode 走 media。
+    func downloadRemoteFile(fileID: String, sessionID: String? = nil) async throws -> Data {
+        let targetID = sessionID ?? selectedSessionID ?? ""
+        if let kimi = api.kimiFeature {
+            if !targetID.isEmpty,
+               let data = try? await api.media(
+                   server: server, sessionID: targetID, fileID: fileID
+               ) {
+                return data
+            }
+            let result = try await kimi.downloadFileData(
+                server: server, fileID: fileID, range: nil
+            )
+            return result.data
+        }
+        return try await api.media(server: server, sessionID: targetID, fileID: fileID)
+    }
+
     /// 历史图片点按时才拉取；同一张图只请求一次。根会话入口。
     func loadRemoteImage(messageID: String, imageID: String) async {
         guard let sessionID = selectedSessionID else { return }
@@ -1991,43 +2027,11 @@ final class RemoteMonitorStore {
             let target = value ?? !(towerModeBySession[targetID] ?? false)
             await setTowerMode(target)
         case .goalControl(let control):
-            guard let kimi = api.kimiFeature else { return true }
-            do {
-                try await kimi.controlGoal(
-                    server: server, sessionID: targetID, action: control
-                )
-                sendError = nil
-                commandNotice = "已更新目标状态"
-            } catch {
-                if let code = KimiCommandRouter.goalErrorMessage(forCode: KimiCommandRouter.errorCode(error)) {
-                    sendError = code
-                } else if let message = Self.visibleMessage(error) {
-                    sendError = message
-                }
-            }
+            guard api.kimiFeature != nil else { return true }
+            _ = await controlGoal(control, sessionID: targetID)
         case .goalCreate(let objective):
-            guard let kimi = api.kimiFeature else { return true }
-            let clean = objective.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !clean.isEmpty else {
-                sendError = "目标描述不能为空。"
-                return true
-            }
-            do {
-                try await kimi.createGoal(
-                    server: server, sessionID: targetID,
-                    objective: clean, initialPromptText: nil
-                )
-                sendError = nil
-                commandNotice = "已创建目标"
-            } catch {
-                if let mapped = KimiCommandRouter.goalErrorMessage(
-                    forCode: KimiCommandRouter.errorCode(error)
-                ) {
-                    sendError = mapped
-                } else if let message = Self.visibleMessage(error) {
-                    sendError = message
-                }
-            }
+            guard api.kimiFeature != nil else { return true }
+            _ = await createGoal(objective: objective, sessionID: targetID)
         case .btw(let question):
             pendingBtwInitialText = question
             if let onBtw {
@@ -2096,7 +2100,6 @@ final class RemoteMonitorStore {
     private func performUndo(
         sessionID: String, onDraftText: ((String) -> Void)?
     ) async {
-        guard let kimi = api.kimiFeature else { return }
         guard let candidate = messages.last(where: { message in
             guard message.role == .user else { return false }
             return Self.nonBlank(message.sourceTurnID) != nil || message.canUndo
@@ -2104,33 +2107,179 @@ final class RemoteMonitorStore {
             sendError = "没有可撤销的消息"
             return
         }
-        let turnID = Self.nonBlank(candidate.sourceTurnID) ?? candidate.id
+        _ = await undoFromMessage(candidate, sessionID: sessionID, onDraftText: onDraftText)
+    }
+
+    /// 从某条用户消息所在轮次开始撤销（Spec §9.5）。
+    /// 成功：移除 `removed_turn_ids` 对应消息、写回缓存、原文回填草稿（不覆盖已有内容），并防抖对齐最新页。
+    @discardableResult
+    func undoFromMessage(
+        _ message: RemoteMessage,
+        sessionID: String? = nil,
+        onDraftText: ((String) -> Void)? = nil
+    ) async -> Bool {
+        guard let kimi = api.kimiFeature else {
+            sendError = "当前连接不支持撤销。"
+            return false
+        }
+        guard let targetID = sessionID ?? selectedSessionID else { return false }
+        guard let turnID = Self.nonBlank(message.sourceTurnID) ?? Self.nonBlank(message.id) else {
+            sendError = "没有可撤销的消息"
+            return false
+        }
+        let originalText = message.text
         do {
             let removed = try await kimi.undoTurn(
-                server: server, sessionID: sessionID, turnID: turnID
+                server: server, sessionID: targetID, turnID: turnID
             )
             let removedSet = Set(removed)
-            if sessionID == selectedSessionID {
-                messages.removeAll { message in
-                    if let source = message.sourceTurnID, removedSet.contains(source) {
+            if targetID == selectedSessionID {
+                messages.removeAll { candidate in
+                    if let source = candidate.sourceTurnID, removedSet.contains(source) {
                         return true
                     }
-                    return message.id == candidate.id
+                    if candidate.id == message.id { return true }
+                    if removedSet.isEmpty, candidate.sourceTurnID == turnID { return true }
+                    return false
                 }
-                cache.saveMessages(messages, sessionID: sessionID)
+                cache.saveMessages(messages, sessionID: targetID)
             }
             if let onDraftText {
-                onDraftText(candidate.text)
+                onDraftText(originalText)
             } else {
                 pendingDraftText = RemoteOutboxEditMerge.textBelow(
-                    existing: pendingDraftText ?? "", restored: candidate.text
+                    existing: pendingDraftText ?? "", restored: originalText
                 )
             }
             sendError = nil
             commandNotice = "已撤销，原文已放回输入框"
+            scheduleTurnsRemovedSync(targetID)
+            return true
         } catch {
             sendError = KimiCommandRouter.undoErrorMessage(for: error)
+            return false
         }
+    }
+
+    // MARK: - Goal 控制
+
+    /// 创建 Goal：本地校验 4000 字/非空 → 桥两步（profile `goal_objective` + 初始 prompt）。
+    @discardableResult
+    func createGoal(
+        objective: String,
+        sessionID: String? = nil
+    ) async -> KimiGoalActionResult {
+        guard let kimi = api.kimiFeature else {
+            return goalFailure("当前连接不支持目标。")
+        }
+        guard let targetID = sessionID ?? selectedSessionID else {
+            return goalFailure("没有选中的会话。")
+        }
+        let trimmed = objective.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let local = Self.validatedGoalObjective(trimmed) {
+            sendError = local.message
+            return local
+        }
+        do {
+            try await kimi.createGoal(
+                server: server, sessionID: targetID,
+                objective: trimmed, initialPromptText: nil
+            )
+            sendError = nil
+            commandNotice = "已创建目标"
+            return .success
+        } catch {
+            return goalFailure(error)
+        }
+    }
+
+    /// 暂停 / 恢复 / 取消 Goal（取消确认弹窗由 UI 负责）。
+    @discardableResult
+    func controlGoal(
+        _ action: String,
+        sessionID: String? = nil
+    ) async -> KimiGoalActionResult {
+        guard let kimi = api.kimiFeature else {
+            return goalFailure("当前连接不支持目标。")
+        }
+        guard let targetID = sessionID ?? selectedSessionID else {
+            return goalFailure("没有选中的会话。")
+        }
+        let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else {
+            return goalFailure("当前目标状态不支持这个操作。", code: 40915)
+        }
+        do {
+            try await kimi.controlGoal(
+                server: server, sessionID: targetID, action: normalized
+            )
+            sendError = nil
+            commandNotice = "已更新目标状态"
+            return .success
+        } catch {
+            return goalFailure(error)
+        }
+    }
+
+    /// 编辑 Goal 目标描述（同样限制 4000 字），成功后乐观更新本地 objective。
+    @discardableResult
+    func editGoal(
+        objective: String,
+        sessionID: String? = nil
+    ) async -> KimiGoalActionResult {
+        guard let kimi = api.kimiFeature else {
+            return goalFailure("当前连接不支持目标。")
+        }
+        guard let targetID = sessionID ?? selectedSessionID else {
+            return goalFailure("没有选中的会话。")
+        }
+        let trimmed = objective.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let local = Self.validatedGoalObjective(trimmed) {
+            sendError = local.message
+            return local
+        }
+        do {
+            try await kimi.editGoal(
+                server: server, sessionID: targetID, objective: trimmed
+            )
+            if var goal = goalBySession[targetID] {
+                goal.objective = trimmed
+                goalBySession[targetID] = goal
+            }
+            sendError = nil
+            commandNotice = "已更新目标"
+            return .success
+        } catch {
+            return goalFailure(error)
+        }
+    }
+
+    private static func validatedGoalObjective(_ trimmed: String) -> KimiGoalActionResult? {
+        if trimmed.isEmpty {
+            let message = KimiGoalLogic.errorMessage(for: 40917) ?? "目标描述不能为空。"
+            return .failure(message: message, code: 40917)
+        }
+        if trimmed.count > KimiGoalLogic.maxObjectiveLength {
+            let message = KimiGoalLogic.errorMessage(for: 40918) ?? "目标描述太长了，请精简后重试。"
+            return .failure(message: message, code: 40918)
+        }
+        return nil
+    }
+
+    private func goalFailure(_ error: any Error) -> KimiGoalActionResult {
+        let code = KimiCommandRouter.errorCode(error)
+        let message = code.flatMap { KimiGoalLogic.errorMessage(for: $0) }
+            ?? KimiCommandRouter.goalErrorMessage(forCode: code)
+            ?? Self.visibleMessage(error)
+            ?? "目标操作失败。"
+        sendError = message
+        return .failure(message: message, code: code)
+    }
+
+    private func goalFailure(_ message: String, code: Int? = nil) -> KimiGoalActionResult {
+        let resolved = code.flatMap { KimiGoalLogic.errorMessage(for: $0) } ?? message
+        sendError = resolved
+        return .failure(message: resolved, code: code)
     }
 
     func stop() async {

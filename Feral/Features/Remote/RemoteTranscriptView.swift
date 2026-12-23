@@ -29,12 +29,23 @@ struct RemoteTranscriptView: View {
     var continueHint: String? = nil
     var isContinuing = false
     var onContinue: (() -> Void)? = nil
+    /// 当前会话根 ID（工具 media 懒加载用；子代理 sheet 传根会话 ID）。
+    var sessionID: String? = nil
+    /// 用户消息 contextMenu 回调：撤销/引用（nil 时隐藏对应菜单项）。
+    var onUndoMessage: ((RemoteMessage) -> Void)? = nil
+    var onQuoteMessage: ((String) -> Void)? = nil
+    /// 历史非图片附件下载回调；nil 时 fileID 附件回退 `onOpenFile(file.path)`。
+    var onDownloadFile: ((RemoteFileReference) -> Void)? = nil
+    /// 工具 media fileID 带鉴权懒加载；默认不加载（显示占位）。
+    var loadToolMedia: (RemoteImageRef) async -> Data? = { _ in nil }
 
     @State private var previewImage: RemoteImage?
     /// 点开活动摘要时，用 id 去找当前这一轮，sheet 里的内容能跟流式更新。
     @State private var activityTurnID: String?
     /// 从工具调用里点文件：等 sheet 收掉再打开预览，避免两层 sheet 抢展示。
     @State private var pendingFileToOpen: String?
+    /// 展开全文的长用户消息 id。
+    @State private var expandedUserMessageIDs: Set<String> = []
 
     private var rows: [RemoteTranscriptEntry] {
         RemoteTranscriptEntry.rows(from: messages)
@@ -130,7 +141,9 @@ struct RemoteTranscriptView: View {
         ) { turn in
             RemoteActivitySheet(
                 turn: turn,
-                hidesSubagentTools: supportsSubagentSessions
+                hidesSubagentTools: supportsSubagentSessions,
+                rootSessionID: sessionID,
+                loadMedia: loadToolMedia
             ) { file in
                 pendingFileToOpen = file
                 activityTurnID = nil
@@ -150,74 +163,42 @@ struct RemoteTranscriptView: View {
 
     @ViewBuilder
     private func messageRow(_ message: RemoteMessage) -> some View {
+        let hint = message.kindHint ?? ""
+        switch hint {
+        case "fork_boundary":
+            ForkBoundaryRow(text: message.text)
+        case "goal_continuation":
+            GoalContinuationChip()
+        case "compaction":
+            CompactionCardView(message: message)
+        case "notification":
+            NotificationCardView(message: message)
+        case "cron":
+            CronTriggerCardView(message: message)
+        case "error":
+            ErrorBannerCard(message: message)
+        case "notify_user":
+            NotifyUserCard(message: message)
+        default:
+            if message.role == .system, Self.isErrorLikeSystem(message) {
+                ErrorBannerCard(message: message)
+            } else {
+                roleRow(message)
+            }
+        }
+    }
+
+    private static func isErrorLikeSystem(_ message: RemoteMessage) -> Bool {
+        if message.severity?.lowercased() == "error" { return true }
+        if case .failed = message.status { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private func roleRow(_ message: RemoteMessage) -> some View {
         switch message.role {
         case .user:
-            VStack(alignment: .trailing, spacing: 6) {
-                if !message.images.isEmpty {
-                    GeometryReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(message.images) { image in
-                                    Button {
-                                        if image.data != nil {
-                                            previewImage = image
-                                        } else {
-                                            onLoadImage(message.id, image.id)
-                                        }
-                                    } label: {
-                                        imageThumbnail(image)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("查看图片")
-                                }
-                            }
-                            .frame(minWidth: proxy.size.width, alignment: .trailing)
-                        }
-                    }
-                    .frame(height: 150)
-                }
-                if !message.files.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(message.files) { file in
-                                if file.fileID != nil {
-                                    Label(file.name, systemImage: "doc")
-                                        .font(.caption)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                        .background(.secondary.opacity(0.1), in: .capsule)
-                                        .accessibilityLabel("附件 \(file.name)")
-                                } else {
-                                    Button {
-                                        onOpenFile(file.path)
-                                    } label: {
-                                        Label(file.name, systemImage: "doc.text")
-                                            .font(.caption)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 7)
-                                            .background(.secondary.opacity(0.1), in: .capsule)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("打开 \(file.name)")
-                                }
-                            }
-                        }
-                    }
-                }
-                if !message.text.isEmpty {
-                    Text(message.text)
-                        .font(.body)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 20))
-                }
-                if case let .failed(reason) = message.status {
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            userMessageRow(message)
 
         case .assistant:
             EmptyView()
@@ -234,6 +215,152 @@ struct RemoteTranscriptView: View {
             Text(message.text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func userMessageRow(_ message: RemoteMessage) -> some View {
+        let isExpanded = expandedUserMessageIDs.contains(message.id)
+        let isLong = RemoteToolPresentation.isLongUserText(message.text)
+        VStack(alignment: .trailing, spacing: 6) {
+            if !message.badges.isEmpty || message.skillBadge != nil {
+                userBadgeRow(message)
+            }
+            if !message.images.isEmpty {
+                GeometryReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(message.images) { image in
+                                Button {
+                                    if image.data != nil {
+                                        previewImage = image
+                                    } else {
+                                        onLoadImage(message.id, image.id)
+                                    }
+                                } label: {
+                                    imageThumbnail(image)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("查看图片")
+                            }
+                        }
+                        .frame(minWidth: proxy.size.width, alignment: .trailing)
+                    }
+                }
+                .frame(height: 150)
+            }
+            if !message.files.isEmpty {
+                fileChips(message)
+            }
+            if !message.text.isEmpty {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(message.text)
+                        .font(.body)
+                        .lineLimit(isExpanded || !isLong ? nil : 10)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 20))
+                        .contextMenu {
+                            messageContextMenu(message)
+                        }
+                    if isLong {
+                        Button(isExpanded ? "收起" : "展开全文") {
+                            withAnimation(.snappy(duration: 0.18)) {
+                                if isExpanded {
+                                    expandedUserMessageIDs.remove(message.id)
+                                } else {
+                                    expandedUserMessageIDs.insert(message.id)
+                                }
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .accessibilityIdentifier("remote.user.expand.\(message.id)")
+                    }
+                }
+            }
+            if case let .failed(reason) = message.status {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func userBadgeRow(_ message: RemoteMessage) -> some View {
+        var badges = message.badges
+        if let skill = message.skillBadge, !skill.isEmpty {
+            let chip = "Skill · \(skill)"
+            if !badges.contains(chip) && !badges.contains(skill) {
+                badges.append(chip)
+            }
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(badges, id: \.self) { badge in
+                    MessageBadgeChip(
+                        text: badge,
+                        tint: badge == "插话" ? Color.accentColor : Color.secondary
+                    )
+                }
+            }
+        }
+    }
+
+    private func fileChips(_ message: RemoteMessage) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(message.files) { file in
+                    Button {
+                        if let fileID = file.fileID, !fileID.isEmpty {
+                            if let onDownloadFile {
+                                onDownloadFile(file)
+                            } else if !file.path.isEmpty {
+                                onOpenFile(file.path)
+                            }
+                        } else if !file.path.isEmpty {
+                            onOpenFile(file.path)
+                        }
+                    } label: {
+                        Label(file.name, systemImage: file.fileID != nil ? "doc" : "doc.text")
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(.secondary.opacity(0.1), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(file.fileID != nil ? "下载附件 \(file.name)" : "打开 \(file.name)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func messageContextMenu(_ message: RemoteMessage) -> some View {
+        Button {
+            UIPasteboard.general.string = message.text
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } label: {
+            Label("复制", systemImage: "doc.on.doc")
+        }
+        if let onQuoteMessage {
+            Button {
+                onQuoteMessage(message.text)
+            } label: {
+                Label("引用到输入框", systemImage: "quote.opening")
+            }
+        }
+        // K13：「从此轮分叉」入口留位（message.turnNumber / sourceTurnID 已映射）。
+        if message.canUndo,
+           message.sourceTurnID != nil,
+           let onUndoMessage {
+            Divider()
+            Button(role: .destructive) {
+                onUndoMessage(message)
+            } label: {
+                Label("撤回从这里开始（Undo）…", systemImage: "arrow.uturn.backward")
+            }
         }
     }
 
@@ -282,12 +409,25 @@ struct RemoteTranscriptView: View {
                 )
             }
 
-            // 一轮结束后才显示这一行模型信息。
-            if turn.isFinished, let label = turnLabel(turn) {
-                Text(label)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityLabel("这一轮由 \(label) 完成")
+            // 一轮结束后才显示这一行模型信息；token 用量小字在下方。
+            if turn.isFinished || turn.tokenUsageText != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    if turn.isFinished, let label = turnLabel(turn) {
+                        Text(label)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityLabel("这一轮由 \(label) 完成")
+                    }
+                    if let usage = turn.tokenUsageText {
+                        Text(usage)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .textSelection(.enabled)
+                            .accessibilityLabel("本轮 token 用量 \(usage)")
+                            .accessibilityIdentifier("remote.turnUsage.\(turn.id)")
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -376,15 +516,18 @@ struct RemoteTranscriptView: View {
     }
 }
 
-/// 一轮回答的「工具调用」：摘要、思考和每个工具的输入输出。
+/// 一轮回答的「工具调用」：摘要、折叠思考、每个工具的富输入输出与媒体。
 /// 单独放 sheet，展开长内容不会把消息流顶来顶去。
 private struct RemoteActivitySheet: View {
     let turn: RemoteTurn
     var hidesSubagentTools = false
+    var rootSessionID: String? = nil
+    var loadMedia: (RemoteImageRef) async -> Data? = { _ in nil }
     let onOpenFile: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var expandedToolIDs: Set<String> = []
+    @State private var expandedReasoningIndices: Set<Int> = []
 
     private var tools: [RemoteTool] {
         hidesSubagentTools ? turn.tools.filter { !$0.isSubagentCall } : turn.tools
@@ -392,6 +535,10 @@ private struct RemoteActivitySheet: View {
 
     private var summary: String? {
         RemoteActivitySummary.text(tools: tools, reasoningCount: turn.reasoning.count)
+    }
+
+    private var allReasoningExpanded: Bool {
+        !turn.reasoning.isEmpty && expandedReasoningIndices.count >= turn.reasoning.count
     }
 
     var body: some View {
@@ -405,8 +552,8 @@ private struct RemoteActivitySheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    ForEach(Array(turn.reasoning.enumerated()), id: \.offset) { _, text in
-                        ReasoningText(text: text)
+                    if !turn.reasoning.isEmpty {
+                        reasoningSection
                     }
 
                     ForEach(tools) { tool in
@@ -429,9 +576,73 @@ private struct RemoteActivitySheet: View {
         .presentationDragIndicator(.visible)
     }
 
+    private var reasoningSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "brain")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("思考过程")
+                    .font(.caption.weight(.medium))
+                Spacer(minLength: 8)
+                Button(allReasoningExpanded ? "全部收起" : "全部展开") {
+                    if allReasoningExpanded {
+                        expandedReasoningIndices.removeAll()
+                    } else {
+                        expandedReasoningIndices = Set(turn.reasoning.indices)
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .accessibilityIdentifier("remote.activity.reasoning.toggleAll")
+            }
+            ForEach(Array(turn.reasoning.enumerated()), id: \.offset) { index, text in
+                let isExpanded = expandedReasoningIndices.contains(index)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            if isExpanded {
+                                expandedReasoningIndices.remove(index)
+                            } else {
+                                expandedReasoningIndices.insert(index)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            Text(reasoningBlockTitle(index: index))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(reasoningBlockTitle(index: index))
+                    if isExpanded {
+                        ReasoningText(text: text)
+                    }
+                }
+            }
+        }
+    }
+
+    private func reasoningBlockTitle(index: Int) -> String {
+        if turn.reasoning.count <= 1 {
+            return RemoteToolPresentation.reasoningTitle(
+                durationMilliseconds: turn.reasoningDurationMilliseconds
+            )
+        }
+        return "思考过程 \(index + 1)/\(turn.reasoning.count)"
+    }
+
     private func toolRow(_ tool: RemoteTool) -> some View {
         let isExpanded = expandedToolIDs.contains(tool.id)
-        return VStack(alignment: .leading, spacing: 6) {
+        let statusText = RemoteToolPresentation.statusLabel(tool)
+        return VStack(alignment: .leading, spacing: 8) {
             Button {
                 withAnimation(.snappy(duration: 0.18)) {
                     if isExpanded {
@@ -442,13 +653,17 @@ private struct RemoteActivitySheet: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: Self.icon(tool.status))
-                        .foregroundStyle(Self.color(tool.status))
+                    Image(systemName: toolIcon(tool))
+                        .foregroundStyle(toolColor(tool))
                     Text(tool.name)
                         .font(.caption.weight(.medium))
-                    Text(Self.status(tool.status))
+                    Text(statusText)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(
+                            RemoteToolPresentation.isInterrupted(tool)
+                                || RemoteToolPresentation.isAwaitingApproval(tool)
+                                ? toolColor(tool) : Color.secondary
+                        )
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -459,102 +674,138 @@ private struct RemoteActivitySheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(tool.name) \(Self.status(tool.status))")
+            .accessibilityLabel("\(tool.name) \(statusText)")
             .accessibilityHint(isExpanded ? "收起工具输出" : "展开工具输出")
 
             if isExpanded {
-                if !tool.files.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(tool.files, id: \.self) { file in
-                            Button {
-                                onOpenFile(file)
-                            } label: {
-                                Label(file, systemImage: "doc.text")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                if let input = tool.input, !input.isEmpty {
-                    Text(input)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(.secondary.opacity(0.06), in: .rect(cornerRadius: 8))
-                        .textSelection(.enabled)
-                }
-                if let output = tool.output {
-                    Text(output)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                if let diff = tool.diff {
-                    Text(diff)
-                        .font(.system(.caption2, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(.secondary.opacity(0.06), in: .rect(cornerRadius: 8))
-                        .textSelection(.enabled)
-                }
+                toolDetails(tool)
             }
         }
         .font(.caption)
     }
 
-    private static func icon(_ status: RemoteTool.Status) -> String {
-        switch status {
-        case .running: "circle.dotted"
-        case .succeeded: "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
-        }
-    }
-
-    private static func color(_ status: RemoteTool.Status) -> Color {
-        switch status {
-        case .running: .orange
-        case .succeeded: .green
-        case .failed: .red
-        }
-    }
-
-    private static func status(_ status: RemoteTool.Status) -> String {
-        switch status {
-        case .running: "运行中"
-        case .succeeded: "完成"
-        case .failed: "失败"
-        }
-    }
-}
-
-/// 远程用户消息的全屏大图。
-private struct RemoteImagePreview: View {
-    let image: RemoteImage
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        Group {
-            if let data = image.data, let uiImage = UIImage(data: data) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                Text("这张图片读不出来。")
-                    .font(.callout)
+    private func toolDetails(_ tool: RemoteTool) -> some View {
+        let prefix = "remote.tool.\(tool.id)"
+        return VStack(alignment: .leading, spacing: 8) {
+            if RemoteToolPresentation.isAwaitingApproval(tool)
+                || RemoteToolPresentation.isInterrupted(tool) {
+                HStack(spacing: 6) {
+                    if RemoteToolPresentation.isAwaitingApproval(tool) {
+                        RemoteToolStatusCapsule(
+                            title: "等待审批", systemImage: "hourglass", color: .orange
+                        )
+                    }
+                    if RemoteToolPresentation.isInterrupted(tool) {
+                        RemoteToolStatusCapsule(
+                            title: "已中断", systemImage: "pause.circle", color: .orange
+                        )
+                    }
+                }
+            }
+            if !tool.files.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(tool.files, id: \.self) { file in
+                        Button {
+                            onOpenFile(file)
+                        } label: {
+                            Label(file, systemImage: "doc.text")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if let note = tool.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                Text(note)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let skillName = tool.skillName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !skillName.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Skill · \(skillName)", systemImage: "wand.and.stars")
+                        .font(.caption.weight(.semibold))
+                    if let args = tool.skillArgs?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !args.isEmpty {
+                        RemoteToolTextBlock(
+                            title: "参数", text: args, maxHeight: 120,
+                            accessibilityPrefix: "\(prefix).skillArgs"
+                        )
+                    }
+                }
+            }
+            if let errorText = tool.errorText?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !errorText.isEmpty {
+                RemoteToolTextBlock(
+                    title: "错误输出", text: tool.errorText ?? errorText,
+                    maxHeight: 180, isError: true,
+                    accessibilityPrefix: "\(prefix).error"
+                )
+            }
+            if let input = tool.input, !input.isEmpty {
+                RemoteToolTextBlock(
+                    title: "输入", text: input, maxHeight: 240,
+                    accessibilityPrefix: "\(prefix).input"
+                )
+            }
+            if let writeContent = tool.writeContent, !writeContent.isEmpty {
+                RemoteToolTextBlock(
+                    title: "写入内容", text: writeContent, maxHeight: 240,
+                    accessibilityPrefix: "\(prefix).write"
+                )
+            }
+            if let output = tool.output, !output.isEmpty {
+                RemoteToolTextBlock(
+                    title: "输出", text: tool.output ?? output, maxHeight: 240,
+                    accessibilityPrefix: "\(prefix).output"
+                )
+            }
+            if let diff = tool.diff, !diff.isEmpty {
+                RemoteToolDiffBlock(
+                    diff: diff, accessibilityPrefix: "\(prefix).diff"
+                )
+            }
+            if let todos = tool.todoItems, !todos.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("任务清单")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    RemoteToolChecklistView(items: todos)
+                }
+            }
+            if let oauth = tool.mcpOAuthURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !oauth.isEmpty {
+                RemoteOAuthLinkSection(urlString: tool.mcpOAuthURL ?? oauth)
+            }
+            if !tool.media.isEmpty {
+                RemoteToolMediaStrip(
+                    media: tool.media, toolID: tool.id,
+                    rootSessionID: rootSessionID, loadMedia: loadMedia
+                )
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.black)
-        .overlay(alignment: .topTrailing) {
-            CloseButton(style: .glass) {
-                dismiss()
-            }
-            .buttonStyle(.plain)
-            .tint(.primary)
-            .padding(16)
+    }
+
+    private func toolIcon(_ tool: RemoteTool) -> String {
+        if RemoteToolPresentation.isInterrupted(tool) { return "pause.circle.fill" }
+        if RemoteToolPresentation.isAwaitingApproval(tool) { return "hourglass.circle.fill" }
+        switch tool.status {
+        case .running: return "circle.dotted"
+        case .succeeded: return "checkmark.circle.fill"
+        case .failed: return "xmark.circle.fill"
         }
-        .statusBarHidden()
+    }
+
+    private func toolColor(_ tool: RemoteTool) -> Color {
+        if RemoteToolPresentation.isInterrupted(tool)
+            || RemoteToolPresentation.isAwaitingApproval(tool) {
+            return .orange
+        }
+        switch tool.status {
+        case .running: return .orange
+        case .succeeded: return .green
+        case .failed: return .red
+        }
     }
 }
