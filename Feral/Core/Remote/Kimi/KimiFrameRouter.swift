@@ -224,7 +224,8 @@ nonisolated struct KimiFrameRouter {
                 sessionID: tool.subagentSessionID,
                 agent: tool.subagentAgent,
                 description: tool.subagentDescription,
-                sessionIDs: tool.subagentSessionIDs
+                sessionIDs: tool.subagentSessionIDs,
+                itemSummaries: tool.subagentItemSummaries
             )
             : nil
         return [.tool(

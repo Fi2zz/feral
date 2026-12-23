@@ -101,9 +101,9 @@ extension KimiClient {
     func setSwarmMode(
         server: RemoteServer, sessionID: String, enabled: Bool
     ) async throws -> RemoteSwarmModeState? {
-        let body = try JSONSerialization.data(withJSONObject: [
-            "agent_config": ["swarm_mode": enabled],
-        ])
+        var config: [String: Any] = ["swarm_mode": enabled]
+        if enabled { config["tower_mode"] = false }
+        let body = try JSONSerialization.data(withJSONObject: ["agent_config": config])
         let response: KimiSwarmProfileResponse = try await envelope(
             "/api/v1/sessions/\(sessionID)/profile", method: "POST", body: body
         )

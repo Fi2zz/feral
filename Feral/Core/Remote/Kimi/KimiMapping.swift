@@ -133,21 +133,19 @@ extension KimiMapping {
             subagentAgent: subagent.agent,
             subagentDescription: subagent.description,
             subagentSessionIDs: subagent.sessionIDs,
-            subagentItemSummaries: KimiSubagentSupport.swarmItems(from: item.input),
+            subagentItemSummaries: subagent.summaries,
             changedFiles: changedFiles
         )
     }
 
     private static func subagentFields(
         item: KimiItemDTO, name: String, sessionID: String?
-    ) -> (sessionID: String?, agent: String?, description: String?, sessionIDs: [String]) {
-        guard KimiSubagentSupport.subagentToolName(name) else { return (nil, nil, nil, []) }
-        let keys = KimiSubagentSupport.childAgentIDs(from: item.agentRefs).compactMap { agentID -> String? in
-            sessionID.map { KimiSubagentKey.make(sessionID: $0, agentID: agentID) }
-        }
+    ) -> (sessionID: String?, agent: String?, description: String?, sessionIDs: [String], summaries: [String]) {
+        guard KimiSubagentSupport.subagentToolName(name) else { return (nil, nil, nil, [], []) }
+        let layout = KimiSubagentSupport.swarmLayout(refs: item.agentRefs, sessionID: sessionID, input: item.input)
         let agent = KimiSubagentSupport.nonEmpty(item.display?.agentName)
         let description = KimiSubagentSupport.nonEmpty(item.display?.prompt)
-        return (keys.first, agent, description, keys)
+        return (layout.ids.first, agent, description, layout.ids, layout.summaries)
     }
 
     private static let fileMutationOperations: Set<String> = [

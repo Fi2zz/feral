@@ -436,17 +436,20 @@ nonisolated struct RemoteSubagentToolInfo: Equatable, Sendable {
     var agent: String?
     var description: String?
     var sessionIDs: [String]?
+    var itemSummaries: [String]?
 
     init(
         sessionID: String? = nil,
         agent: String? = nil,
         description: String? = nil,
-        sessionIDs: [String]? = nil
+        sessionIDs: [String]? = nil,
+        itemSummaries: [String]? = nil
     ) {
         self.sessionID = sessionID
         self.agent = agent
         self.description = description
         self.sessionIDs = sessionIDs
+        self.itemSummaries = itemSummaries
     }
 }
 
@@ -489,6 +492,9 @@ nonisolated struct RemoteTool: Equatable, Identifiable, Sendable {
         }
         if let sessionIDs = info.sessionIDs, !sessionIDs.isEmpty {
             subagentSessionIDs = sessionIDs
+        }
+        if let itemSummaries = info.itemSummaries, !itemSummaries.isEmpty {
+            subagentItemSummaries = itemSummaries
         }
     }
 }

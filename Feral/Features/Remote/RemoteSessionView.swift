@@ -213,6 +213,11 @@ struct RemoteSessionView: View {
             showToast(error)
             store.clearSendError()
         }
+        .onChange(of: store.commandNotice) { _, notice in
+            guard let notice else { return }
+            showToast(notice)
+            store.clearCommandNotice()
+        }
         .onChange(of: session.id) { _, _ in
             resetForSessionChange()
         }
@@ -603,6 +608,15 @@ struct RemoteSessionView: View {
                 }
                 .disabled(store.phase != .connected)
                 .accessibilityIdentifier("remote.browseProjectFiles")
+                if store.swarmModeSupported {
+                    Toggle(isOn: Binding(
+                        get: { store.swarmModeEnabled },
+                        set: { enabled in _Concurrency.Task { await store.setSwarmMode(enabled) } }
+                    )) {
+                        Label("Swarm 模式", systemImage: "square.stack.3d.up")
+                    }
+                    .accessibilityIdentifier("remote.swarmMenuToggle")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")

@@ -95,10 +95,15 @@ final class RemoteMonitorStore {
     private(set) var subagentTranscripts: [String: RemoteSubagentTranscript] = [:]
     private(set) var subagentActivity: [String: String] = [:]
     private(set) var swarmModeEnabled = false
+    private(set) var commandNotice: String?
     private var swarmProfileRevision: Int?
-    private var swarmModeSwitching = false
+    private var pendingSwarmToken: UUID?
 
     var swarmModeSupported: Bool { server.provider == .kimiCode }
+
+    func clearCommandNotice() {
+        commandNotice = nil
+    }
     /// 每次成功连接递增；打开的子代理 sheet 靠它重连后重拉最新页。
     private(set) var connectionGeneration = 0
     private(set) var subagentError: String?
@@ -443,6 +448,7 @@ final class RemoteMonitorStore {
         pendingError = nil
         swarmModeEnabled = false
         swarmProfileRevision = nil
+        pendingSwarmToken = nil
         messages = cache.loadMessages(sessionID: sessionID)?.map(\.message) ?? []
         inbox = cache.loadInbox(sessionID: sessionID) ?? []
         pendingPermissions = []
@@ -763,18 +769,55 @@ final class RemoteMonitorStore {
         }
     }
 
-    func setSwarmMode(_ enabled: Bool) async {
-        guard swarmModeSupported, !swarmModeSwitching, let sessionID = selectedSessionID else { return }
-        swarmModeSwitching = true
-        defer { swarmModeSwitching = false }
-        do {
-            if let state = try await api.setSwarmMode(server: server, sessionID: sessionID, enabled: enabled) {
-                applySwarmMode(state.enabled, revision: state.revision)
-            } else {
-                swarmModeEnabled = enabled
+    private func interceptSwarmCommand(
+        _ text: String,
+        draft: RemoteSendDraft,
+        replacingIDs: [String],
+        onUserMessageAppended: ((String) -> Void)?
+    ) async -> Bool {
+        guard server.provider == .kimiCode, draft.sessionID == selectedSessionID,
+              replacingIDs.isEmpty, draft.images.isEmpty, draft.files.isEmpty,
+              let command = KimiSwarmCommand.parse(text)
+        else { return false }
+        if case .run(let task) = command {
+            await applySwarmAndNotify(true)
+            if sendError == nil {
+                await sendDraft(
+                    RemoteSendDraft(sessionID: draft.sessionID, text: task, delivery: draft.delivery),
+                    onUserMessageAppended: onUserMessageAppended
+                )
             }
-            sendError = nil
+            return true
+        }
+        let target = command == .toggle ? !swarmModeEnabled : (command == .enable)
+        await applySwarmAndNotify(target)
+        return true
+    }
+
+    private func applySwarmAndNotify(_ enabled: Bool) async {
+        await setSwarmMode(enabled)
+        if sendError == nil {
+            commandNotice = enabled ? "已开启 Swarm 模式" : "已关闭 Swarm 模式"
+        }
+    }
+
+    func setSwarmMode(_ enabled: Bool) async {
+        guard swarmModeSupported, let sessionID = selectedSessionID else { return }
+        let token = UUID()
+        let previous = (swarmModeEnabled, swarmProfileRevision)
+        pendingSwarmToken = token
+        swarmModeEnabled = enabled
+        sendError = nil
+        do {
+            let state = try await api.setSwarmMode(server: server, sessionID: sessionID, enabled: enabled)
+            guard pendingSwarmToken == token else { return }
+            pendingSwarmToken = nil
+            if let state { applySwarmMode(state.enabled, revision: state.revision) }
         } catch {
+            guard pendingSwarmToken == token else { return }
+            pendingSwarmToken = nil
+            swarmModeEnabled = previous.0
+            swarmProfileRevision = previous.1
             if let message = Self.visibleMessage(error) { sendError = message }
         }
     }
@@ -1152,6 +1195,10 @@ final class RemoteMonitorStore {
         let sessionID = draft.sessionID
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !draft.images.isEmpty || !draft.files.isEmpty else { return }
+        if await interceptSwarmCommand(
+            trimmed, draft: draft, replacingIDs: replacingOutboxIDs,
+            onUserMessageAppended: onUserMessageAppended
+        ) { return }
         let messageID = "msg_" + UUID().uuidString
         messages.append(RemoteMessage(
             id: messageID, role: .user, text: trimmed,
@@ -1920,7 +1967,7 @@ final class RemoteMonitorStore {
             guard let model, let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
             sessions[index].model = model
         case let .swarmModeUpdated(sessionID, enabled, revision):
-            guard sessionID == selectedSessionID else { return }
+            guard sessionID == selectedSessionID, pendingSwarmToken == nil else { return }
             applySwarmMode(enabled, revision: revision)
         case .ignored:
             break

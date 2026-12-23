@@ -3,10 +3,12 @@ import Foundation
 nonisolated struct KimiAgentRefDTO: Decodable {
     var agentID: String
     var role: String?
+    var swarmIndex: Int?
 
     private enum CodingKeys: String, CodingKey {
         case agentID = "agent_id"
         case role
+        case swarmIndex = "swarm_index"
     }
 }
 
@@ -44,21 +46,31 @@ nonisolated enum KimiSubagentSupport {
             || lowered == "agentswarm"
     }
 
-    static func childAgentIDs(from refs: [KimiAgentRefDTO]?) -> [String] {
+    /// 返回与 ids 严格同下标的任务项摘要（按 1-based swarm_index 对齐 items），无对应项用空串占位。
+    static func swarmLayout(
+        refs: [KimiAgentRefDTO]?, sessionID: String?, input: KimiJSON?
+    ) -> (ids: [String], summaries: [String]) {
+        guard let sessionID else { return ([], []) }
+        let values = positionalItems(from: input)
         var seen: Set<String> = []
-        var result: [String] = []
-        for ref in refs ?? [] where !ref.agentID.isEmpty && ref.agentID != "main" {
-            if seen.insert(ref.agentID).inserted { result.append(ref.agentID) }
+        var ids: [String] = []
+        var summaries: [String] = []
+        for (position, ref) in (refs ?? []).enumerated() where !ref.agentID.isEmpty && ref.agentID != "main" {
+            guard seen.insert(ref.agentID).inserted else { continue }
+            ids.append(KimiSubagentKey.make(sessionID: sessionID, agentID: ref.agentID))
+            let preferred = ref.swarmIndex.map { $0 - 1 }
+            let itemIndex = preferred.flatMap { values.indices.contains($0) ? $0 : nil } ?? position
+            summaries.append(values.indices.contains(itemIndex) ? nonEmpty(values[itemIndex]) ?? "" : "")
         }
-        return result
+        return (ids, summaries)
     }
 
-    static func swarmItems(from input: KimiJSON?) -> [String] {
+    private static func positionalItems(from input: KimiJSON?) -> [String] {
         guard case let .object(fields) = input,
               case let .array(items) = fields["items"] else { return [] }
-        return items.compactMap { item -> String? in
-            guard case let .string(text) = item else { return nil }
-            return nonEmpty(text)
+        return items.map { item in
+            if case let .string(text) = item { return text }
+            return ""
         }
     }
 

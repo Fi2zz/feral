@@ -111,8 +111,8 @@ struct KimiSwarmModeTests {
          "outcome":"completed","input":{"description":"调研","items":["查登录","查支付"]},
          "display":{"kind":"agent_call","agent_name":"swarm (2 subagents)","prompt":"调研"},
          "agent_refs":[
-           {"agent_id":"m1","role":"member","swarm_index":0},
-           {"agent_id":"m2","role":"member","swarm_index":1}
+           {"agent_id":"m1","role":"member","swarm_index":1},
+           {"agent_id":"m2","role":"member","swarm_index":2}
          ]}
         """#.utf8))
         let tool = KimiMapping.tool(from: item, sessionID: "s1")

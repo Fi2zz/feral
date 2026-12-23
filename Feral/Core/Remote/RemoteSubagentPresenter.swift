@@ -81,7 +81,7 @@ nonisolated enum RemoteSubagentPresenter {
             card.id = "\(tool.id)#\(childID)"
             card.title = nonEmpty(scope.sessions[childID]?.title) ?? "成员 \(index + 1)"
             let items = tool.subagentItemSummaries
-            card.detail = (items.indices.contains(index) ? items[index] : nil)
+            card.detail = (items.indices.contains(index) ? nonEmpty(items[index]) : nil)
                 ?? nonEmpty(tool.subagentDescription) ?? card.detail
             return card
         }
