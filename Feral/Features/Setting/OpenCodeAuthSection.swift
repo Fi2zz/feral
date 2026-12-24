@@ -1,42 +1,47 @@
+import SafariServices
 import SwiftUI
 
 /// OpenCode 账号登录区。登录走 Console 的设备码流程：
-/// 打开浏览器确认一段短代码，App 在后台轮询，成功后 token 自动进钥匙串。
+/// 内置浏览器确认一段短代码，App 在后台轮询，成功后浏览器自动收起。
 struct OpenCodeAuthSection: View {
     let onSignedIn: () -> Void
     let onSignedOut: () -> Void
 
-    @Environment(\.openURL) private var openURL
-    @State private var signedIn = OpenCodeAuth.shared.isSignedIn()
-    @State private var device: OpenCodeAuth.DeviceCode?
-    @State private var failure: String?
-    @State private var task: Task<Void, Never>?
+    @State private var coordinator: OpenCodeLoginCoordinator
     @State private var confirmingSignOut = false
 
+    @MainActor
+    init(
+        onSignedIn: @escaping () -> Void,
+        onSignedOut: @escaping () -> Void,
+        coordinator: OpenCodeLoginCoordinator? = nil
+    ) {
+        self.onSignedIn = onSignedIn
+        self.onSignedOut = onSignedOut
+        _coordinator = State(initialValue: coordinator ?? OpenCodeLoginCoordinator())
+    }
+
     var body: some View {
+        @Bindable var coordinator = coordinator
         Section {
-            if signedIn {
-                HStack {
-                    Label("已登录 OpenCode", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Spacer(minLength: 8)
-                    Button("退出登录", role: .destructive) {
-                        confirmingSignOut = true
-                    }
-                }
-            } else if let device {
-                waiting(device)
-            } else {
-                Button("登录 OpenCode", action: login)
+            // 稳定容器：按钮/等待态切换不能触发 onDisappear，否则会立刻取消登录。
+            VStack(alignment: .leading, spacing: 8) {
+                content
             }
-            if let failure {
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+            .onDisappear {
+                coordinator.cancel()
             }
         }
-        .onDisappear {
-            task?.cancel()
+        .sheet(item: $coordinator.browser) { page in
+            OpenCodeBrowserSheet(url: page.url) {
+                coordinator.browserClosed()
+            }
+            .ignoresSafeArea()
+        }
+        .onChange(of: coordinator.phase) { _, phase in
+            if phase == .signedIn {
+                onSignedIn()
+            }
         }
         .confirmationDialog(
             "退出 OpenCode 登录？",
@@ -50,6 +55,47 @@ struct OpenCodeAuthSection: View {
         }
     }
 
+    @ViewBuilder
+    private var content: some View {
+        if coordinator.isSignedIn {
+            HStack {
+                Label("已登录 OpenCode", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Spacer(minLength: 8)
+                Button("退出登录", role: .destructive) {
+                    confirmingSignOut = true
+                }
+            }
+        } else {
+            switch coordinator.phase {
+            case .starting:
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在准备登录…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            case .waiting(let device):
+                waiting(device)
+            case .failed(let message):
+                loginButton
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            case .idle, .signedIn:
+                loginButton
+            }
+        }
+    }
+
+    private var loginButton: some View {
+        Button("登录 OpenCode") {
+            coordinator.start()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     private func waiting(_ device: OpenCodeAuth.DeviceCode) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("在浏览器里确认这段代码：")
@@ -59,7 +105,7 @@ struct OpenCodeAuthSection: View {
                 .font(.title3.monospaced())
                 .textSelection(.enabled)
             Button("打开浏览器") {
-                openURL(device.verificationURL)
+                coordinator.openBrowser()
             }
             HStack(spacing: 8) {
                 ProgressView()
@@ -71,35 +117,38 @@ struct OpenCodeAuthSection: View {
         .padding(.vertical, 4)
     }
 
-    private func login() {
-        failure = nil
-        task?.cancel()
-        task = Task {
-            do {
-                let device = try await OpenCodeAuth.shared.startSignIn()
-                try Task.checkCancellation()
-                self.device = device
-                openURL(device.verificationURL)
-                _ = try await OpenCodeAuth.shared.waitForApproval(device)
-                try Task.checkCancellation()
-                self.device = nil
-                signedIn = true
-                onSignedIn()
-            } catch is CancellationError {
-                self.device = nil
-            } catch {
-                self.device = nil
-                failure = error.localizedDescription
-            }
-        }
+    private func signOut() {
+        coordinator.signOut()
+        onSignedOut()
+    }
+}
+
+/// 用内置 Safari 视图完成设备码确认，避免跳去外部 Safari 后回不来。
+private struct OpenCodeBrowserSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onFinish: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onFinish: onFinish)
     }
 
-    private func signOut() {
-        task?.cancel()
-        OpenCodeAuth.shared.signOut()
-        signedIn = false
-        device = nil
-        failure = nil
-        onSignedOut()
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let controller = SFSafariViewController(url: url)
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+
+    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+        let onFinish: () -> Void
+
+        init(onFinish: @escaping () -> Void) {
+            self.onFinish = onFinish
+        }
+
+        func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+            onFinish()
+        }
     }
 }

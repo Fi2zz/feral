@@ -281,3 +281,5 @@ final class OpenCodeAuth {
         }
     }
 }
+
+extension OpenCodeAuth: OpenCodeAuthenticating {}
