@@ -67,7 +67,7 @@ help: ## 列出所有目标
 
 generate: $(TEAM_YML) ## project.yml → Feral.xcodeproj（工程无变化时跳过，免得重生成冲掉 Xcode 里的状态）
 	@mkdir -p .build
-	@{ shasum project.yml Packages/KimiKit/Package.swift $(TEAM_YML); find Feral FeralTests FeralUITests -type f | sort; } > .build/manifest.new
+	@{ shasum project.yml $(TEAM_YML); find Feral FeralTests FeralUITests -type f | sort; } > .build/manifest.new
 	@if [ -f $(SCHEME).xcodeproj/project.pbxproj ] && cmp -s .build/manifest.new .build/manifest.cur; then \
 		echo '工程无变化，跳过 xcodegen（要强制重建：rm -rf Feral.xcodeproj 后再跑）'; \
 	else \
@@ -102,9 +102,8 @@ test: test-package generate ## 模拟器上跑全部用例
 		-derivedDataPath $(DERIVED) \
 		| grep -E 'error:|✘|Test run with|Executed .* tests' || true
 
-test-package: ## 跑 StreamTTSCore 与 KimiKit 包单测
+test-package: ## 跑 StreamTTSCore 包单测（KimiKit 在独立仓库里测）
 	@swift test --package-path Packages/StreamTTSCore
-	@swift test --package-path Packages/KimiKit
 
 device-list: ## 列出 devicectl 能看到的设备
 	@xcrun devicectl list devices

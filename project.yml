@@ -52,7 +52,9 @@ packages:
   ConversationKit:
     path: Packages/ConversationKit
   KimiKit:
-    path: Packages/KimiKit
+    # Kimi Code 协议/认证/实时/状态包，独立仓库维护。
+    url: ssh://git@github.com/Fi2zz/KimiKit.git
+    exactVersion: "0.1.0"
 
 targets:
   Feral:

@@ -241,7 +241,7 @@ flowchart LR
 | Markdown | [MarkdownUI](https://github.com/gonzalezreal/swift-markdown-ui) 2.4.1 + [Highlightr](https://github.com/raspu/Highlightr) 2.3.0 |
 | 图表 | Pele（vendored，WKWebView，MIT） |
 | 语音播放 | StreamTTSCore（vendored，MIT） |
-| Kimi Code 协议 | KimiKit（本仓库本地 Swift 包，零第三方依赖，iOS 17+ / macOS 14+） |
+| Kimi Code 协议 | [KimiKit](https://github.com/Fi2zz/KimiKit)（独立 Swift 包，零第三方依赖，iOS 17+ / macOS 14+） |
 | DeepSeek 工具 | [DeepSeekTools](https://github.com/Fi2zz/deepseek_tools) 1.0.0 |
 | 工程 | XcodeGen + SPM |
 | 测试 | swift-testing + XCTest UI tests |
@@ -269,7 +269,6 @@ Feral/
 FeralTests/         swift-testing 用例
 FeralUITests/       UI 测试
 Packages/StreamTTSCore/  vendored 流式 PCM 播放核心（MIT）
-Packages/KimiKit/   Kimi Code 协议/认证/实时/状态/诊断与用量本地 Swift 包（零外部依赖）
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）
 docs/               设计、接入与安全文档
 ```
@@ -283,14 +282,14 @@ docs/               设计、接入与安全文档
 | `make help` | 列出全部目标 |
 | `make generate` | `project.yml` → `Feral.xcodeproj`；工程无变化时跳过 |
 | `make build` | 编译模拟器包 |
-| `make test` | 跑 StreamTTSCore + KimiKit 包单测 + 模拟器全部用例 |
+| `make test` | 跑 StreamTTSCore 包单测 + 模拟器全部用例 |
 | `make run` | 编译、安装到已连接的 iPhone、启动 |
 | `make install` / `make run-console` | 只安装 / 安装并以控制台方式启动 |
 | `make mock` / `make run-mock` | 起本机假 LLM 服务 / 模拟器指向它 |
 | `make mock-lan` / `make run-mock-device` | 真机联调（手机连不到 127.0.0.1） |
 | `make lan-ip` | 打印 Mac 的局域网地址 |
 | `make test-llm` / `make mock-fail` | 起假服务跑联调用例 / 固定返回 401 验错误提示 |
-| `make test-package` | 只跑 StreamTTSCore 与 KimiKit 包单测 |
+| `make test-package` | 只跑 StreamTTSCore 包单测 |
 | `make device-list` | 列出 devicectl 能看到的设备与当前签名团队 |
 | `make icon` | 重新生成 AppIcon |
 | `make clean` | 删除 `.build/` 与生成的 xcodeproj |
@@ -319,13 +318,14 @@ make run-mock-device MOCK_URL=http://192.168.x.x:8099/v1   # 终端 B
 
 `FeralTests/TestStore.swift` 整个测试进程只建一个 `ModelContainer`，用例之间清数据而不重建容器。原因是实测（Xcode 26.5 / iOS 26.5 模拟器）：同一进程内每新建一个容器就往里写数据，SwiftData 会以 `EXC_BREAKPOINT` 崩掉，XCTest 报成「Restarting after unexpected exit, crash, or test timeout」。新写用例请复用 `TestStore`，不要自己 `ModelContainer(...)`。
 
-`KimiKit` 是独立 Swift 包，可脱离模拟器直接在 macOS 上跑单测：
+`KimiKit` 是独立仓库（[Fi2zz/KimiKit](https://github.com/Fi2zz/KimiKit)），在它自己的 checkout 里可脱离模拟器直接在 macOS 上跑单测：
 
 ```bash
-swift test --package-path Packages/KimiKit
+git clone git@github.com:Fi2zz/KimiKit.git
+cd KimiKit && swift test
 ```
 
-当前包内包含 461 个测试、51 个 suite（约 1 秒），覆盖认证/传输、KAP REST、WebSocket 实时客户端、状态 reducer、转录映射、审批与工具展示、诊断、设备与用量服务；模块划分、公开 API 与设计约束见 [Packages/KimiKit/README.md](Packages/KimiKit/README.md)。
+当前包内包含 461 个测试、51 个 suite（约 1 秒），覆盖认证/传输、KAP REST、WebSocket 实时客户端、状态 reducer、转录映射、审批与工具展示、诊断、设备与用量服务；模块划分、公开 API 与设计约束见 [KimiKit README](https://github.com/Fi2zz/KimiKit#readme)。
 
 ### 工程约定
 
