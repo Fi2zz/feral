@@ -159,7 +159,7 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
     }
 
     var cursorIsNumericOrdinal: Bool { true }
-    var supportsFileFind: Bool { true }
+    var supportsFileFind: Bool { false }
     var supportsRawDownload: Bool { true }
     var supportsTurnDiff: Bool { true }
 

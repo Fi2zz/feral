@@ -231,6 +231,64 @@ struct KimiFilesTasksTests {
         #expect(searchQueries.last == "a.swift")
     }
 
+    @Test("文件树在 Kimi 下用 fs:list 懒加载而非 fs:search 空 query 结果")
+    @MainActor
+    func fileTreeUsesLazyListInsteadOfSearch() async throws {
+        installLazyFileTreeMock()
+        let client = client()
+        await client.focusSession("s1")
+        defer { _Concurrency.Task { await client.stopLive() } }
+        let defaults = UserDefaults(suiteName: "feral.kimitree.\(UUID().uuidString)") ?? .standard
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("feral-kimitree-\(UUID().uuidString)")
+        let store = RemoteMonitorStore(
+            server: testKimiServer(), api: client,
+            cache: RemoteCache(root: cacheDir),
+            defaults: defaults, persistServer: { _ in }, sleep: { _ in }
+        )
+        let model = RemoteFileTreeModel(store: store, directory: "/repo")
+        await model.load()
+        #expect(model.error == nil)
+        #expect(model.rows.map(\.node.name) == ["docs", "LICENSE"])
+
+        let docsNode = try #require(model.rows.first { $0.node.name == "docs" }?.node)
+        await model.toggle(docsNode)
+        #expect(model.error == nil)
+        #expect(model.rows.map(\.node.name) == ["docs", "guide.md", "LICENSE"])
+        let expandedDocs = try #require(model.rows.first { $0.node.name == "docs" }?.node)
+        #expect(model.sizeText(for: expandedDocs) != "0 KB")
+        #expect(!MockRemoteServer.requests.contains { $0.url?.path.hasSuffix("/fs:search") == true })
+    }
+
+    private func installLazyFileTreeMock() {
+        let itemsByPath = [
+            "/repo": #"[{"path":"docs","name":"docs","kind":"directory"},{"path":"LICENSE","name":"LICENSE","kind":"file"}]"#,
+            "/repo/docs": #"[{"path":"docs/guide.md","name":"guide.md","kind":"file"}]"#,
+        ]
+        let jsonRoutes = [
+            "/api/v1/meta": #"{"code":0,"data":{"product":"kimi-code-cli","server_version":"2.10.1","kimi_agent_protocol_version":"1.0.0","capabilities":{"fs_query":true}}}"#,
+            "/fs:search": #"{"code":0,"data":{"items":[{"path":"docs","name":"docs","kind":"directory"}],"truncated":false}}"#,
+        ]
+        MockRemoteServer.respond { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/api/v1/sessions/s1") {
+                return (200, Data(#"{"code":0,"data":{"id":"s1","cwd":"/repo","title":"A"}}"#.utf8))
+            }
+            if let route = jsonRoutes.first(where: { path.hasSuffix($0.key) }) {
+                return (200, Data(route.value.utf8))
+            }
+            if path.hasSuffix("/sessions/s1/fs:list") {
+                let raw = MockRemoteServer.body(of: request) ?? Data()
+                let json = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
+                guard let items = itemsByPath[json?["path"] as? String ?? ""] else {
+                    return (404, Data(#"{"code":40409}"#.utf8))
+                }
+                return (200, Data("{\"code\":0,\"data\":{\"items\":\(items),\"truncated\":false}}".utf8))
+            }
+            return (404, Data(#"{"code":40409,"msg":"not found"}"#.utf8))
+        }
+    }
+
     @Test("fileSize/sessionDiffFiles 不吞取消、401 与网络错误，仅可选不可用码返回 nil/[]")
     func fileOperationsPropagateErrors() async throws {
         let client = client()
