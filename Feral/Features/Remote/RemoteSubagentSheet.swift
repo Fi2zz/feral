@@ -1,3 +1,5 @@
+import FeralSharedVoice
+import FeralSharedCore
 import QuickLook
 import SwiftUI
 import UIKit

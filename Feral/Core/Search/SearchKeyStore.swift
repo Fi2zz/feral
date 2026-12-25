@@ -1,3 +1,4 @@
+import FeralSharedCore
 import Foundation
 
 /// 搜索提供商 Key 的存取门面。Key 只进钥匙串，不落文件。

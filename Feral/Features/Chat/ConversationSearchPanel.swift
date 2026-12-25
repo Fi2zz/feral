@@ -1,3 +1,4 @@
+import FeralSharedUI
 import SwiftUI
 
 /// Chat 搜索页：搜索所有会话正文，选中后回到调用方打开会话。

@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 设置页「存储」分组：占用展示与清理入口。

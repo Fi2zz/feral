@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 项目选择弹窗的内容状态：列表优先，其次是加载中、错误和空态。

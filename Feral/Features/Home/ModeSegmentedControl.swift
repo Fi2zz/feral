@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 根页的两种模式：本地会话 / 远程电脑。

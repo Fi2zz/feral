@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 通用订阅额度区。provider 只需提供 snapshot，加载、刷新、失败保留旧数据都在这里。

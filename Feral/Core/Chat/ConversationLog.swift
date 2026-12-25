@@ -1,3 +1,4 @@
+import FeralSharedCore
 import Foundation
 
 /// 一次会话的摘要。列表里显示它就是这些，标题取第一条用户消息。

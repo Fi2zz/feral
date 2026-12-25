@@ -1,3 +1,4 @@
+@testable import FeralSharedVoice
 import AVFoundation
 import DeepSeekTools
 import Foundation

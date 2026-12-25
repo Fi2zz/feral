@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 模型药丸：显示当前模型，点开模型选择面板。列表根页和 Chat 详情共用。

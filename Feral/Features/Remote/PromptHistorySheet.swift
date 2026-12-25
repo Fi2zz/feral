@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// Prompt 历史面板：搜索 + 本会话/全部过滤，点选仅放入草稿（绝不自动发送）。

@@ -1,3 +1,5 @@
+import FeralSharedVoice
+import FeralSharedCore
 import Foundation
 
 /// 搜索网关：DeepSeek 优先，空结果或失败回退 Exa，再回退 Parallel。

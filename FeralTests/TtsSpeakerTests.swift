@@ -1,3 +1,4 @@
+@testable import FeralSharedVoice
 import Foundation
 import StreamTTSCore
 import Testing

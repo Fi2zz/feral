@@ -51,6 +51,8 @@ packages:
     path: Packages/StreamTTSCore
   ConversationKit:
     path: Packages/ConversationKit
+  FeralShared:
+    path: Packages/FeralShared
   KimiKit:
     # Kimi Code 协议/认证/实时/状态包，独立仓库维护。
     url: ssh://git@github.com/Fi2zz/KimiKit.git
@@ -96,6 +98,12 @@ targets:
         product: StreamTTSCore
       - package: ConversationKit
         product: ConversationKit
+      - package: FeralShared
+        product: FeralSharedCore
+      - package: FeralShared
+        product: FeralSharedVoice
+      - package: FeralShared
+        product: FeralSharedUI
       - package: KimiKit
         product: KimiKit
     info:
@@ -134,6 +142,14 @@ targets:
       - path: FeralTests
     dependencies:
       - target: Feral
+      - package: FeralShared
+        product: FeralSharedCore
+      - package: FeralShared
+        product: FeralSharedVoice
+      - package: FeralShared
+        product: FeralSharedUI
+      - package: MarkdownUI
+        product: MarkdownUI
       - package: DeepSeekTools
         product: DeepSeekTools
       - package: StreamTTSCore

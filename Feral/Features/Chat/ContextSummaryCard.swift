@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 会话顶部的「前情摘要」折叠卡：收起时显示更新时间与摘要前 N 字，展开看全文，

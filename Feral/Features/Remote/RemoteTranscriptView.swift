@@ -1,3 +1,6 @@
+import FeralSharedUI
+import FeralSharedVoice
+import FeralSharedCore
 import KimiKit
 import MarkdownUI
 import SwiftUI

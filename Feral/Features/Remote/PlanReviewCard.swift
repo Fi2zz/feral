@@ -1,3 +1,4 @@
+import FeralSharedUI
 import MarkdownUI
 import SwiftUI
 

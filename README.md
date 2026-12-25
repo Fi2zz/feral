@@ -269,6 +269,7 @@ Feral/
 FeralTests/         swift-testing 用例
 FeralUITests/       UI 测试
 Packages/StreamTTSCore/  vendored 流式 PCM 播放核心（MIT）
+Packages/FeralShared/    P0 本地公共包（Core / Voice / UI 三个 target）
 tools/mock-kimi/    LLM 联调用的假服务（Python 标准库，无依赖）
 docs/               设计、接入与安全文档
 ```

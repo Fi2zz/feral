@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 电脑上正在运行的 shell；只看输出和停止。

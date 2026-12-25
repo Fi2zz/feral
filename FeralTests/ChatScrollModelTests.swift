@@ -1,3 +1,4 @@
+@testable import FeralSharedUI
 import CoreGraphics
 import Foundation
 import Testing

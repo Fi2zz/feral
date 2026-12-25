@@ -1,3 +1,4 @@
+import FeralSharedUI
 import SwiftUI
 
 /// 电脑会话搜索页：按关键词搜索电脑上的 session，行上带工作、未读等项目状态。

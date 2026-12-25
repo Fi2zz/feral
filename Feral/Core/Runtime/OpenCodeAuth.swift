@@ -1,3 +1,4 @@
+import FeralSharedCore
 import Foundation
 
 /// OpenCode Console 设备码登录。

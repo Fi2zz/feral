@@ -1,3 +1,4 @@
+import FeralSharedCore
 import Foundation
 
 /// 对话助手的 system prompt。

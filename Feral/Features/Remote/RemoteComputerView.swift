@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// Computer 根页：远程会话列表。顶栏、搜索、电脑级菜单由 HomeView 统一绘制。

@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// Chat 搜索的一条命中：会话标题、时间、命中片段。

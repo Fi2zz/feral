@@ -1,3 +1,5 @@
+import FeralSharedVoice
+import FeralSharedCore
 import SwiftUI
 
 /// 回答下方的喇叭：点一下朗读整条正文，再点停止。聊天流和远程电脑流共用。

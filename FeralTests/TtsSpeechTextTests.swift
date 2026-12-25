@@ -1,3 +1,4 @@
+@testable import FeralSharedVoice
 import Testing
 @testable import Feral
 

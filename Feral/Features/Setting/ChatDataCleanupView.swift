@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 聊天数据清理页：按会话多选，删整段会话或只清附件。

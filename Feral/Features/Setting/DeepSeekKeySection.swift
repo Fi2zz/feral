@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// DeepSeek API Key 区：语音识别、语音播报和智能搜索共用一把 Key，

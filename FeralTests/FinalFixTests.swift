@@ -1,3 +1,4 @@
+@testable import FeralSharedCore
 import Foundation
 import KimiKit
 import Testing

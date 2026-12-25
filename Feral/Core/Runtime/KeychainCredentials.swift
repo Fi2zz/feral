@@ -1,3 +1,4 @@
+import FeralSharedCore
 import Foundation
 import SwiftusCore
 import SwiftusCredentials

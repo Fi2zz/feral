@@ -1,3 +1,4 @@
+@testable import FeralSharedCore
 import Testing
 
 @testable import Feral

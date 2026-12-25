@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 typealias OpenCodeUsageLoadState = UsageLoadState<OpenCodeUsage>

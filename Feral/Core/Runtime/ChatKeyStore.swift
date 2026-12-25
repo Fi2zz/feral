@@ -1,3 +1,4 @@
+import FeralSharedCore
 import Foundation
 
 /// 各家 API Key 的存取门面。界面（MainActor）用它写钥匙串，

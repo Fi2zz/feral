@@ -1,3 +1,4 @@
+import FeralSharedCore
 import KimiKit
 import QuickLook
 import SwiftUI

@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 子代理运行时的粗略阶段。事件只来自主代理，足够画胶囊和面板。

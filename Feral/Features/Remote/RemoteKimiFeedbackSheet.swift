@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 点踩补充原因 sheet：6 个默认中文原因 chips + 选填说明（≤2000 字）。
