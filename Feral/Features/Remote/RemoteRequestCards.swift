@@ -363,8 +363,10 @@ struct RemoteFormCard: View {
                     .accessibilityLabel("收起表单")
             }
 
-            Text(form.title)
-                .font(.callout.weight(.medium))
+            if RemoteRequestPresentation.showsFormTitle(form) {
+                Text(form.title)
+                    .font(.callout.weight(.semibold))
+            }
 
             ForEach(form.fields) { field in
                 fieldView(field)
@@ -388,7 +390,7 @@ struct RemoteFormCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.thinMaterial, in: .rect(cornerRadius: 16))
+        .background(.regularMaterial, in: .rect(cornerRadius: 16))
     }
 
     private var canSubmit: Bool {
@@ -434,8 +436,8 @@ struct RemoteFormCard: View {
             if let title = field.title, !title.isEmpty {
                 HStack(spacing: 4) {
                     Text(title)
-                        .font(.caption.weight(.medium))
-                    if field.required == true {
+                        .font(.subheadline.weight(.semibold))
+                    if RemoteRequestPresentation.showsRequiredBadge(form: form, field: field) {
                         Text("必填")
                             .font(.caption2)
                             .foregroundStyle(.red)
@@ -569,9 +571,10 @@ struct RemoteFormCard: View {
                     .frame(width: 20, alignment: .center)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.label)
-                        .font(.callout.weight(.semibold))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let description = option.description?.trimmingCharacters(
                         in: .whitespacesAndNewlines
                     ), !description.isEmpty {

@@ -193,6 +193,22 @@ nonisolated enum RemoteRequestPresentation {
         nonBlank(field.otherLabel) ?? "其他"
     }
 
+    /// 外层标题与字段题干重复（如 Kimi 首题题干作 form.title）时不重复展示；折叠胶囊仍用 form.title。
+    static func showsFormTitle(_ form: RemoteFormRequest) -> Bool {
+        guard let title = nonBlank(form.title) else { return false }
+        return !form.fields.contains { nonBlank($0.title) == title }
+    }
+
+    /// Kimi 提问可单题跳过、部分作答即可提交，不标「必填」；OpenCode 表单保持原语义。
+    static func showsRequiredBadge(form: RemoteFormRequest, field: RemoteFormField) -> Bool {
+        !form.isQuestion && field.required == true
+    }
+
+    /// 底部 safeAreaInset 内的待处理列表高度上限，避免多题长文本撑爆屏幕压缩 VStack。
+    static func pendingListMaxHeight(screenHeight: CGFloat) -> CGFloat {
+        min(380, max(220, screenHeight * 0.42))
+    }
+
     /// 提取完整命令文本（Kimi `command` display 的 `command`）；非命令类返回 nil。
     static func commandText(for request: RemotePermissionRequest) -> String? {
         if let raw = request.originalToolInput,

@@ -312,6 +312,56 @@ struct RemoteKimiRequestPresentationTests {
         #expect(RemoteRequestPresentation.otherLabel(for: defaultField) == "其他")
     }
 
+    @Test("提问展开卡题干去重：与字段题干相同时不重复显示外层标题")
+    func formTitleVisibility() {
+        let field = RemoteFormField(
+            key: "q1", type: .string, title: "次数怎么录入", description: nil, required: true,
+            options: nil, custom: true, defaultValue: nil
+        )
+        let duplicate = RemoteFormRequest(
+            id: "f1", sessionID: "s1", title: "次数怎么录入",
+            fields: [field], metadata: ["kind": "question"]
+        )
+        #expect(!RemoteRequestPresentation.showsFormTitle(duplicate))
+
+        let independent = RemoteFormRequest(
+            id: "f2", sessionID: "s1", title: "  请确认配置  ",
+            fields: [field], metadata: ["kind": "question"]
+        )
+        #expect(RemoteRequestPresentation.showsFormTitle(independent))
+
+        let blank = RemoteFormRequest(
+            id: "f3", sessionID: "s1", title: "   ",
+            fields: [field], metadata: ["kind": "question"]
+        )
+        #expect(!RemoteRequestPresentation.showsFormTitle(blank))
+    }
+
+    @Test("必填角标只对非提问表单展示，可跳过的 Kimi 提问不标必填")
+    func requiredBadgeVisibility() {
+        let requiredField = RemoteFormField(
+            key: "q1", type: .string, title: "题干", description: nil, required: true,
+            options: nil, custom: true, defaultValue: nil
+        )
+        let optionalField = RemoteFormField(
+            key: "q2", type: .string, title: "选填", description: nil, required: false,
+            options: nil, custom: true, defaultValue: nil
+        )
+        #expect(!RemoteRequestPresentation.showsRequiredBadge(
+            form: form(fields: [requiredField]), field: requiredField
+        ))
+        let legacyForm = form(fields: [requiredField, optionalField], metadata: nil)
+        #expect(RemoteRequestPresentation.showsRequiredBadge(form: legacyForm, field: requiredField))
+        #expect(!RemoteRequestPresentation.showsRequiredBadge(form: legacyForm, field: optionalField))
+    }
+
+    @Test("待处理请求列表最大高度限制在屏幕 42% 且夹在 220...380")
+    func pendingListMaxHeightBounds() {
+        #expect(RemoteRequestPresentation.pendingListMaxHeight(screenHeight: 500) == 220)
+        #expect(RemoteRequestPresentation.pendingListMaxHeight(screenHeight: 800) == 336)
+        #expect(RemoteRequestPresentation.pendingListMaxHeight(screenHeight: 1200) == 380)
+    }
+
     // MARK: 提问编码 / 跳过
 
     @Test("提问表单提交剔除跳过与空答案，未答题目由桥编码 skipped")
