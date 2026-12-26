@@ -1,10 +1,29 @@
 import SwiftUI
 
-/// composer 上方「项目」胶囊向上弹出的浮层菜单，样式对齐 Kimi「选择项目开始对话」浮层。
-/// 外层负责在根视图 overlay 挂载并传入胶囊的全局 frame 以精确贴合位置。
+enum RemoteProjectMenuLayout {
+    static let cardWidth: CGFloat = 280
+
+    static func cardWidth(in containerWidth: CGFloat) -> CGFloat {
+        min(cardWidth, max(0, containerWidth - 32))
+    }
+
+    static func belowAnchorOrigin(
+        containerWidth: CGFloat,
+        anchorMaxX: CGFloat,
+        anchorMaxY: CGFloat
+    ) -> CGPoint {
+        let width = cardWidth(in: containerWidth)
+        let maxLeading = max(12, containerWidth - width - 12)
+        let x = min(maxLeading, max(12, anchorMaxX - width))
+        return CGPoint(x: x, y: max(12, anchorMaxY + 8))
+    }
+}
+
+/// 「选择项目开始对话」浮层：可从底栏向上弹出，或从右上角新会话按钮下方弹出。
 struct RemoteProjectMenuOverlay: View {
     let store: RemoteMonitorStore
     let anchorFrame: CGRect
+    var showsBelowAnchor: Bool = false
     let onDismiss: () -> Void
     let onSessionCreated: (RemoteSession) -> Void
     let onNewProject: () -> Void
@@ -20,9 +39,6 @@ struct RemoteProjectMenuOverlay: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let originY = proxy.frame(in: .global).minY
-            let leading = max(12, anchorFrame.minX - proxy.frame(in: .global).minX)
-            let bottomHeight = max(0, anchorFrame.minY - originY - 8)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(0.08)
                     .ignoresSafeArea()
@@ -30,19 +46,40 @@ struct RemoteProjectMenuOverlay: View {
                     .onTapGesture { onDismiss() }
                     .accessibilityIdentifier("remote.projectMenuScrim")
 
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    menuCard
-                        .frame(width: min(280, proxy.size.width - 32))
-                        .shadow(color: .black.opacity(0.12), radius: 20, x: 0, y: 6)
-                }
-                .frame(height: bottomHeight, alignment: .bottom)
-                .padding(.leading, leading)
+                menuPositioned(in: proxy)
             }
         }
         .onAppear {
             guard store.projects.isEmpty else { return }
             _Concurrency.Task { await store.loadProjects() }
+        }
+    }
+
+    @ViewBuilder
+    private func menuPositioned(in proxy: GeometryProxy) -> some View {
+        let global = proxy.frame(in: .global)
+        let width = RemoteProjectMenuLayout.cardWidth(in: proxy.size.width)
+        if showsBelowAnchor {
+            let origin = RemoteProjectMenuLayout.belowAnchorOrigin(
+                containerWidth: proxy.size.width,
+                anchorMaxX: anchorFrame.maxX - global.minX,
+                anchorMaxY: anchorFrame.maxY - global.minY
+            )
+            menuCard
+                .frame(width: width)
+                .shadow(color: .black.opacity(0.12), radius: 20, x: 0, y: 6)
+                .offset(x: origin.x, y: origin.y)
+        } else {
+            let leading = max(12, anchorFrame.minX - global.minX)
+            let bottomHeight = max(0, anchorFrame.minY - global.minY - 8)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                menuCard
+                    .frame(width: width)
+                    .shadow(color: .black.opacity(0.12), radius: 20, x: 0, y: 6)
+            }
+            .frame(height: bottomHeight, alignment: .bottom)
+            .padding(.leading, leading)
         }
     }
 

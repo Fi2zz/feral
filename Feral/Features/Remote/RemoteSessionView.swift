@@ -26,9 +26,9 @@ struct RemoteSessionView: View {
     @State private var uploadTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
-    @State private var isShowingNewSession = false
+    @State private var isShowingWorktreeSheet = false
     @State private var showingProjectMenu = false
-    @State private var projectCapsuleFrame: CGRect = .zero
+    @State private var newSessionButtonFrame: CGRect = .zero
     @State private var showingCreateProjectForm = false
     @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
@@ -46,7 +46,6 @@ struct RemoteSessionView: View {
     /// 手动重连时先占住菊花：连接可能瞬时成功/失败，否则 loading 一帧都看不到。
     @State private var isRetrying = false
     @State private var isShowingModelPicker = false
-    @State private var isShowingThinkingSheet = false
     @State private var isShowingPermissionSheet = false
     @State private var pendingAutoPermissionConfirm = false
     @State private var showingAutoPermissionConfirm = false
@@ -275,14 +274,6 @@ struct RemoteSessionView: View {
                 .presentationDragIndicator(.visible)
             }
         }
-        .sheet(isPresented: $isShowingNewSession) {
-            RemoteProjectPickerSheet(store: store) { created in
-                isShowingNewSession = false
-                onSessionCreated(created)
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-        }
         .sheet(isPresented: $showingCreateProjectForm) {
             NavigationStack {
                 RemoteProjectCreateForm(store: store) { created in
@@ -302,7 +293,8 @@ struct RemoteSessionView: View {
             if showingProjectMenu {
                 RemoteProjectMenuOverlay(
                     store: store,
-                    anchorFrame: projectCapsuleFrame,
+                    anchorFrame: newSessionButtonFrame,
+                    showsBelowAnchor: true,
                     onDismiss: { showingProjectMenu = false },
                     onSessionCreated: { created in onSessionCreated(created) },
                     onNewProject: { showingCreateProjectForm = true }
@@ -345,14 +337,8 @@ struct RemoteSessionView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingThinkingSheet) {
-            KimiThinkingSheet(
-                options: currentModelInfo?.variants ?? [],
-                selected: currentThinkingValue,
-                onSelect: { option in
-                    _Concurrency.Task { await store.switchThinkingEffort(option) }
-                }
-            )
+        .sheet(isPresented: $isShowingWorktreeSheet) {
+            worktreeSheetContent
         }
         .sheet(isPresented: $isShowingPermissionSheet, onDismiss: {
             if pendingAutoPermissionConfirm {
@@ -792,13 +778,23 @@ struct RemoteSessionView: View {
 
         ToolbarItem(placement: .topBarTrailing) {
             Button {
-                isShowingNewSession = true
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showingProjectMenu.toggle()
+                }
             } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onChange(of: geo.frame(in: .global), initial: true) { _, frame in
+                                    newSessionButtonFrame = frame
+                                }
+                        }
+                    )
             }
             .buttonStyle(.plain)
             .disabled(store.phase != .connected)
@@ -1079,7 +1075,7 @@ struct RemoteSessionView: View {
         quickLookURL = nil
         previewTemp.cleanup()
         isShowingModelPicker = false
-        isShowingThinkingSheet = false
+        isShowingWorktreeSheet = false
         isShowingPermissionSheet = false
         pendingAutoPermissionConfirm = false
         showingAutoPermissionConfirm = false
@@ -1099,7 +1095,6 @@ struct RemoteSessionView: View {
         isShowingContextSheet = false
         sessionWarnings = []
         pendingUndoMessage = nil
-        isShowingNewSession = false
         showingProjectMenu = false
         openedSubagent = nil
         openedBtw = nil
@@ -1311,6 +1306,17 @@ struct RemoteSessionView: View {
                     .disabled(store.phase != .connected)
                     .accessibilityIdentifier("remote.gitChangesMenu")
                 }
+                if let worktree = liveSession.worktreeDetail {
+                    Button {
+                        isShowingWorktreeSheet = true
+                    } label: {
+                        Label(
+                            "工作树 · \(KimiWorktreePresentation.statusTitle(worktree))",
+                            systemImage: "arrow.triangle.branch"
+                        )
+                    }
+                    .accessibilityIdentifier("remote.worktreeMenu")
+                }
                 if store.swarmModeSupported {
                     Toggle(isOn: Binding(
                         get: { store.swarmModeEnabled },
@@ -1322,6 +1328,7 @@ struct RemoteSessionView: View {
                 }
             }
             if store.supportsKimiInteractions {
+                runControlsMenuSection
                 Section("上下文与技能") {
                     Button {
                         openBtw(question: nil)
@@ -1347,6 +1354,7 @@ struct RemoteSessionView: View {
                     } label: {
                         Label("命令与技能", systemImage: "terminal")
                     }
+                    .accessibilityIdentifier("remote.kimi.commands")
                     Button {
                         isShowingPromptHistory = true
                     } label: {
@@ -1447,6 +1455,91 @@ struct RemoteSessionView: View {
         .accessibilityLabel("会话信息")
     }
 
+    @ViewBuilder
+    private var runControlsMenuSection: some View {
+        Section("运行与权限") {
+            Button {
+                isShowingPermissionSheet = true
+            } label: {
+                Label(
+                    "权限 · \(KimiPermissionModeOption.title(for: store.currentPermissionMode))",
+                    systemImage: "lock.shield"
+                )
+            }
+            .accessibilityIdentifier("remote.kimi.permission")
+
+            Toggle(isOn: Binding(
+                get: { store.currentPlanMode == true },
+                set: { enabled in _Concurrency.Task { await store.setPlanMode(enabled) } }
+            )) {
+                Label("计划模式", systemImage: "checklist")
+            }
+            .accessibilityIdentifier("remote.kimi.plan")
+
+            if let progress = RemoteTodoFormatting.progressText(store.currentTodos) {
+                Button {
+                    isShowingTodoSheet = true
+                } label: {
+                    Label(progress, systemImage: "list.bullet.clipboard")
+                }
+                .accessibilityIdentifier("remote.todoMenu")
+            }
+
+            if isSessionWorking {
+                Menu {
+                    runningSendModeMenuButton(title: "插话", value: "steer")
+                    runningSendModeMenuButton(title: "排队", value: "queue")
+                } label: {
+                    Label(
+                        "插话/排队 · \(runningSendMode == "steer" ? "插话" : "排队")",
+                        systemImage: "arrow.right.arrow.left"
+                    )
+                }
+                .accessibilityIdentifier("remote.runningSendModeMenu")
+            }
+        }
+    }
+
+    private func runningSendModeMenuButton(title: String, value: String) -> some View {
+        Button {
+            runningSendMode = value
+        } label: {
+            if runningSendMode == value {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var worktreeSheetContent: some View {
+        if let worktree = liveSession.worktreeDetail {
+            NavigationStack {
+                ScrollView {
+                    WorktreeStatusCard(
+                        store: store,
+                        session: liveSession,
+                        worktree: worktree
+                    ) { text in
+                        isShowingWorktreeSheet = false
+                        appendDraftBelow(text)
+                    }
+                    .padding(16)
+                }
+                .navigationTitle("工作树")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        CloseButton { isShowingWorktreeSheet = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
     private var isCurrentSessionArchived: Bool {
         store.archivedSessions.contains { $0.id == session.id }
     }
@@ -1499,42 +1592,6 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
-        if let worktree = liveSession.worktreeDetail {
-            WorktreeStatusCard(
-                store: store,
-                session: liveSession,
-                worktree: worktree
-            ) { text in
-                appendDraftBelow(text)
-            }
-            .padding(.horizontal, 12)
-        }
-
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                showingProjectMenu.toggle()
-            }
-        } label: {
-            Label("项目", systemImage: "folder")
-                .font(.subheadline)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.secondary.opacity(0.1), in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .disabled(store.phase != .connected)
-        .accessibilityIdentifier("remote.composerProjectCapsule")
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onChange(of: geo.frame(in: .global), initial: true) { _, frame in
-                        projectCapsuleFrame = frame
-                    }
-            }
-        )
-
         if store.capabilities.subagentSessions {
             let summary = store.subagentBarSummary
             if summary.waiting > 0 || summary.active > 0 {
@@ -1795,153 +1852,8 @@ struct RemoteSessionView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
                 }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        if let model = currentModelInfo, !model.variants.isEmpty {
-                            Button {
-                                isShowingThinkingSheet = true
-                            } label: {
-                                chipLabel(
-                                    "思考 · \(KimiCommandRouter.thinkingTitle(currentThinkingValue))",
-                                    systemImage: "sparkles"
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("remote.kimi.thinking")
-                        }
-
-                        Button {
-                            isShowingPermissionSheet = true
-                        } label: {
-                            chipLabel(
-                                "权限 · \(KimiPermissionModeOption.title(for: store.currentPermissionMode))",
-                                systemImage: "lock.shield"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("remote.kimi.permission")
-
-                        planChip
-
-                        Button {
-                            isShowingCommandsSheet = true
-                        } label: {
-                            chipLabel("命令与技能", systemImage: "terminal")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("remote.kimi.commands")
-
-                        if store.kimiExperimentalTowerEnabled {
-                            towerChip
-                        }
-
-                        if !store.currentTodos.isEmpty {
-                            TodoProgressCapsule(items: store.currentTodos) {
-                                isShowingTodoSheet = true
-                            }
-                        }
-
-                        if let usage = store.contextUsage {
-                            contextChip(usage: usage)
-                        }
-
-                        if isSessionWorking {
-                            runningSendModeControl
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                }
             }
         }
-    }
-
-    private func chipLabel(
-        _ title: String, systemImage: String, active: Bool = false, tint: Color = .secondary
-    ) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .foregroundStyle(active ? tint : Color.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                active ? tint.opacity(0.16) : Color.secondary.opacity(0.1),
-                in: Capsule()
-            )
-    }
-
-    private func contextChip(usage: RemoteContextUsage) -> some View {
-        let percent = RemoteContextFormatting.percent(
-            used: usage.tokens, limit: store.contextLimit
-        )
-        let tint: Color = (percent ?? 0) >= 95
-            ? .red : ((percent ?? 0) >= 80 ? .orange : .secondary)
-        return Button {
-            isShowingContextSheet = true
-        } label: {
-            chipLabel(
-                RemoteContextFormatting.chipTitle(
-                    used: usage.tokens, limit: store.contextLimit
-                ),
-                systemImage: "gauge.with.dots.needle.67percent",
-                active: (percent ?? 0) >= 80,
-                tint: tint
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(contextAccessibilityLabel)
-        .accessibilityIdentifier("remote.kimi.context")
-    }
-
-    private var planChip: some View {
-        let active = store.currentPlanMode == true
-        return Button {
-            _Concurrency.Task { await store.setPlanMode(!active) }
-        } label: {
-            chipLabel("计划", systemImage: "checklist", active: active, tint: .indigo)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("计划模式")
-        .accessibilityValue(active ? "已开启" : "已关闭")
-        .accessibilityIdentifier("remote.kimi.plan")
-    }
-
-    private var towerChip: some View {
-        let active = store.currentTowerMode == true
-        return Button {
-            _Concurrency.Task { await store.setTowerMode(!active) }
-        } label: {
-            chipLabel("Tower", systemImage: "square.stack.3d.down.right", active: active, tint: .purple)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("remote.kimi.tower")
-    }
-
-    private var runningSendModeControl: some View {
-        HStack(spacing: 2) {
-            runningSendModeButton("插话", value: "steer")
-            runningSendModeButton("排队", value: "queue")
-        }
-        .padding(2)
-        .background(.secondary.opacity(0.1), in: Capsule())
-        .accessibilityIdentifier("remote.runningSendMode")
-    }
-
-    private func runningSendModeButton(_ title: String, value: String) -> some View {
-        let active = runningSendMode == value
-        return Button {
-            runningSendMode = value
-        } label: {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(active ? Color.primary : Color.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(active ? Color(uiColor: .systemBackground) : Color.clear, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var composer: some View {
