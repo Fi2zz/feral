@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import Testing
 
@@ -72,28 +71,5 @@ struct RemoteProjectPickerRefreshTests {
 
         #expect(!didLoad)
         #expect(!isRefreshing)
-    }
-}
-
-@Suite("项目菜单浮层落点")
-struct RemoteProjectMenuLayoutTests {
-    @Test("从右上角按钮下方弹出：右缘对齐按钮且不超出屏幕左右边距")
-    func belowTopRightAnchorClampsInsideScreen() {
-        let origin = RemoteProjectMenuLayout.belowAnchorOrigin(
-            containerWidth: 393, anchorMaxX: 370, anchorMaxY: 120
-        )
-        #expect(origin.x == 90)
-        #expect(origin.y == 128)
-
-        let narrow = RemoteProjectMenuLayout.belowAnchorOrigin(
-            containerWidth: 300, anchorMaxX: 295, anchorMaxY: 100
-        )
-        #expect(narrow.x == 20)
-        #expect(narrow.x + RemoteProjectMenuLayout.cardWidth(in: 300) <= 288)
-
-        let clampedLeft = RemoteProjectMenuLayout.belowAnchorOrigin(
-            containerWidth: 393, anchorMaxX: 20, anchorMaxY: 100
-        )
-        #expect(clampedLeft.x == 12)
     }
 }

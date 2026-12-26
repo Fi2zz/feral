@@ -27,8 +27,7 @@ struct RemoteSessionView: View {
     @State private var isPickingPhotos = false
     @State private var isPickingRemoteFiles = false
     @State private var isShowingWorktreeSheet = false
-    @State private var showingProjectMenu = false
-    @State private var newSessionButtonFrame: CGRect = .zero
+    @State private var creatingProjectKey: String?
     @State private var showingCreateProjectForm = false
     @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
@@ -288,19 +287,6 @@ struct RemoteSessionView: View {
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
-        }
-        .overlay {
-            if showingProjectMenu {
-                RemoteProjectMenuOverlay(
-                    store: store,
-                    anchorFrame: newSessionButtonFrame,
-                    showsBelowAnchor: true,
-                    onDismiss: { showingProjectMenu = false },
-                    onSessionCreated: { created in onSessionCreated(created) },
-                    onNewProject: { showingCreateProjectForm = true }
-                )
-                .transition(.opacity)
-            }
         }
         .sheet(isPresented: formSheetPresented) {
             pendingFormSheetContent
@@ -777,29 +763,7 @@ struct RemoteSessionView: View {
         }
 
         ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    showingProjectMenu.toggle()
-                }
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear
-                                .onChange(of: geo.frame(in: .global), initial: true) { _, frame in
-                                    newSessionButtonFrame = frame
-                                }
-                        }
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(store.phase != .connected)
-            .accessibilityLabel("新会话")
-            .accessibilityIdentifier("remote.newSession")
+            newSessionMenu
         }
 
         ToolbarItem(placement: .topBarTrailing) {
@@ -1095,7 +1059,6 @@ struct RemoteSessionView: View {
         isShowingContextSheet = false
         sessionWarnings = []
         pendingUndoMessage = nil
-        showingProjectMenu = false
         openedSubagent = nil
         openedBtw = nil
         isRetrying = false
@@ -1239,6 +1202,86 @@ struct RemoteSessionView: View {
             return String(format: "%.0fk", Double(value) / 1_000)
         }
         return "\(value)"
+    }
+
+    private var orderedProjects: [RemoteProject] {
+        RemoteProjectOrdering.ordered(
+            projects: store.projects, pinned: store.pinnedProjectIDs
+        )
+    }
+
+    private var newSessionMenu: some View {
+        Menu {
+            Section {
+                if orderedProjects.isEmpty {
+                    Text("暂无项目")
+                } else {
+                    ForEach(orderedProjects) { project in
+                        Button {
+                            createSession(in: project)
+                        } label: {
+                            Label(project.displayName, systemImage: "folder")
+                        }
+                        .disabled(creatingProjectKey != nil)
+                    }
+                }
+            }
+            Section {
+                Button {
+                    showingCreateProjectForm = true
+                } label: {
+                    Label("新建项目", systemImage: "folder.badge.plus")
+                }
+                Button {
+                    createSessionWithoutProject()
+                } label: {
+                    Label("不使用项目", systemImage: "folder.badge.minus")
+                }
+                .disabled(creatingProjectKey != nil)
+            }
+        } label: {
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: 18, weight: .medium))
+        }
+        .disabled(store.phase != .connected)
+        .accessibilityLabel("新会话")
+        .accessibilityIdentifier("remote.newSession")
+        .onAppear {
+            guard store.projects.isEmpty else { return }
+            _Concurrency.Task { await store.loadProjects() }
+        }
+    }
+
+    private func createSession(in project: RemoteProject) {
+        guard creatingProjectKey == nil else { return }
+        creatingProjectKey = project.id
+        _Concurrency.Task {
+            let created = await store.createSession(directory: project.directory)
+            await MainActor.run {
+                creatingProjectKey = nil
+                if let created {
+                    onSessionCreated(created)
+                } else {
+                    showToast(store.sessionActionError ?? "创建会话失败。")
+                }
+            }
+        }
+    }
+
+    private func createSessionWithoutProject() {
+        guard creatingProjectKey == nil else { return }
+        creatingProjectKey = "__none__"
+        _Concurrency.Task {
+            let created = await store.createSessionWithoutProject()
+            await MainActor.run {
+                creatingProjectKey = nil
+                if let created {
+                    onSessionCreated(created)
+                } else {
+                    showToast(store.sessionActionError ?? "创建会话失败。")
+                }
+            }
+        }
     }
 
     private var moreMenu: some View {
