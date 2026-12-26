@@ -1,3 +1,4 @@
+import FeralSharedCore
 import SwiftUI
 
 /// 新会话项目选择面板：与模型选择面板一致的 popover 结构，列表滚动、底部动作固定。
@@ -6,10 +7,10 @@ struct RemoteProjectPickerPanel: View {
     let projects: [RemoteProject]
     @Binding var isPresented: Bool
     let onSessionCreated: (RemoteSession) -> Void
-    let onNewProject: () -> Void
 
     @State private var creatingKey: String?
     @State private var errorMessage: String?
+    @State private var showingCreateForm = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +27,22 @@ struct RemoteProjectPickerPanel: View {
             Button("好", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+        .sheet(isPresented: $showingCreateForm) {
+            NavigationStack {
+                RemoteProjectCreateForm(store: store) { created in
+                    showingCreateForm = false
+                    isPresented = false
+                    onSessionCreated(created)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        CloseButton { showingCreateForm = false }
+                    }
+                }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -86,8 +103,7 @@ struct RemoteProjectPickerPanel: View {
                 icon: "folder.badge.plus",
                 key: "__new__"
             ) {
-                isPresented = false
-                onNewProject()
+                showingCreateForm = true
             }
 
             actionRow(

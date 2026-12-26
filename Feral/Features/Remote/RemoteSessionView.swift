@@ -28,7 +28,6 @@ struct RemoteSessionView: View {
     @State private var isPickingRemoteFiles = false
     @State private var isShowingWorktreeSheet = false
     @State private var isShowingProjectPanel = false
-    @State private var showingCreateProjectForm = false
     @State private var isBrowsingProjectFiles = false
     @State private var isImportingRemoteFiles = false
     @State private var previewFile: String?
@@ -272,21 +271,6 @@ struct RemoteSessionView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
-        }
-        .sheet(isPresented: $showingCreateProjectForm) {
-            NavigationStack {
-                RemoteProjectCreateForm(store: store) { created in
-                    showingCreateProjectForm = false
-                    onSessionCreated(created)
-                }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        CloseButton { showingCreateProjectForm = false }
-                    }
-                }
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: formSheetPresented) {
             pendingFormSheetContent
@@ -1230,8 +1214,7 @@ struct RemoteSessionView: View {
                 store: store,
                 projects: orderedProjects,
                 isPresented: $isShowingProjectPanel,
-                onSessionCreated: { onSessionCreated($0) },
-                onNewProject: { showingCreateProjectForm = true }
+                onSessionCreated: { onSessionCreated($0) }
             )
             .presentationCompactAdaptation(.popover)
         }
