@@ -1213,6 +1213,19 @@ struct RemoteSessionView: View {
     private var newSessionMenu: some View {
         Menu {
             Section {
+                Button {
+                    showingCreateProjectForm = true
+                } label: {
+                    Label("新建项目", systemImage: "folder.badge.plus")
+                }
+                Button {
+                    createSessionWithoutProject()
+                } label: {
+                    Label("不使用项目", systemImage: "folder.badge.minus")
+                }
+                .disabled(creatingProjectKey != nil)
+            }
+            Section {
                 if orderedProjects.isEmpty {
                     Text("暂无项目")
                 } else {
@@ -1225,19 +1238,6 @@ struct RemoteSessionView: View {
                         .disabled(creatingProjectKey != nil)
                     }
                 }
-            }
-            Section {
-                Button {
-                    showingCreateProjectForm = true
-                } label: {
-                    Label("新建项目", systemImage: "folder.badge.plus")
-                }
-                Button {
-                    createSessionWithoutProject()
-                } label: {
-                    Label("不使用项目", systemImage: "folder.badge.minus")
-                }
-                .disabled(creatingProjectKey != nil)
             }
         } label: {
             Image(systemName: "square.and.pencil")
