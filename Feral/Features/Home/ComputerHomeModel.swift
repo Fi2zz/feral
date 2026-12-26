@@ -10,21 +10,26 @@ final class ComputerHomeModel {
 
     private let serverStore: RemoteServerStore
     private let defaults: UserDefaults
+    private let makeStore: @MainActor (RemoteServer) -> RemoteMonitorStore
     private(set) var computers: [RemoteServer] = []
     private(set) var currentComputerID: String?
     private(set) var store: RemoteMonitorStore?
     let statusStore: RemoteComputerStatusStore
+    private var storeSwitchTask: Task<Void, Never>?
+    private var storeSwitchGeneration = 0
 
     var path: [RemoteSession] = []
 
     init(
         serverStore: RemoteServerStore = RemoteServerStore(),
         defaults: UserDefaults = .standard,
-        statusStore: RemoteComputerStatusStore? = nil
+        statusStore: RemoteComputerStatusStore? = nil,
+        makeStore: @escaping @MainActor (RemoteServer) -> RemoteMonitorStore = { RemoteMonitorStore(server: $0) }
     ) {
         self.serverStore = serverStore
         self.defaults = defaults
         self.statusStore = statusStore ?? RemoteComputerStatusStore()
+        self.makeStore = makeStore
         self.currentComputerID = defaults.string(forKey: Self.currentComputerKey)
     }
 
@@ -48,13 +53,10 @@ final class ComputerHomeModel {
         persistCurrentComputer()
         path = []
         prepareStore()
-        refreshStatuses()
     }
 
     func add(_ server: RemoteServer) {
-        load()
         select(server)
-        refreshStatuses()
     }
 
     func remove(_ server: RemoteServer) {
@@ -68,7 +70,6 @@ final class ComputerHomeModel {
         load()
         path = []
         prepareStore()
-        refreshStatuses()
     }
 
     /// 重新读取 Keychain 中的电脑列表并同步当前 store（设备管理改名/移除/停用/切换后调用）。
@@ -83,8 +84,9 @@ final class ComputerHomeModel {
     }
 
     func refreshStatuses() {
+        let targets = currentComputer.map { [$0] } ?? []
         _Concurrency.Task {
-            await statusStore.refresh(servers: computers)
+            await statusStore.refresh(servers: targets)
         }
     }
 
@@ -114,6 +116,26 @@ final class ComputerHomeModel {
     }
 
     private func prepareStore() {
-        store = RemoteStoreLifecycle.replace(store, server: currentComputer)
+        let target = currentComputer
+        if let current = store, current.server.id == target?.id { return }
+        if store == nil, storeSwitchTask == nil {
+            store = target.map { makeStore($0) }
+            return
+        }
+        storeSwitchGeneration += 1
+        let generation = storeSwitchGeneration
+        let previousSwitch = storeSwitchTask
+        let oldStore = store
+        oldStore?.beginShutdown()
+        storeSwitchTask = _Concurrency.Task { @MainActor [weak self] in
+            await previousSwitch?.value
+            await oldStore?.shutdown()
+            guard let self, generation == self.storeSwitchGeneration else { return }
+            guard let target else {
+                self.store = nil
+                return
+            }
+            self.store = self.makeStore(target)
+        }
     }
 }

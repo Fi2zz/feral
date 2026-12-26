@@ -399,8 +399,14 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     }
 
     private(set) var stopLiveCalls = 0
+    var stopLiveDelayMilliseconds = 0
+    private(set) var stopLiveFinished = false
 
     func stopLive() async {
         stopLiveCalls += 1
+        if stopLiveDelayMilliseconds > 0 {
+            try? await Task.sleep(for: .milliseconds(stopLiveDelayMilliseconds))
+        }
+        stopLiveFinished = true
     }
 }

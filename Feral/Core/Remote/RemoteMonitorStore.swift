@@ -259,6 +259,8 @@ final class RemoteMonitorStore {
     private var generation = 0
     private var retryAttempt = 0
     private var isVisible = true
+    private var isShutDown = false
+    private var shutdownTask: Task<Void, Never>?
     /// WS 单调修订计数：HTTP loadDetail / refresh 发起前捕获，返回后若已变化则跳过旧快照覆盖。
     private var detailRevision = 0
     private var listRevision = 0
@@ -555,6 +557,7 @@ final class RemoteMonitorStore {
     // MARK: - Lifecycle
 
     func connect() async {
+        guard !isShutDown else { return }
         if let task = liveStopTask {
             await task.value
             liveStopTask = nil
@@ -670,6 +673,7 @@ final class RemoteMonitorStore {
     /// Computer 界面激活时调用：已经连接或正在连接时不重复重建连接，
     /// 避免返回列表等重新激活场景闪一下「正在连接电脑」。
     func activate() async {
+        guard !isShutDown else { return }
         isVisible = true
         guard phase != .connected, phase != .connecting else { return }
         retryAttempt = 0
@@ -680,6 +684,22 @@ final class RemoteMonitorStore {
         isVisible = true
         retryAttempt = 0
         await connect()
+    }
+
+    func beginShutdown() {
+        guard shutdownTask == nil else { return }
+        isShutDown = true
+        disconnect()
+        let stopTask = liveStopTask
+        shutdownTask = Task { @MainActor [weak self] in
+            await stopTask?.value
+            self?.liveStopTask = nil
+        }
+    }
+
+    func shutdown() async {
+        beginShutdown()
+        await shutdownTask?.value
     }
 
     func disconnect() {
