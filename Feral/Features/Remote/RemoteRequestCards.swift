@@ -318,6 +318,7 @@ struct RemoteFormCard: View {
     let onSubmit: ([String: RemoteFormValue]) -> Void
     let onCancel: () -> Void
     var onCollapse: () -> Void = {}
+    var showsCardChrome: Bool
 
     init(
         form: RemoteFormRequest,
@@ -327,7 +328,8 @@ struct RemoteFormCard: View {
         skippedKeys: Binding<Set<String>> = .constant([]),
         onSubmit: @escaping ([String: RemoteFormValue]) -> Void,
         onCancel: @escaping () -> Void,
-        onCollapse: @escaping () -> Void = {}
+        onCollapse: @escaping () -> Void = {},
+        showsCardChrome: Bool = true
     ) {
         self.form = form
         self.isSubagent = isSubagent
@@ -337,31 +339,12 @@ struct RemoteFormCard: View {
         self.onSubmit = onSubmit
         self.onCancel = onCancel
         self.onCollapse = onCollapse
+        self.showsCardChrome = showsCardChrome
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Label(
-                    form.isQuestion ? "助手在问你" : "需要填写",
-                    systemImage: "questionmark.bubble.fill"
-                )
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.blue)
-                if isSubagent {
-                    Label("子代理", systemImage: "person.2")
-                        .font(.caption2)
-                        .foregroundStyle(.purple)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.purple.opacity(0.15), in: .capsule)
-                }
-                Spacer()
-                Button("收起", action: onCollapse)
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .accessibilityLabel("收起表单")
-            }
+            if showsCardChrome { cardHeader }
 
             if RemoteRequestPresentation.showsFormTitle(form) {
                 Text(form.title)
@@ -372,62 +355,62 @@ struct RemoteFormCard: View {
                 fieldView(field)
             }
 
-            HStack {
-                Button(form.isQuestion ? "取消提问" : "取消", role: .cancel, action: onCancel)
-                Spacer()
-                Button("提交") {
-                    let submitted = RemoteRequestPresentation.formSubmissionAnswers(
-                        form: form,
-                        answers: answers.wrappedValue,
-                        skippedKeys: skippedKeys.wrappedValue
-                    )
-                    onSubmit(submitted)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSubmit)
-            }
-            .font(.caption)
+            if showsCardChrome { cardFooter }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(.regularMaterial, in: .rect(cornerRadius: 16))
     }
 
-    private var canSubmit: Bool {
-        if form.isQuestion {
-            return RemoteRequestPresentation.canSubmitQuestion(
-                form: form,
-                answers: answers.wrappedValue,
-                skippedKeys: skippedKeys.wrappedValue
+    private var cardHeader: some View {
+        HStack(spacing: 6) {
+            Label(
+                form.isQuestion ? "助手在问你" : "需要填写",
+                systemImage: "questionmark.bubble.fill"
             )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.blue)
+            if isSubagent {
+                Label("子代理", systemImage: "person.2")
+                    .font(.caption2)
+                    .foregroundStyle(.purple)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.purple.opacity(0.15), in: .capsule)
+            }
+            Spacer()
+            Button("收起", action: onCollapse)
+                .buttonStyle(.plain)
+                .font(.caption)
+                .accessibilityLabel("收起表单")
         }
-        return legacyCanSubmit
     }
 
-    /// OpenCode 表单保持原有必填校验语义。
-    private var legacyCanSubmit: Bool {
-        form.fields.allSatisfy { field in
-            guard field.required == true else { return true }
-            switch field.type {
-            case .string, .multiselect:
-                if let value = answers.wrappedValue[field.key] {
-                    switch value {
-                    case let .string(text):
-                        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    case let .strings(values):
-                        return !values.isEmpty
-                    case let .selection(ids, other):
-                        return !ids.isEmpty
-                            || !(other ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    default:
-                        return true
-                    }
-                }
-                return false
-            case .number, .integer, .boolean, .external:
-                return answers.wrappedValue[field.key] != nil
-            }
+    private var cardFooter: some View {
+        HStack {
+            Button(form.isQuestion ? "取消提问" : "取消", role: .cancel, action: onCancel)
+            Spacer()
+            Button("提交") { onSubmit(submittedAnswers) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSubmit)
         }
+        .font(.caption)
+    }
+
+    private var submittedAnswers: [String: RemoteFormValue] {
+        RemoteRequestPresentation.formSubmissionAnswers(
+            form: form,
+            answers: answers.wrappedValue,
+            skippedKeys: skippedKeys.wrappedValue
+        )
+    }
+
+    private var canSubmit: Bool {
+        RemoteRequestPresentation.formSubmissionAllowed(
+            form: form,
+            answers: answers.wrappedValue,
+            skippedKeys: skippedKeys.wrappedValue
+        )
     }
 
     private func fieldView(_ field: RemoteFormField) -> some View {

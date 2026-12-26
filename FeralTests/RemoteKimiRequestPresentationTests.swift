@@ -371,6 +371,54 @@ struct RemoteKimiRequestPresentationTests {
         ))
     }
 
+    @Test("提交校验统一入口：Kimi 提问可跳过单题，传统表单必填未填不可提交")
+    func unifiedFormSubmissionAllowed() {
+        let field = RemoteFormField(
+            key: "q1", type: .string, title: "选", description: nil, required: true,
+            options: [RemoteFormOption(value: "o1", label: "一", description: nil)],
+            custom: false, defaultValue: nil
+        )
+        let question = form(fields: [field])
+        #expect(!RemoteRequestPresentation.formSubmissionAllowed(
+            form: question, answers: [:], skippedKeys: []
+        ))
+        #expect(RemoteRequestPresentation.formSubmissionAllowed(
+            form: question, answers: [:], skippedKeys: ["q1"]
+        ))
+        #expect(RemoteRequestPresentation.formSubmissionAllowed(
+            form: question, answers: ["q1": .string("o1")], skippedKeys: []
+        ))
+
+        let legacy = form(fields: [field], metadata: nil)
+        #expect(!RemoteRequestPresentation.formSubmissionAllowed(
+            form: legacy, answers: [:], skippedKeys: []
+        ))
+        #expect(RemoteRequestPresentation.formSubmissionAllowed(
+            form: legacy, answers: ["q1": .string("o1")], skippedKeys: []
+        ))
+    }
+
+    @Test("sheet 顶部提交按钮仅在全部表单满足提交条件且非空时可点")
+    func sheetSubmissionAllowed() {
+        let field = RemoteFormField(
+            key: "q1", type: .string, title: "选", description: nil, required: true,
+            options: [RemoteFormOption(value: "o1", label: "一", description: nil)],
+            custom: false, defaultValue: nil
+        )
+        let question = form(fields: [field])
+        #expect(!RemoteRequestPresentation.formSheetSubmissionAllowed(
+            forms: [], answersByForm: [:], skippedKeysByForm: [:]
+        ))
+        #expect(!RemoteRequestPresentation.formSheetSubmissionAllowed(
+            forms: [question], answersByForm: [:], skippedKeysByForm: [:]
+        ))
+        #expect(RemoteRequestPresentation.formSheetSubmissionAllowed(
+            forms: [question],
+            answersByForm: [question.id: ["q1": .string("o1")]],
+            skippedKeysByForm: [:]
+        ))
+    }
+
     // MARK: 提问编码 / 跳过
 
     @Test("提问表单提交剔除跳过与空答案，未答题目由桥编码 skipped")

@@ -290,6 +290,59 @@ nonisolated enum RemoteRequestPresentation {
         return result
     }
 
+    static func formSubmissionAllowed(
+        form: RemoteFormRequest,
+        answers: [String: RemoteFormValue],
+        skippedKeys: Set<String>
+    ) -> Bool {
+        if form.isQuestion {
+            return canSubmitQuestion(form: form, answers: answers, skippedKeys: skippedKeys)
+        }
+        return legacyFormSubmissionAllowed(form: form, answers: answers)
+    }
+
+    static func formSheetSubmissionAllowed(
+        forms: [RemoteFormRequest],
+        answersByForm: [String: [String: RemoteFormValue]],
+        skippedKeysByForm: [String: Set<String>]
+    ) -> Bool {
+        guard !forms.isEmpty else { return false }
+        return forms.allSatisfy { form in
+            formSubmissionAllowed(
+                form: form,
+                answers: answersByForm[form.id] ?? form.defaultAnswers,
+                skippedKeys: skippedKeysByForm[form.id] ?? []
+            )
+        }
+    }
+
+    /// OpenCode 表单保持原有必填校验语义。
+    private static func legacyFormSubmissionAllowed(
+        form: RemoteFormRequest,
+        answers: [String: RemoteFormValue]
+    ) -> Bool {
+        form.fields.allSatisfy { field in
+            guard field.required == true else { return true }
+            switch field.type {
+            case .string, .multiselect:
+                guard let value = answers[field.key] else { return false }
+                switch value {
+                case let .string(text):
+                    return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                case let .strings(values):
+                    return !values.isEmpty
+                case let .selection(ids, other):
+                    return !ids.isEmpty
+                        || !(other ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                default:
+                    return true
+                }
+            case .number, .integer, .boolean, .external:
+                return answers[field.key] != nil
+            }
+        }
+    }
+
     /// Kimi 提问：至少有一题已作答或明确跳过即可提交；未答题目由桥编码为 `skipped`。
     static func canSubmitQuestion(
         form: RemoteFormRequest,
