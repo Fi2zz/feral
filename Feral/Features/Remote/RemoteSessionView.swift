@@ -718,6 +718,25 @@ struct RemoteSessionView: View {
             || store.phase == .connecting
     }
 
+    private func detailLoadErrorBar(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button("重试") {
+                _Concurrency.Task { await store.retryDetail() }
+            }
+            .font(.caption.weight(.semibold))
+            .disabled(store.isLoadingDetail)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 8)
+    }
+
     private var showsConnectionStatus: Bool {
         isRetrying || store.presentedBannerPhase != nil
     }
@@ -1568,6 +1587,19 @@ struct RemoteSessionView: View {
 
     @ViewBuilder
     private var bottomBanners: some View {
+        if let presented = store.presentedBannerPhase {
+            RemoteConnectionBanner(
+                phase: presented,
+                provider: store.server.provider,
+                isKimiDirect: store.server.isKimiDirect,
+                onRetry: { _Concurrency.Task { await store.retry() } },
+                onRepair: onRepair
+            )
+        }
+        if let detailLoadError = store.detailLoadError {
+            detailLoadErrorBar(detailLoadError)
+                .padding(.horizontal, 12)
+        }
         if store.capabilities.subagentSessions {
             let summary = store.subagentBarSummary
             if summary.waiting > 0 || summary.active > 0 {

@@ -11,6 +11,9 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         throw RemoteError("no redeem")
     }
     var sessionsHandler: (RemoteServer) async throws -> [RemoteSession] = { _ in [] }
+    var sessionsPageHandler: (
+        (RemoteServer, String?, Int) async throws -> (items: [RemoteSession], nextCursor: String?)
+    )?
     var searchSessionsHandler: (RemoteServer, String) async throws -> [RemoteSession] = { _, _ in [] }
     var archivedSessionsHandler: (RemoteServer) async throws -> [RemoteSession] = { _ in [] }
     var childSessionsHandler: (RemoteServer, String) async throws -> [RemoteSession] = { _, _ in [] }
@@ -123,8 +126,24 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
         try await redeemHandler(link)
     }
 
+    private(set) var sessionsCalls = 0
+    private(set) var sessionsPageCalls: [String?] = []
+    private(set) var eventsCalls = 0
+    private(set) var messagesCallsLock = NSLock()
+
     func sessions(server: RemoteServer) async throws -> [RemoteSession] {
-        try await sessionsHandler(server)
+        sessionsCalls += 1
+        return try await sessionsHandler(server)
+    }
+
+    func sessionsPage(
+        server: RemoteServer, cursor: String?, pageSize: Int
+    ) async throws -> (items: [RemoteSession], nextCursor: String?) {
+        sessionsPageCalls.append(cursor)
+        guard let sessionsPageHandler else {
+            return (try await sessionsHandler(server), nil)
+        }
+        return try await sessionsPageHandler(server, cursor, pageSize)
     }
 
     func archivedSessions(server: RemoteServer) async throws -> [RemoteSession] {
@@ -375,7 +394,8 @@ final class FakeRemoteAPI: RemoteAPI, @unchecked Sendable {
     }
 
     func events(server: RemoteServer) -> AsyncThrowingStream<RemoteEvent, Error> {
-        eventsHandler(server)
+        eventsCalls += 1
+        return eventsHandler(server)
     }
 
     private(set) var stopLiveCalls = 0

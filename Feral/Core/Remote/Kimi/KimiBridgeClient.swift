@@ -219,7 +219,9 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
                 onUnauthorized: nil,
                 refreshingTokenProvider: httpTokenProvider
             )
-            let meta: KimiMeta = try await http.envelope(KimiMeta.self, "/api/v1/meta")
+            let meta: KimiMeta = try await http.envelope(
+                KimiMeta.self, "/api/v1/meta", timeout: 10
+            )
             let validated = try KimiMetaGateError.validate(meta)
             await rest.setMeta(validated)
             box.mutate { $0.meta = validated }
@@ -413,6 +415,17 @@ final class KimiBridgeClient: RemoteAPI, KimiFeatureAPI, @unchecked Sendable {
         let list = try await bridgeCall { try await rest.sessions(archived: false, includeGit: false) }
         box.mutate { $0.lastSessions = list }
         return list.map { mapSession($0) }
+    }
+
+    func sessionsPage(
+        server: RemoteServer, cursor: String?, pageSize: Int
+    ) async throws -> (items: [RemoteSession], nextCursor: String?) {
+        let page = try await bridgeCall {
+            try await rest.sessionsPage(
+                archived: false, includeGit: false, pageSize: pageSize, cursor: cursor, query: nil
+            )
+        }
+        return (page.items.map { mapSession($0) }, page.nextPageToken)
     }
 
     func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession] { [] }

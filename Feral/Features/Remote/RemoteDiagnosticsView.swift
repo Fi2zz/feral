@@ -26,6 +26,7 @@ struct RemoteDiagnosticsView: View {
                     Text(store.server.url).font(.caption).foregroundStyle(.secondary)
                 }
                 if store.server.provider == .kimiCode { kimiSection } else { openCodeSection }
+                timingSection
             }
             .navigationTitle("连接诊断")
             .navigationBarTitleDisplayMode(.inline)
@@ -37,6 +38,25 @@ struct RemoteDiagnosticsView: View {
                 }
             }
             .task(id: generation) { await probe() }
+        }
+    }
+
+    private var timingSection: some View {
+        Section("最近连接耗时") {
+            if store.connectionTimings.isEmpty {
+                Text("暂无记录").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.connectionTimings) { item in
+                HStack(spacing: 8) {
+                    Text(item.label).font(.callout)
+                    Spacer(minLength: 4)
+                    if !item.detail.isEmpty {
+                        Text(item.detail)
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Text("\(item.milliseconds) ms").font(.callout.monospacedDigit())
+                }
+            }
         }
     }
 

@@ -521,6 +521,7 @@ struct RemoteMonitorStoreTests {
             persistServer: { _ in }, sleep: { _ in }
         )
         await store.connect()
+        await store.waitForModelsLoad()
         #expect(store.models.map(\.name) == ["DeepSeek V4.1 Flash 1017"])
         #expect(store.models.first?.variants == ["low", "high"])
 

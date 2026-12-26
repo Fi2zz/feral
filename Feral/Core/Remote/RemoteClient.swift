@@ -5,6 +5,9 @@ protocol RemoteAPI: Sendable {
     func info(server: RemoteServer, url: String) async throws -> RemoteServerInfo
     func redeemPairing(_ link: OpenCodePairingLink) async throws -> RemoteServer
     func sessions(server: RemoteServer) async throws -> [RemoteSession]
+    func sessionsPage(
+        server: RemoteServer, cursor: String?, pageSize: Int
+    ) async throws -> (items: [RemoteSession], nextCursor: String?)
     func childSessions(server: RemoteServer, parentID: String) async throws -> [RemoteSession]
     func archivedSessions(server: RemoteServer) async throws -> [RemoteSession]
     func searchSessions(server: RemoteServer, query: String) async throws -> [RemoteSession]
@@ -88,6 +91,12 @@ protocol RemoteAPI: Sendable {
 
 extension RemoteAPI {
     var kimiFeature: (any KimiFeatureAPI)? { self as? (any KimiFeatureAPI) }
+
+    func sessionsPage(
+        server: RemoteServer, cursor: String?, pageSize: Int
+    ) async throws -> (items: [RemoteSession], nextCursor: String?) {
+        (try await sessions(server: server), nil)
+    }
 
     func message(
         server: RemoteServer, sessionID: String, messageID: String

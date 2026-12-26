@@ -367,6 +367,7 @@ struct RemoteMonitorStoreKimiK9RefreshTests {
         let store = k9Store(api: api)
         await store.connect()
         await store.select("s1")
+        await store.waitForModelsLoad()
         let baseline = modelFetches
         commandsFetches = 0
         agentsFetches = 0
