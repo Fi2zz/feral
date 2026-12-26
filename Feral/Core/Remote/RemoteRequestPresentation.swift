@@ -204,9 +204,9 @@ nonisolated enum RemoteRequestPresentation {
         !form.isQuestion && field.required == true
     }
 
-    /// 底部 safeAreaInset 内的待处理列表高度上限，避免多题长文本撑爆屏幕压缩 VStack。
-    static func pendingListMaxHeight(screenHeight: CGFloat) -> CGFloat {
-        min(380, max(220, screenHeight * 0.42))
+    /// 最小化提问 sheet 后：新提问到达或全部清空时重置最小化状态，重新弹出 sheet。
+    static func formSheetDismissalResets(oldIDs: [String], newIDs: [String]) -> Bool {
+        newIDs.isEmpty || !Set(newIDs).isSubset(of: Set(oldIDs))
     }
 
     /// 提取完整命令文本（Kimi `command` display 的 `command`）；非命令类返回 nil。

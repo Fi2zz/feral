@@ -40,16 +40,10 @@ struct RemotePendingRequestList: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                ForEach(permissions) { request in permissionRow(request) }
-                ForEach(forms) { form in formRow(form) }
-            }
+        VStack(spacing: 10) {
+            ForEach(permissions) { request in permissionRow(request) }
+            ForEach(forms) { form in formRow(form) }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: RemoteRequestPresentation.pendingListMaxHeight(
-            screenHeight: UIScreen.main.bounds.height
-        ))
         .onChange(of: validIDs) { _, ids in state.prune(validIDs: ids) }
     }
 

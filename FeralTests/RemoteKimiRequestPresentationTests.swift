@@ -355,11 +355,20 @@ struct RemoteKimiRequestPresentationTests {
         #expect(!RemoteRequestPresentation.showsRequiredBadge(form: legacyForm, field: optionalField))
     }
 
-    @Test("待处理请求列表最大高度限制在屏幕 42% 且夹在 220...380")
-    func pendingListMaxHeightBounds() {
-        #expect(RemoteRequestPresentation.pendingListMaxHeight(screenHeight: 500) == 220)
-        #expect(RemoteRequestPresentation.pendingListMaxHeight(screenHeight: 800) == 336)
-        #expect(RemoteRequestPresentation.pendingListMaxHeight(screenHeight: 1200) == 380)
+    @Test("提问 sheet 最小化后仅在新提问到达或清空时重置弹出状态")
+    func formSheetDismissalResetLogic() {
+        #expect(RemoteRequestPresentation.formSheetDismissalResets(
+            oldIDs: ["a"], newIDs: ["a", "b"]
+        ))
+        #expect(RemoteRequestPresentation.formSheetDismissalResets(
+            oldIDs: ["a"], newIDs: []
+        ))
+        #expect(!RemoteRequestPresentation.formSheetDismissalResets(
+            oldIDs: ["a"], newIDs: ["a"]
+        ))
+        #expect(!RemoteRequestPresentation.formSheetDismissalResets(
+            oldIDs: ["a", "b"], newIDs: ["a"]
+        ))
     }
 
     // MARK: 提问编码 / 跳过

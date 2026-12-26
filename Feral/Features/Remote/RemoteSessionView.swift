@@ -65,6 +65,8 @@ struct RemoteSessionView: View {
     @State private var isShowingContextSheet = false
     @State private var isShowingGitAndChanges = false
     @State private var sessionWarnings: [String] = []
+    @State private var formCollection = RemoteRequestCollectionState()
+    @State private var formSheetDismissed = false
     @State private var pendingUndoMessage: RemoteMessage?
     @AppStorage("feral.remote.runningSendMode") private var runningSendMode = "steer"
     @State private var openedSubagent: RemoteSubagentTarget?
@@ -306,6 +308,15 @@ struct RemoteSessionView: View {
                     onNewProject: { showingCreateProjectForm = true }
                 )
                 .transition(.opacity)
+            }
+        }
+        .sheet(isPresented: formSheetPresented) {
+            pendingFormSheetContent
+        }
+        .onChange(of: store.pendingForms.map(\.id)) { oldIDs, newIDs in
+            formCollection.prune(validIDs: Set(newIDs))
+            if RemoteRequestPresentation.formSheetDismissalResets(oldIDs: oldIDs, newIDs: newIDs) {
+                formSheetDismissed = false
             }
         }
         .sheet(item: $openedSubagent) { target in
@@ -1440,6 +1451,52 @@ struct RemoteSessionView: View {
         store.archivedSessions.contains { $0.id == session.id }
     }
 
+    private var formSheetPresented: Binding<Bool> {
+        Binding(
+            get: { !store.pendingForms.isEmpty && !formSheetDismissed },
+            set: { isPresented in formSheetDismissed = !isPresented }
+        )
+    }
+
+    private var pendingFormSheetContent: some View {
+        RemotePendingFormSheet(
+            forms: store.pendingForms,
+            selectedSessionID: store.selectedSessionID,
+            collection: $formCollection,
+            onReplyForm: { form, answer in
+                _Concurrency.Task { await store.replyForm(form, answer: answer) }
+            },
+            onCancelForm: { form in
+                _Concurrency.Task { await store.cancelForm(form) }
+            },
+            onMinimize: { formSheetDismissed = true }
+        )
+    }
+
+    private var reopenQuestionsCapsule: some View {
+        Button {
+            formSheetDismissed = false
+        } label: {
+            Label(reopenQuestionsTitle, systemImage: "questionmark.bubble.fill")
+                .font(.subheadline)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.secondary.opacity(0.1), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .accessibilityIdentifier("remote.reopenQuestionSheet")
+    }
+
+    private var reopenQuestionsTitle: String {
+        guard store.pendingForms.count == 1 else {
+            return "查看待回答问题 (\(store.pendingForms.count))"
+        }
+        return store.pendingForms.first?.title ?? "查看问题"
+    }
+
     @ViewBuilder
     private var bottomBanners: some View {
         if let worktree = liveSession.worktreeDetail {
@@ -1488,7 +1545,7 @@ struct RemoteSessionView: View {
 
         RemotePendingRequestList(
             permissions: store.pendingPermissions,
-            forms: store.pendingForms,
+            forms: [],
             selectedSessionID: store.selectedSessionID,
             supportsKimiActions: store.supportsKimiInteractions,
             onReplyPermission: { request, reply in
@@ -1520,6 +1577,10 @@ struct RemoteSessionView: View {
         )
         .id(session.id)
         .padding(.horizontal, 12)
+
+        if formSheetDismissed, !store.pendingForms.isEmpty {
+            reopenQuestionsCapsule
+        }
 
         if let pendingError = store.pendingError {
             HStack(spacing: 8) {
